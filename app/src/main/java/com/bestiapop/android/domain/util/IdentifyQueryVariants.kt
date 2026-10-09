@@ -97,6 +97,14 @@ object IdentifyQueryVariants {
 
     fun hasHan(text: String): Boolean = text.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }
 
+    fun hasHangul(text: String): Boolean = text.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HANGUL }
+
+    fun hasKana(text: String): Boolean =
+        text.any {
+            val script = Character.UnicodeScript.of(it.code)
+            script == Character.UnicodeScript.HIRAGANA || script == Character.UnicodeScript.KATAKANA
+        }
+
     fun hasOtherLetterScript(text: String): Boolean = letterRuns(text).any { it.kind == LetterRun.Kind.OTHER }
 
     fun hasLatinLetter(text: String): Boolean = letterRuns(text).any { it.kind == LetterRun.Kind.LATIN }

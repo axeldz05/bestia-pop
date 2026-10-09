@@ -30,6 +30,19 @@ class LyricsPhoneticProcessorTest {
 
         assertFalse(LyricsPhoneticProcessor.isJapanese("Hello world"))
         assertFalse(LyricsPhoneticProcessor.isJapanese("Привет мир"))
+        assertFalse(LyricsPhoneticProcessor.isJapanese("아침 햇살에 눈을 떠"))
+        assertFalse(LyricsPhoneticProcessor.isJapanese("오워, 오워, 오워"))
+    }
+
+    @Test
+    fun isKorean_identifiesKoreanScripts() {
+        assertTrue(LyricsPhoneticProcessor.isKorean("아침 햇살에 눈을 떠"))
+        assertTrue(LyricsPhoneticProcessor.isKorean("오워, 오워, 오워"))
+        assertTrue(LyricsPhoneticProcessor.isKorean("피 땀 눈물"))
+
+        assertFalse(LyricsPhoneticProcessor.isKorean("沈むように溶けてゆくように"))
+        assertFalse(LyricsPhoneticProcessor.isKorean("カタカナ"))
+        assertFalse(LyricsPhoneticProcessor.isKorean("Hello world"))
     }
 
     @Test
@@ -84,5 +97,14 @@ class LyricsPhoneticProcessorTest {
                 japaneseMode = JapanesePhoneticMode.ROMAJI,
             )
         assertEquals("Gruppa krovi", cyrillicResult)
+
+        // Coreano no se convierte a Hiragana aunque el modo sea HIRAGANA
+        val koreanResult =
+            LyricsPhoneticProcessor.formatPhoneticLine(
+                original = "아침 햇살에 눈을 떠",
+                romanizedCandidate = "achim haessare nuneul tteo",
+                japaneseMode = JapanesePhoneticMode.HIRAGANA,
+            )
+        assertEquals("achim haessare nuneul tteo", koreanResult)
     }
 }

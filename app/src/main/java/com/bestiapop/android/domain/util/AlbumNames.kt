@@ -43,12 +43,15 @@ fun albumNamesMatch(
     val kb = albumIdentityKey(b)
     if (ka.isNotEmpty() && ka == kb) return true
     if (ka.isEmpty() || kb.isEmpty()) return false
-    val transA = TrackMatchKeys.normalize(NaturalTextOrder.transliterateToLatin(a))
-    val transB = TrackMatchKeys.normalize(NaturalTextOrder.transliterateToLatin(b))
-    if (transA.isNotEmpty() && (transA == transB || transA == kb || transB == ka)) return true
-    val foldedA = TrackMatchKeys.foldRomajiVowels(transA)
-    val foldedB = TrackMatchKeys.foldRomajiVowels(transB)
-    if (foldedA.isNotEmpty() && (foldedA == foldedB || foldedA == kb || foldedB == ka)) return true
+    val hasNonLatin = a.any { it.code > 0x024F } || b.any { it.code > 0x024F }
+    if (hasNonLatin) {
+        val transA = TrackMatchKeys.normalize(NaturalTextOrder.transliterateToLatin(a))
+        val transB = TrackMatchKeys.normalize(NaturalTextOrder.transliterateToLatin(b))
+        if (transA.isNotEmpty() && (transA == transB || transA == kb || transB == ka)) return true
+        val foldedA = TrackMatchKeys.foldRomajiVowels(transA)
+        val foldedB = TrackMatchKeys.foldRomajiVowels(transB)
+        if (foldedA.isNotEmpty() && (foldedA == foldedB || foldedA == kb || foldedB == ka)) return true
+    }
     if (a.contains('(') || a.contains('[') || b.contains('(') || b.contains('[')) {
         fun albumForms(name: String): Set<String> {
             val forms = LinkedHashSet<String>()

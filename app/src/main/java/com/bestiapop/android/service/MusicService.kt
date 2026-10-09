@@ -1267,6 +1267,8 @@ internal class UserAgentMediaSourceFactory(
             DefaultHttpDataSource
                 .Factory()
                 .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15000)
+                .setReadTimeoutMs(20000)
         if (tag != null && tag.userAgent.isNotBlank()) {
             httpFactory.setUserAgent(tag.userAgent)
         }

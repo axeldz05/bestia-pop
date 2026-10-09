@@ -108,11 +108,7 @@ internal class PlaybackStreamRecoveryCoordinator(
         if (queued is PlayableItem.Remote) {
             return queued.resolved == null ||
                 queued.resolved.audioUrl.isBlank() ||
-                code == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
-                code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-                code == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-                code == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                code in 2000..2999 ||
                 code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
                 code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
                 code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||

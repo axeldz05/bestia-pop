@@ -614,6 +614,9 @@ class PlaybackRuntime internal constructor(
                     )
                 }
                 radioCoordinator.maybeAutoStartRadioOnQueueEnd()
+                if (!radioActive.value) {
+                    playWhenReadyIntent = false
+                }
             }
 
             override fun onMediaItemTransition(
@@ -943,6 +946,7 @@ class PlaybackRuntime internal constructor(
         val startPosition = if (resolvedModes.willShuffle) 0L else resumeAtMs?.coerceAtLeast(0L) ?: 0L
         queueCoordinator.applyLaunchModes(resolvedModes)
         val snapshot = publishStagedCollectionCore(playItems, playIndex, startPosition)
+        streamRecoveryCoordinator.clearRejectedQueueEntries()
         playWhenReadyIntent = startPlaying
         reloadPlayerTimeline(
             snapshot.items,
@@ -995,7 +999,12 @@ class PlaybackRuntime internal constructor(
 
     fun togglePlayPause() {
         val player = controller
-        if (playWhenReadyIntent || pendingPlayIntentEpoch != null) {
+        val isEndedOrError = player != null && (player.playbackState == Player.STATE_ENDED || player.hasPlayerError)
+        val shouldPause =
+            (playWhenReadyIntent || pendingPlayIntentEpoch != null) &&
+                !isEndedOrError &&
+                (_isPlaying.value || isPlaybackLoading.value || player?.playWhenReady == true)
+        if (shouldPause) {
             playWhenReadyIntent = false
             _isBuffering.value = false
             cancelPendingPlayIntent()
@@ -1013,9 +1022,11 @@ class PlaybackRuntime internal constructor(
 
     private fun ensurePlaying() {
         _currentItem.value ?: return
-        if (playWhenReadyIntent || pendingPlayIntentEpoch != null) return
+        val player = controller
+        if (player?.isPlaying == true) return
         playWhenReadyIntent = true
-        if (controller == null) {
+        streamRecoveryCoordinator.clearRejectedQueueEntries()
+        if (player == null) {
             beginPendingPlayIntent()
             ensureControllerConnection()
             return
@@ -1184,13 +1195,18 @@ class PlaybackRuntime internal constructor(
                             }
 
                             is PlayableItem.Remote -> {
-                                val needsResolve = dependencies.streamAccess.needsResolve(live)
+                                val isErroredSelection =
+                                    live.queueEntryId == selected.queueEntryId && controller?.hasPlayerError == true
+                                val needsResolve = dependencies.streamAccess.needsResolve(live) || isErroredSelection
                                 if (needsResolve && !online) {
                                     continue
                                 }
                                 val ready =
                                     if (needsResolve) {
-                                        dependencies.streamAccess.resolve(live)
+                                        if (isErroredSelection) {
+                                            dependencies.streamAccess.invalidate(live)
+                                        }
+                                        dependencies.streamAccess.resolve(live.copy(resolved = null))
                                     } else {
                                         live
                                     } ?: continue
@@ -1244,8 +1260,10 @@ class PlaybackRuntime internal constructor(
         if (slot < 0) return false
         bumpQueueFocus()
         _playbackPositionMs.value = 0L
+        streamRecoveryCoordinator.clearRejectedQueueEntries()
+        setCurrentItem(item, persistLastPlayed = true)
         val player = controller
-        if (player == null || player.mediaItemCount != items.size) {
+        if (player == null || player.mediaItemCount != items.size || player.hasPlayerError) {
             if (startPlaying) {
                 playWhenReadyIntent = true
                 if (player == null) beginPendingPlayIntent()
@@ -1263,8 +1281,13 @@ class PlaybackRuntime internal constructor(
             player.seekTo(slot, 0L)
             player.prepare()
             if (startPlaying) {
-                player.play()
-                prefetchAround(slot)
+                val remote = items[slot] as? PlayableItem.Remote
+                if (remote != null && dependencies.streamAccess.needsResolve(remote)) {
+                    ensureRemoteReadyAt(slot, startPlaying = true)
+                } else {
+                    player.play()
+                    prefetchAround(slot)
+                }
             }
             persistPlaybackSession(force = true)
         }

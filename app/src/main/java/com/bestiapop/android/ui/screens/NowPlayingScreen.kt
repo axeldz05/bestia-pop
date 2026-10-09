@@ -79,7 +79,9 @@ import com.bestiapop.android.ui.screens.nowplaying.NowPlayingRemoteDownloadButto
 import com.bestiapop.android.ui.screens.nowplaying.NowPlayingTabSelector
 import com.bestiapop.android.ui.state.NowPlayingTransportActions
 import com.bestiapop.android.ui.state.PlaylistDetailNav
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -202,7 +204,8 @@ fun NowPlayingScreen(
                 item.album.takeIf { it.isNotBlank() }?.let { albumName ->
                     findMatchingAlbum(list, albumName, item.artist)
                 }
-            }.distinctUntilChanged()
+            }.flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
     val matchedArtist by remember(viewModel, item.artist) {
         viewModel.libraryProjection.artists
@@ -210,7 +213,8 @@ fun NowPlayingScreen(
                 item.artist.takeIf { it.isNotBlank() }?.let { artistName ->
                     list.firstOrNull { it.name.equals(artistName, ignoreCase = true) }
                 }
-            }.distinctUntilChanged()
+            }.flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
 
     LaunchedEffect(localSong?.id, playlists) {

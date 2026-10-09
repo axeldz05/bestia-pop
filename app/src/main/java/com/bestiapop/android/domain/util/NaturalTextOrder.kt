@@ -71,17 +71,32 @@ object NaturalTextOrder {
         }
     }
 
+    private val transliterateCache: MutableMap<String, String> =
+        java.util.Collections.synchronizedMap(
+            object : java.util.LinkedHashMap<String, String>(256, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 2048
+            },
+        )
+
+    private val transliteratorLock = Any()
+
     /**
      * Transliterates non-Latin characters to Latin ASCII if an ICU transliterator is available.
      */
     fun transliterateToLatin(text: String): String {
         if (text.isEmpty() || text.all { it.code <= 0x024F }) return text
+        transliterateCache[text]?.let { return it }
         val pair = icuTransliteratorPair ?: return text
-        return try {
-            pair.second.invoke(pair.first, text) as? String ?: text
-        } catch (_: Throwable) {
-            text
-        }
+        val result =
+            try {
+                synchronized(transliteratorLock) {
+                    pair.second.invoke(pair.first, text) as? String ?: text
+                }
+            } catch (_: Throwable) {
+                text
+            }
+        transliterateCache[text] = result
+        return result
     }
 
     private fun Char.isLatinLetter(): Boolean = this in 'A'..'Z' || this in 'a'..'z'

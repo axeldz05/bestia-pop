@@ -29,16 +29,35 @@ object LyricsPhoneticProcessor {
         return false
     }
 
-    /** Retorna true si la línea contiene caracteres japoneses (kana o kanji con contexto). */
-    fun isJapanese(text: String): Boolean {
+    /** Retorna true si el texto contiene caracteres kana (hiragana o katakana). */
+    fun hasKana(text: String): Boolean {
         if (text.isBlank()) return false
         for (i in 0 until text.length) {
             val ch = text[i]
-            if (ch in '\u3040'..'\u309F' || ch in '\u30A0'..'\u30FF' || ch in '\u4E00'..'\u9FFF' || ch in '\u3400'..'\u4DBF') {
+            if (ch in '\u3040'..'\u309F' || ch in '\u30A0'..'\u30FF') {
                 return true
             }
         }
         return false
+    }
+
+    /** Retorna true si la línea contiene caracteres coreanos (Hangul o Jamo). */
+    fun isKorean(text: String): Boolean {
+        if (text.isBlank()) return false
+        for (i in 0 until text.length) {
+            val ch = text[i]
+            if (ch in '\uAC00'..'\uD7AF' || ch in '\u1100'..'\u11FF' || ch in '\u3130'..'\u318F') {
+                return true
+            }
+        }
+        return false
+    }
+
+    /** Retorna true si la línea contiene caracteres japoneses (específicamente kana, sin coreano). */
+    fun isJapanese(text: String): Boolean {
+        if (text.isBlank()) return false
+        if (isKorean(text)) return false
+        return hasKana(text)
     }
 
     /**

@@ -14,6 +14,8 @@ import com.bestiapop.android.data.model.toCatalogTrack
 import com.bestiapop.android.data.model.youtubeSearchQuery
 import com.bestiapop.android.data.util.encodeAlbumTrack
 import com.bestiapop.android.domain.util.IdentifyQueryVariants
+import com.bestiapop.android.domain.util.LyricCandidateMatcher
+import com.bestiapop.android.domain.util.MetadataSplitter
 import com.bestiapop.android.domain.util.NaturalTextOrder
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import kotlinx.coroutines.CancellationException
@@ -646,7 +648,11 @@ object MetadataFetcher {
             val itunesTracks =
                 buildList {
                     addAll(this@MetadataFetcher.searchItunesSongs(cleanQ, pageLimit, country = null))
-                    addAll(this@MetadataFetcher.searchItunesSongs(cleanQ, pageLimit, country = "JP"))
+                    if (IdentifyQueryVariants.hasHangul(cleanQ)) {
+                        addAll(this@MetadataFetcher.searchItunesSongs(cleanQ, pageLimit, country = "KR"))
+                    } else {
+                        addAll(this@MetadataFetcher.searchItunesSongs(cleanQ, pageLimit, country = "JP"))
+                    }
                     addAll(
                         if (IdentifyQueryVariants.hasHan(cleanQ)) {
                             this@MetadataFetcher.searchItunesSongs(cleanQ, pageLimit, country = "TW")
@@ -839,58 +845,121 @@ object MetadataFetcher {
             try {
                 val cleanTitle = cleanString(title)
                 val cleanArtistName = cleanArtist(artist)
+                val primaryArtist =
+                    MetadataSplitter.splitArtists(cleanArtistName).firstOrNull() ?: cleanArtistName
 
+                var exactLyrics: String? = null
                 if (cleanArtistName.isNotEmpty()) {
-                    val artistEnc = encodeQuery(cleanArtistName)
-                    val trackEnc = encodeQuery(cleanTitle)
-                    val url =
-                        endpoint(
-                            endpoints.lyricsBaseUrl,
-                            "api/get?artist_name=$artistEnc&track_name=$trackEnc",
-                        )
-                    val request =
+                    val artistsToTry = listOfNotNull(cleanArtistName, primaryArtist.takeIf { it != cleanArtistName })
+                    for (art in artistsToTry) {
+                        val artistEnc = encodeQuery(art)
+                        val trackEnc = encodeQuery(cleanTitle)
+                        val url =
+                            endpoint(
+                                endpoints.lyricsBaseUrl,
+                                "api/get?artist_name=$artistEnc&track_name=$trackEnc",
+                            )
+                        val request =
+                            Request
+                                .Builder()
+                                .url(url)
+                                .header("User-Agent", "BestiaPop/1.0")
+                                .build()
+
+                        client.newCall(request).execute().use { response ->
+                            if (response.isSuccessful) {
+                                val body = response.body?.string() ?: ""
+                                val json = JSONObject(body)
+                                val syncedLyrics = json.optNullableLyrics("syncedLyrics")
+                                val plainLyrics = json.optNullableLyrics("plainLyrics")
+                                exactLyrics = syncedLyrics ?: plainLyrics
+                            }
+                        }
+                        if (!exactLyrics.isNullOrBlank()) break
+                    }
+                }
+
+                if (!exactLyrics.isNullOrBlank() &&
+                    LyricCandidateMatcher.isValidExactMatch(exactLyrics!!, cleanTitle, cleanArtistName)
+                ) {
+                    return@withContext exactLyrics
+                }
+
+                val titleVariants = IdentifyQueryVariants.expand(cleanTitle)
+                val queriesToTry =
+                    buildList {
+                        val baseArtist = primaryArtist.ifEmpty { cleanArtistName }
+                        if (baseArtist.isNotEmpty()) {
+                            add("$baseArtist $cleanTitle")
+                            if (cleanArtistName != baseArtist) {
+                                add("$cleanArtistName $cleanTitle")
+                            }
+                        } else {
+                            add(cleanTitle)
+                        }
+                        for (variant in titleVariants) {
+                            if (!variant.equals(cleanTitle, ignoreCase = true)) {
+                                if (baseArtist.isNotEmpty()) {
+                                    add("$baseArtist $variant")
+                                } else {
+                                    add(variant)
+                                }
+                            }
+                        }
+                    }.distinct().take(4)
+
+                val allCandidates = mutableListOf<LyricCandidateMatcher.Candidate>()
+                for (queryText in queriesToTry) {
+                    val q = encodeQuery(queryText)
+                    val searchUrl = endpoint(endpoints.lyricsBaseUrl, "api/search?q=$q")
+                    val searchReq =
                         Request
                             .Builder()
-                            .url(url)
+                            .url(searchUrl)
                             .header("User-Agent", "BestiaPop/1.0")
                             .build()
 
-                    client.newCall(request).execute().use { response ->
+                    client.newCall(searchReq).execute().use { response ->
                         if (response.isSuccessful) {
                             val body = response.body?.string() ?: ""
-                            val json = JSONObject(body)
-                            val syncedLyrics = json.optNullableLyrics("syncedLyrics")
-                            val plainLyrics = json.optNullableLyrics("plainLyrics")
-                            val res = syncedLyrics ?: plainLyrics
-                            if (!res.isNullOrBlank()) return@withContext res
+                            val array = JSONArray(body)
+                            for (i in 0 until array.length()) {
+                                val item = array.optJSONObject(i) ?: continue
+                                val synced = item.optNullableLyrics("syncedLyrics")
+                                val plain = item.optNullableLyrics("plainLyrics")
+                                val text = synced ?: plain ?: continue
+                                allCandidates.add(
+                                    LyricCandidateMatcher.Candidate(
+                                        lyrics = text,
+                                        isSynced = synced != null,
+                                        trackName = item.optString("trackName", ""),
+                                        albumName = item.optString("albumName", ""),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    val currentBest = LyricCandidateMatcher.selectBest(allCandidates, cleanTitle, cleanArtistName)
+                    if (currentBest != null) {
+                        val score =
+                            LyricCandidateMatcher.scoreCandidate(
+                                candidate = currentBest,
+                                cleanTitle = cleanTitle,
+                                expectedScripts = LyricCandidateMatcher.nonLatinScripts("$cleanArtistName $cleanTitle"),
+                                queryLangTags = LyricCandidateMatcher.extractLanguageTags(cleanTitle),
+                                queryModifiers = LyricCandidateMatcher.extractModifierTags(cleanTitle),
+                            )
+                        if (score >= 150) {
+                            return@withContext currentBest.lyrics
                         }
                     }
                 }
 
-                val q =
-                    encodeQuery(
-                        if (cleanArtistName.isNotEmpty()) "$cleanArtistName $cleanTitle" else cleanTitle,
-                    )
-                val searchUrl = endpoint(endpoints.lyricsBaseUrl, "api/search?q=$q")
-                val searchReq =
-                    Request
-                        .Builder()
-                        .url(searchUrl)
-                        .header("User-Agent", "BestiaPop/1.0")
-                        .build()
+                val finalBest = LyricCandidateMatcher.selectBest(allCandidates, cleanTitle, cleanArtistName)
+                if (finalBest != null) return@withContext finalBest.lyrics
 
-                client.newCall(searchReq).execute().use { response ->
-                    if (response.isSuccessful) {
-                        val body = response.body?.string() ?: ""
-                        val array = JSONArray(body)
-                        if (array.length() > 0) {
-                            val first = array.getJSONObject(0)
-                            val synced = first.optNullableLyrics("syncedLyrics")
-                            val plain = first.optNullableLyrics("plainLyrics")
-                            val res = synced ?: plain
-                            if (!res.isNullOrBlank()) return@withContext res
-                        }
-                    }
+                if (!exactLyrics.isNullOrBlank()) {
+                    return@withContext exactLyrics
                 }
             } catch (e: Exception) {
                 e.printStackTrace()

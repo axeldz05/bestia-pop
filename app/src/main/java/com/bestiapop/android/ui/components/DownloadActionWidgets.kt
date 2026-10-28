@@ -260,11 +260,9 @@ fun List<ActiveDownload>.findAlbumDownloadProgress(
     )
 }
 
-/** Level 1: Query download progress across active transfers for a given list of tracks. */
-fun List<ActiveDownload>.findTracksDownloadProgress(tracks: Iterable<TrackMeta>): ActiveAlbumDownloadProgress {
-    if (isEmpty()) return ActiveAlbumDownloadProgress()
-    val matchKeys = tracks.flatMap { TrackMatchKeys.candidateMatchKeys(it.artist, it.title) }.toHashSet()
-    if (matchKeys.isEmpty()) return ActiveAlbumDownloadProgress()
+/** Level 1: Query download progress across active transfers using precomputed match keys. */
+fun List<ActiveDownload>.findTracksDownloadProgress(matchKeys: Set<String>): ActiveAlbumDownloadProgress {
+    if (isEmpty() || matchKeys.isEmpty()) return ActiveAlbumDownloadProgress()
     val matching =
         filter { d ->
             TrackMatchKeys.candidateMatchKeys(d.artist, d.title).any { it in matchKeys }
@@ -287,6 +285,13 @@ fun List<ActiveDownload>.findTracksDownloadProgress(tracks: Iterable<TrackMeta>)
         totalCount = matching.size,
         progressPercent = avgPercent,
     )
+}
+
+/** Level 1: Query download progress across active transfers for a given list of tracks. */
+fun List<ActiveDownload>.findTracksDownloadProgress(tracks: Iterable<TrackMeta>): ActiveAlbumDownloadProgress {
+    if (isEmpty()) return ActiveAlbumDownloadProgress()
+    val matchKeys = tracks.flatMap { TrackMatchKeys.candidateMatchKeys(it.artist, it.title) }.toHashSet()
+    return findTracksDownloadProgress(matchKeys)
 }
 
 /** Level 1: Quick check if an album has active downloads in flight or queued. */

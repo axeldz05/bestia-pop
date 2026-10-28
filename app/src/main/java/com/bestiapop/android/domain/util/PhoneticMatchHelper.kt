@@ -77,15 +77,12 @@ object PhoneticMatchHelper {
     }
 
     /**
-     * Computes the Sørensen–Dice coefficient of character bigrams/trigrams between [a] and [b].
-     * Returns a score in the range [0.0, 1.0].
+     * Computes similarity between already-folded representations [fa] and [fb].
      */
-    fun similarity(
-        a: String,
-        b: String,
+    fun similarityFolded(
+        fa: String,
+        fb: String,
     ): Double {
-        val fa = fold(a)
-        val fb = fold(b)
         if (fa == fb) return 1.0
         if (fa.isEmpty() || fb.isEmpty()) return 0.0
 
@@ -96,22 +93,33 @@ object PhoneticMatchHelper {
             return shorter.toDouble() / longer.toDouble().coerceAtLeast(1.0)
         }
 
-        val gramsA = ngrams(fa, n = 2)
-        val gramsB = ngrams(fb, n = 2)
+        val gramsA = bitPacked2Grams(fa)
+        val gramsB = bitPacked2Grams(fb)
         if (gramsA.isEmpty() || gramsB.isEmpty()) return 0.0
 
         var intersection = 0
-        val copyB = gramsB.toMutableList()
+        val matchedB = BooleanArray(gramsB.size)
         for (gram in gramsA) {
-            val idx = copyB.indexOf(gram)
-            if (idx >= 0) {
-                intersection++
-                copyB.removeAt(idx)
+            for (j in gramsB.indices) {
+                if (!matchedB[j] && gramsB[j] == gram) {
+                    matchedB[j] = true
+                    intersection++
+                    break
+                }
             }
         }
 
         return (2.0 * intersection) / (gramsA.size + gramsB.size)
     }
+
+    /**
+     * Computes the Sørensen–Dice coefficient of character bigrams/trigrams between [a] and [b].
+     * Returns a score in the range [0.0, 1.0].
+     */
+    fun similarity(
+        a: String,
+        b: String,
+    ): Double = similarityFolded(fold(a), fold(b))
 
     /**
      * Determines whether [query] phonetically matches [targetText] above [threshold].
@@ -122,18 +130,19 @@ object PhoneticMatchHelper {
         threshold: Double = 0.65,
     ): Boolean {
         if (query.isBlank() || targetText.isBlank()) return false
-        val score = similarity(query, targetText)
+        val queryFolded = fold(query)
+        val targetFolded = fold(targetText)
+        val score = similarityFolded(queryFolded, targetFolded)
         if (score >= threshold) return true
 
         // Also test token-by-token for multi-word queries (e.g. "gans" in "guns n roses")
-        val queryFolded = fold(query)
-        val targetFolded = fold(targetText)
         val queryTokens = queryFolded.split(' ').filter { it.length >= 2 }
         if (queryTokens.isNotEmpty()) {
+            val targetTokens = targetFolded.split(' ')
             val allTokensMatch =
                 queryTokens.all { qToken ->
                     targetFolded.contains(qToken) ||
-                        targetFolded.split(' ').any { tToken -> similarity(qToken, tToken) >= 0.75 }
+                        targetTokens.any { tToken -> similarityFolded(qToken, tToken) >= 0.75 }
                 }
             if (allTokensMatch) return true
         }
@@ -141,14 +150,14 @@ object PhoneticMatchHelper {
         return false
     }
 
-    private fun ngrams(
-        s: String,
-        n: Int,
-    ): List<String> {
-        if (s.length < n) return listOf(s)
-        val list = ArrayList<String>(s.length - n + 1)
-        for (i in 0..s.length - n) {
-            list.add(s.substring(i, i + n))
+    private fun bitPacked2Grams(s: String): IntArray {
+        val len = s.length
+        if (len < 2) {
+            return if (len == 0) IntArray(0) else intArrayOf(s[0].code)
+        }
+        val list = IntArray(len - 1)
+        for (i in 0 until len - 1) {
+            list[i] = (s[i].code shl 16) or s[i + 1].code
         }
         return list
     }

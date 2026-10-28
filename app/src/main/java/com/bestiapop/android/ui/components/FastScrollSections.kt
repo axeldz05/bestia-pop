@@ -124,11 +124,11 @@ object FastScrollSections {
     private data class ParsedItemDate(
         val index: Int,
         val epochMs: Long,
-        val year: Int,
-        val month: Int,
-        val day: Int,
-        val hour: Int,
-        val previewText: String?,
+        val year: Int = 0,
+        val month: Int = 0,
+        val day: Int = 0,
+        val hour: Int = 0,
+        val previewText: String? = null,
     )
 
     /**
@@ -157,42 +157,55 @@ object FastScrollSections {
     ): List<FastScrollSection> {
         if (totalItems < MIN_ITEMS_THRESHOLD) return emptyList()
 
-        val validItems = ArrayList<ParsedItemDate>(totalItems)
-        val allFilteredItems = ArrayList<Pair<Int, Long>>(totalItems)
+        val parsedItems = ArrayList<ParsedItemDate>(totalItems)
+        val distinctYears = HashSet<Int>()
+        val distinctMonths = HashSet<Int>()
+        val distinctDays = HashSet<Int>()
+        val distinctHours = HashSet<Int>()
 
         for (i in 0 until totalItems) {
             if (!isValidItem(i)) continue
             val epoch = getDateAdded(i)
-            allFilteredItems += (i to epoch)
-            if (epoch > 0L) {
+            if (epoch <= 0L) {
+                parsedItems +=
+                    ParsedItemDate(
+                        index = i,
+                        epochMs = 0L,
+                        previewText = getPreviewText(i),
+                    )
+            } else {
                 val zdt = Instant.ofEpochMilli(epoch).atZone(defaultZone)
-                validItems +=
+                val year = zdt.year
+                val month = zdt.monthValue
+                val day = zdt.dayOfMonth
+                val hour = zdt.hour
+                parsedItems +=
                     ParsedItemDate(
                         index = i,
                         epochMs = epoch,
-                        year = zdt.year,
-                        month = zdt.monthValue,
-                        day = zdt.dayOfMonth,
-                        hour = zdt.hour,
+                        year = year,
+                        month = month,
+                        day = day,
+                        hour = hour,
                         previewText = getPreviewText(i),
                     )
+                distinctYears.add(year)
+                distinctMonths.add((year shl 4) or month)
+                val ymd = (year shl 9) or (month shl 5) or day
+                distinctDays.add(ymd)
+                distinctHours.add((ymd shl 5) or hour)
             }
         }
 
-        if (allFilteredItems.size < MIN_ITEMS_THRESHOLD) return emptyList()
-        if (validItems.isEmpty()) return emptyList()
-
-        val distinctYears = validItems.map { it.year }.distinct().size
-        val distinctMonths = validItems.map { it.year to it.month }.distinct().size
-        val distinctDays = validItems.map { Triple(it.year, it.month, it.day) }.distinct().size
-        val distinctHours = validItems.map { "${it.year}-${it.month}-${it.day}-${it.hour}" }.distinct().size
+        if (parsedItems.size < MIN_ITEMS_THRESHOLD) return emptyList()
+        if (distinctYears.isEmpty()) return emptyList()
 
         val granularity =
             when {
-                distinctMonths > 24 -> DateGranularity.YEAR
-                distinctMonths > 1 -> DateGranularity.MONTH
-                distinctDays > 1 -> DateGranularity.DAY
-                distinctHours > 1 -> DateGranularity.HOUR
+                distinctMonths.size > 24 -> DateGranularity.YEAR
+                distinctMonths.size > 1 -> DateGranularity.MONTH
+                distinctDays.size > 1 -> DateGranularity.DAY
+                distinctHours.size > 1 -> DateGranularity.HOUR
                 else -> DateGranularity.MONTH
             }
 
@@ -200,17 +213,15 @@ object FastScrollSections {
         val sections = ArrayList<FastScrollSection>()
         var lastKey: String? = null
 
-        for (item in allFilteredItems) {
-            val (idx, epoch) = item
+        for (item in parsedItems) {
             val (label, popupLabel, sectionKey) =
-                if (epoch <= 0L) {
+                if (item.epochMs <= 0L) {
                     Triple("#", "Sin fecha", "no-date")
                 } else {
-                    val zdt = Instant.ofEpochMilli(epoch).atZone(defaultZone)
-                    val year = zdt.year
-                    val month = zdt.monthValue
-                    val day = zdt.dayOfMonth
-                    val hour = zdt.hour
+                    val year = item.year
+                    val month = item.month
+                    val day = item.day
+                    val hour = item.hour
                     val monthShort = SPANISH_MONTHS_SHORT.getOrElse(month) { "Mes" }
                     val monthFull = SPANISH_MONTHS_FULL.getOrElse(month) { "Mes" }
 
@@ -225,7 +236,7 @@ object FastScrollSections {
                         }
 
                         DateGranularity.DAY -> {
-                            val itemDate = zdt.toLocalDate()
+                            val itemDate = LocalDate.of(year, month, day)
                             val dayDiff = ChronoUnit.DAYS.between(itemDate, today)
                             val (l, p) =
                                 when {
@@ -250,8 +261,8 @@ object FastScrollSections {
                     FastScrollSection(
                         label = label,
                         popupLabel = popupLabel,
-                        itemIndex = idx,
-                        previewText = getPreviewText(idx),
+                        itemIndex = item.index,
+                        previewText = item.previewText,
                     )
             }
         }
@@ -312,7 +323,29 @@ object FastScrollSections {
      * Level 1 primitive: Iterates over [totalItems] and builds deduplicated [FastScrollSection]s
      * using the section descriptor returned by [resolveSection]. If consecutive items share the
      * same [FastScrollSection.label], they are collapsed under the first occurrence's index.
+     * Evaluates [resolveLabel] first to avoid allocating [FastScrollSection] for duplicate consecutive items.
      */
+    inline fun buildDeduplicatedSections(
+        totalItems: Int,
+        resolveLabel: (index: Int) -> String?,
+        resolveSection: (index: Int) -> FastScrollSection?,
+    ): List<FastScrollSection> {
+        if (totalItems < MIN_ITEMS_THRESHOLD) return emptyList()
+        val sections = ArrayList<FastScrollSection>()
+        var lastKey: String? = null
+
+        for (i in 0 until totalItems) {
+            val label = resolveLabel(i) ?: continue
+            if (label != lastKey) {
+                val section = resolveSection(i) ?: continue
+                lastKey = section.label
+                sections += section
+            }
+        }
+
+        return if (sections.size <= 1) emptyList() else sections
+    }
+
     inline fun buildDeduplicatedSections(
         totalItems: Int,
         resolveSection: (index: Int) -> FastScrollSection?,
@@ -368,64 +401,111 @@ object FastScrollSections {
             )
         }
 
-        return buildDeduplicatedSections(model.size) { i ->
-            val item = model.itemAt(i)
-            if (hasHeaders && item is LibraryListItem.SongRow) {
-                null
-            } else {
-                when (item) {
-                    is LibraryListItem.AlbumHeader -> {
-                        when (sortOption) {
-                            SortOption.TITLE, SortOption.ALBUM -> {
-                                FastScrollSection(textSection(item.displayName), i, item.displayName)
-                            }
-
-                            SortOption.ARTIST -> {
-                                FastScrollSection(textSection(item.artistName), i, item.artistName)
-                            }
-
-                            SortOption.GENRE -> {
-                                FastScrollSection(genreSection(item.sortHint), i, item.displayName)
-                            }
-
-                            SortOption.DATE_ADDED -> {
-                                val firstSong = model.songsById[item.songIds.firstOrNull()]
-                                FastScrollSection(dateSection(firstSong?.dateAdded ?: 0L), i, item.displayName)
-                            }
-                        }
-                    }
-
-                    is LibraryListItem.SongRow -> {
-                        val song = item.song
-                        if (emphasizeLastPlayed) {
-                            FastScrollSection(recentSection(song.lastPlayedAt), i, "${song.title} • ${song.artist}")
-                        } else {
+        return buildDeduplicatedSections(
+            totalItems = model.size,
+            resolveLabel = { i ->
+                val item = model.itemAt(i)
+                if (hasHeaders && item is LibraryListItem.SongRow) {
+                    null
+                } else {
+                    when (item) {
+                        is LibraryListItem.AlbumHeader -> {
                             when (sortOption) {
-                                SortOption.TITLE -> {
-                                    FastScrollSection(textSection(song.title), i, "${song.title} • ${song.artist}")
+                                SortOption.TITLE, SortOption.ALBUM -> {
+                                    normalizeSectionChar(item.displayName)
                                 }
 
                                 SortOption.ARTIST -> {
-                                    FastScrollSection(textSection(song.artist), i, "${song.artist} • ${song.title}")
-                                }
-
-                                SortOption.ALBUM -> {
-                                    FastScrollSection(textSection(song.album), i, "${song.album} • ${song.title}")
+                                    normalizeSectionChar(item.artistName)
                                 }
 
                                 SortOption.GENRE -> {
-                                    FastScrollSection(genreSection(song.genre), i, "${song.genre ?: "Desconocido"} • ${song.title}")
+                                    genreSection(item.sortHint).first
                                 }
 
                                 SortOption.DATE_ADDED -> {
-                                    FastScrollSection(dateSection(song.dateAdded), i, song.title)
+                                    val firstSong = model.songsById[item.songIds.firstOrNull()]
+                                    dateSection(firstSong?.dateAdded ?: 0L).first
+                                }
+                            }
+                        }
+
+                        is LibraryListItem.SongRow -> {
+                            val song = item.song
+                            if (emphasizeLastPlayed) {
+                                recentSection(song.lastPlayedAt).first
+                            } else {
+                                when (sortOption) {
+                                    SortOption.TITLE -> normalizeSectionChar(song.title)
+                                    SortOption.ARTIST -> normalizeSectionChar(song.artist)
+                                    SortOption.ALBUM -> normalizeSectionChar(song.album)
+                                    SortOption.GENRE -> genreSection(song.genre).first
+                                    SortOption.DATE_ADDED -> dateSection(song.dateAdded).first
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
+            },
+            resolveSection = { i ->
+                val item = model.itemAt(i)
+                if (hasHeaders && item is LibraryListItem.SongRow) {
+                    null
+                } else {
+                    when (item) {
+                        is LibraryListItem.AlbumHeader -> {
+                            when (sortOption) {
+                                SortOption.TITLE, SortOption.ALBUM -> {
+                                    FastScrollSection(textSection(item.displayName), i, item.displayName)
+                                }
+
+                                SortOption.ARTIST -> {
+                                    FastScrollSection(textSection(item.artistName), i, item.artistName)
+                                }
+
+                                SortOption.GENRE -> {
+                                    FastScrollSection(genreSection(item.sortHint), i, item.displayName)
+                                }
+
+                                SortOption.DATE_ADDED -> {
+                                    val firstSong = model.songsById[item.songIds.firstOrNull()]
+                                    FastScrollSection(dateSection(firstSong?.dateAdded ?: 0L), i, item.displayName)
+                                }
+                            }
+                        }
+
+                        is LibraryListItem.SongRow -> {
+                            val song = item.song
+                            if (emphasizeLastPlayed) {
+                                FastScrollSection(recentSection(song.lastPlayedAt), i, "${song.title} • ${song.artist}")
+                            } else {
+                                when (sortOption) {
+                                    SortOption.TITLE -> {
+                                        FastScrollSection(textSection(song.title), i, "${song.title} • ${song.artist}")
+                                    }
+
+                                    SortOption.ARTIST -> {
+                                        FastScrollSection(textSection(song.artist), i, "${song.artist} • ${song.title}")
+                                    }
+
+                                    SortOption.ALBUM -> {
+                                        FastScrollSection(textSection(song.album), i, "${song.album} • ${song.title}")
+                                    }
+
+                                    SortOption.GENRE -> {
+                                        FastScrollSection(genreSection(song.genre), i, "${song.genre ?: "Desconocido"} • ${song.title}")
+                                    }
+
+                                    SortOption.DATE_ADDED -> {
+                                        FastScrollSection(dateSection(song.dateAdded), i, song.title)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        )
     }
 
     /**
@@ -443,26 +523,38 @@ object FastScrollSections {
             )
         }
 
-        return buildDeduplicatedSections(albums.size) { i ->
-            val album = albums[i]
-            when (sortOption) {
-                SortOption.TITLE, SortOption.ALBUM -> {
-                    FastScrollSection(textSection(album.displayName), i, "${album.displayName} • ${album.artist}")
+        return buildDeduplicatedSections(
+            totalItems = albums.size,
+            resolveLabel = { i ->
+                val album = albums[i]
+                when (sortOption) {
+                    SortOption.TITLE, SortOption.ALBUM -> normalizeSectionChar(album.displayName)
+                    SortOption.ARTIST -> normalizeSectionChar(album.artist)
+                    SortOption.GENRE -> genreSection(album.genre).first
+                    SortOption.DATE_ADDED -> dateSection(album.dateAdded ?: 0L).first
                 }
+            },
+            resolveSection = { i ->
+                val album = albums[i]
+                when (sortOption) {
+                    SortOption.TITLE, SortOption.ALBUM -> {
+                        FastScrollSection(textSection(album.displayName), i, "${album.displayName} • ${album.artist}")
+                    }
 
-                SortOption.ARTIST -> {
-                    FastScrollSection(textSection(album.artist), i, "${album.artist} • ${album.displayName}")
-                }
+                    SortOption.ARTIST -> {
+                        FastScrollSection(textSection(album.artist), i, "${album.artist} • ${album.displayName}")
+                    }
 
-                SortOption.GENRE -> {
-                    FastScrollSection(genreSection(album.genre), i, "${album.displayName} (${album.genre ?: ""})")
-                }
+                    SortOption.GENRE -> {
+                        FastScrollSection(genreSection(album.genre), i, "${album.displayName} (${album.genre ?: ""})")
+                    }
 
-                SortOption.DATE_ADDED -> {
-                    FastScrollSection(dateSection(album.dateAdded ?: 0L), i, album.displayName)
+                    SortOption.DATE_ADDED -> {
+                        FastScrollSection(dateSection(album.dateAdded ?: 0L), i, album.displayName)
+                    }
                 }
-            }
-        }
+            },
+        )
     }
 
     /**
@@ -480,22 +572,33 @@ object FastScrollSections {
             )
         }
 
-        return buildDeduplicatedSections(artists.size) { i ->
-            val artist = artists[i]
-            when (sortOption) {
-                SortOption.TITLE, SortOption.ARTIST, SortOption.ALBUM -> {
-                    FastScrollSection(textSection(artist.name), i, artist.name)
+        return buildDeduplicatedSections(
+            totalItems = artists.size,
+            resolveLabel = { i ->
+                val artist = artists[i]
+                when (sortOption) {
+                    SortOption.TITLE, SortOption.ARTIST, SortOption.ALBUM -> normalizeSectionChar(artist.name)
+                    SortOption.GENRE -> genreSection(artist.genre).first
+                    SortOption.DATE_ADDED -> dateSection(artist.dateAdded ?: 0L).first
                 }
+            },
+            resolveSection = { i ->
+                val artist = artists[i]
+                when (sortOption) {
+                    SortOption.TITLE, SortOption.ARTIST, SortOption.ALBUM -> {
+                        FastScrollSection(textSection(artist.name), i, artist.name)
+                    }
 
-                SortOption.GENRE -> {
-                    FastScrollSection(genreSection(artist.genre), i, "${artist.name} (${artist.genre ?: ""})")
-                }
+                    SortOption.GENRE -> {
+                        FastScrollSection(genreSection(artist.genre), i, "${artist.name} (${artist.genre ?: ""})")
+                    }
 
-                SortOption.DATE_ADDED -> {
-                    FastScrollSection(dateSection(artist.dateAdded ?: 0L), i, artist.name)
+                    SortOption.DATE_ADDED -> {
+                        FastScrollSection(dateSection(artist.dateAdded ?: 0L), i, artist.name)
+                    }
                 }
-            }
-        }
+            },
+        )
     }
 
     /**
@@ -513,12 +616,22 @@ object FastScrollSections {
             )
         }
 
-        return buildDeduplicatedSections(genres.size) { i ->
-            val genre = genres[i]
-            when (sortOption) {
-                SortOption.DATE_ADDED -> FastScrollSection(dateSection(genre.dateAdded ?: 0L), i, genre.name)
-                else -> FastScrollSection(genreSection(genre.name), i, genre.name)
-            }
-        }
+        return buildDeduplicatedSections(
+            totalItems = genres.size,
+            resolveLabel = { i ->
+                val genre = genres[i]
+                when (sortOption) {
+                    SortOption.DATE_ADDED -> dateSection(genre.dateAdded ?: 0L).first
+                    else -> genreSection(genre.name).first
+                }
+            },
+            resolveSection = { i ->
+                val genre = genres[i]
+                when (sortOption) {
+                    SortOption.DATE_ADDED -> FastScrollSection(dateSection(genre.dateAdded ?: 0L), i, genre.name)
+                    else -> FastScrollSection(genreSection(genre.name), i, genre.name)
+                }
+            },
+        )
     }
 }

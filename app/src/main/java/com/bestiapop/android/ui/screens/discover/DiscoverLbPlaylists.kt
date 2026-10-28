@@ -51,6 +51,7 @@ import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.firstArtworkUri
 import com.bestiapop.android.data.model.toDiscoverOrigin
+import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.ui.components.AlbumDownloadStateButton
 import com.bestiapop.android.ui.components.ArtworkThumbnail
 import com.bestiapop.android.ui.components.CollectionDetailHero
@@ -337,9 +338,13 @@ internal fun CfRecommendationsDetailScreen(
                         }
                     }.orEmpty()
             }
+        val remoteMatchKeys: Set<String> =
+            remember(remoteMatches) {
+                remoteMatches.flatMap { TrackMatchKeys.candidateMatchKeys(it.identity.artist, it.identity.title) }.toHashSet()
+            }
         val cfDownloadProgress =
-            remember(actions.activeDownloads, remoteMatches) {
-                actions.activeDownloads.findTracksDownloadProgress(remoteMatches.map { it.identity })
+            remember(actions.activeDownloads, remoteMatchKeys) {
+                actions.activeDownloads.findTracksDownloadProgress(remoteMatchKeys)
             }
 
         MatchedPlaylistContent(
@@ -502,9 +507,13 @@ internal fun LbPlaylistDetailScreen(
                     }
                 }
             }
+        val remoteMatchKeys: Set<String> =
+            remember(remoteMatches) {
+                remoteMatches.flatMap { TrackMatchKeys.candidateMatchKeys(it.identity.artist, it.identity.title) }.toHashSet()
+            }
         val lbDownloadProgress =
-            remember(actions.activeDownloads, remoteMatches) {
-                actions.activeDownloads.findTracksDownloadProgress(remoteMatches.map { it.identity })
+            remember(actions.activeDownloads, remoteMatchKeys) {
+                actions.activeDownloads.findTracksDownloadProgress(remoteMatchKeys)
             }
 
         MatchedPlaylistContent(

@@ -524,9 +524,13 @@ private fun PlaylistDetailScreen(
                     remember(remoteSongs, pendingTracks) {
                         remoteSongs + pendingTracks
                     }
+                val undownloadedMatchKeys: Set<String> =
+                    remember(undownloadedMetas) {
+                        undownloadedMetas.flatMap { TrackMatchKeys.candidateMatchKeys(it.artist, it.title) }.toHashSet()
+                    }
                 val playlistDownloadProgress =
-                    remember(activeDownloads, undownloadedMetas) {
-                        activeDownloads.findTracksDownloadProgress(undownloadedMetas)
+                    remember(activeDownloads, undownloadedMatchKeys) {
+                        activeDownloads.findTracksDownloadProgress(undownloadedMatchKeys)
                     }
                 val onDownloadAllAction: () -> Unit = {
                     if (pendingTracks.isNotEmpty()) {

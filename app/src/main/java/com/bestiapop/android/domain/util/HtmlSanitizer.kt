@@ -9,6 +9,7 @@ object HtmlSanitizer {
     private val P_CLOSE_OPEN_REGEX = Regex("</p>\\s*<p[^>]*>", RegexOption.IGNORE_CASE)
     private val DECIMAL_ENTITY_REGEX = Regex("&#(\\d+);")
     private val HEX_ENTITY_REGEX = Regex("&#x([0-9a-fA-F]+);")
+    private val MULTIPLE_NEWLINES_REGEX = Regex("\n{3,}")
 
     /**
      * Strips HTML tags, transforms line breaks and paragraphs into clean newlines,
@@ -53,7 +54,7 @@ object HtmlSanitizer {
             .lines()
             .map { it.trim() }
             .joinToString("\n")
-            .replace(Regex("\n{3,}"), "\n\n")
+            .replace(MULTIPLE_NEWLINES_REGEX, "\n\n")
             .trim()
             .takeIf { it.isNotBlank() }
     }

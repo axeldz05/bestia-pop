@@ -97,6 +97,8 @@ object MetadataSplitter {
             "edit",
         )
 
+    private const val MAX_DYNAMIC_ARTIST_ALIASES = 1000
+
     /**
      * Registers an alias association between [canonical] and [alias] dynamically at runtime.
      * Both names will share the same [artistIdentityKey] and be returned in [artistAliases].
@@ -111,6 +113,12 @@ object MetadataSplitter {
             cleanCanonical.equals(cleanAlias, ignoreCase = true)
         ) {
             return
+        }
+
+        if (dynamicArtistAliases.size >= MAX_DYNAMIC_ARTIST_ALIASES ||
+            dynamicCanonicalKeys.size >= MAX_DYNAMIC_ARTIST_ALIASES
+        ) {
+            clearDynamicArtistAliases()
         }
 
         val key = artistIdentityKey(cleanCanonical)

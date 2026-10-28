@@ -7,6 +7,7 @@ import java.time.Instant
 
 object GitHubReleaseParser {
     private val VERSION_CODE_LINE = Regex("""(?im)^\s*versionCode\s*:\s*(\d+)\s*$""")
+    private val MULTIPLE_NEWLINES_REGEX = Regex("""\n{3,}""")
 
     /**
      * One GitHub `/releases` payload → published releases, newest first as GitHub returns them.
@@ -55,7 +56,7 @@ object GitHubReleaseParser {
     fun stripVersionCodeLine(releaseBody: String): String =
         VERSION_CODE_LINE
             .replace(releaseBody, "")
-            .replace(Regex("""\n{3,}"""), "\n\n")
+            .replace(MULTIPLE_NEWLINES_REGEX, "\n\n")
             .trim()
 
     private fun parseTimestampMs(raw: String?): Long? {

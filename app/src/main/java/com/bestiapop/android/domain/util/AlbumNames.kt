@@ -57,10 +57,9 @@ fun albumNamesMatch(
             val forms = LinkedHashSet<String>()
             val ident = albumIdentityKey(name)
             if (ident.isNotEmpty()) forms.add(ident)
-            val parenRegex = Regex("""[\(\[\{]([^\)\]\}]+)[\)\]\}]""")
-            val outside = TrackMatchKeys.normalize(stripAlbumEditionDecor(parenRegex.replace(name, " ")))
+            val outside = TrackMatchKeys.normalize(stripAlbumEditionDecor(PAREN_CONTENT_REGEX.replace(name, " ")))
             if (outside.isNotEmpty()) forms.add(outside)
-            for (m in parenRegex.findAll(name)) {
+            for (m in PAREN_CONTENT_REGEX.findAll(name)) {
                 val inside = TrackMatchKeys.normalize(stripAlbumEditionDecor(m.groupValues[1]))
                 if (inside.isNotEmpty()) forms.add(inside)
             }
@@ -337,6 +336,7 @@ fun dominantNonBlank(
 
 private val identityKeyCache = ConcurrentHashMap<String, String>()
 private val WHITESPACE = Regex("\\s+")
+private val PAREN_CONTENT_REGEX = Regex("""[\(\[\{]([^\)\]\}]+)[\)\]\}]""")
 
 private fun isOtherScriptSubtitle(raw: String): Boolean {
     val letters = raw.filter { it.isLetter() }

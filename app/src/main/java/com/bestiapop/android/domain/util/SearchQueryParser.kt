@@ -46,6 +46,11 @@ object SearchQueryParser {
             "dosmiles" to (2000..2009),
         )
 
+    private val SPANISH_NAMED_DECADE_REGEXES =
+        SPANISH_NAMED_DECADES.map { (name, range) ->
+            Regex("""\b(?:(?:de\s+los|los|del)\s+)?$name\b""", RegexOption.IGNORE_CASE) to range
+        }
+
     // Patterns for multi-decade connectors: "70 y 80", "80s & 90s", "70 and 80"
     private val MULTI_DECADE_REGEX =
         Regex(
@@ -70,6 +75,12 @@ object SearchQueryParser {
     // Exact 4-digit years: 1900..2099
     private val EXACT_YEAR_REGEX =
         Regex("""\b(19\d{2}|20\d{2})\b""")
+
+    private val FILLER_PHRASES_REGEX =
+        Regex("""\b(?:de\s+los|de\s+las|de\s+la|de|los|las|del|anos)\b""")
+
+    private val WHITESPACE_REGEX =
+        Regex("""\s+""")
 
     fun parse(rawQuery: String): ParsedSearchQuery {
         val trimmed = rawQuery.trim()
@@ -111,8 +122,7 @@ object SearchQueryParser {
         }
 
         // 4. Check Spanish named decades: "ochentas", "setentas", "noventas", "sesentas", "cincuentas"
-        for ((name, range) in SPANISH_NAMED_DECADES) {
-            val nameRegex = Regex("""\b(?:(?:de\s+los|los|del)\s+)?$name\b""", RegexOption.IGNORE_CASE)
+        for ((nameRegex, range) in SPANISH_NAMED_DECADE_REGEXES) {
             nameRegex.findAll(working).forEach { match ->
                 ranges.add(range)
                 working = working.replaceRange(match.range, " ")
@@ -143,8 +153,8 @@ object SearchQueryParser {
         // Strip filler phrases left by decade patterns: "de los", "de las", "anos", "del"
         val cleanedText =
             working
-                .replace(Regex("""\b(?:de\s+los|de\s+las|de\s+la|de|los|las|del|anos)\b"""), " ")
-                .replace(Regex("""\s+"""), " ")
+                .replace(FILLER_PHRASES_REGEX, " ")
+                .replace(WHITESPACE_REGEX, " ")
                 .trim()
 
         val textTokens = cleanedText.split(' ').filter { it.isNotEmpty() }

@@ -109,16 +109,21 @@ class LyricsCoordinator(
             },
         )
 
-    private val lyricsLookupAttempted =
-        object : LinkedHashSet<Long>() {
-            override fun add(element: Long): Boolean {
-                if (size >= 300) {
-                    val first = iterator().next()
-                    remove(first)
+    private val lyricsLookupAttempted: MutableSet<Long> =
+        Collections.synchronizedSet(
+            object : LinkedHashSet<Long>() {
+                override fun add(element: Long): Boolean {
+                    if (size >= 300) {
+                        val it = iterator()
+                        if (it.hasNext()) {
+                            val first = it.next()
+                            remove(first)
+                        }
+                    }
+                    return super.add(element)
                 }
-                return super.add(element)
-            }
-        }
+            },
+        )
 
     fun setPhoneticGuideEnabled(enabled: Boolean) {
         scope.launch { lyricsPreferences.setPhoneticGuideEnabled(enabled) }

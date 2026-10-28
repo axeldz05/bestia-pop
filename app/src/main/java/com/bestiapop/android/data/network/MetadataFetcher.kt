@@ -42,6 +42,9 @@ internal data class MetadataFetcherEndpoints(
 )
 
 object MetadataFetcher {
+    private val AUDIO_EXTENSIONS_REGEX = Regex("\\.(mp3|flac|m4a|wav|ogg|aac)$", RegexOption.IGNORE_CASE)
+    private val NON_ALPHANUMERIC_REGEX = Regex("[^\\p{L}\\p{Nd}]+")
+
     private val defaultClient =
         HttpClients.api
             .newBuilder()
@@ -76,7 +79,7 @@ object MetadataFetcher {
 
     private fun cleanString(raw: String): String =
         raw
-            .replace(Regex("\\.(mp3|flac|m4a|wav|ogg|aac)$", RegexOption.IGNORE_CASE), "")
+            .replace(AUDIO_EXTENSIONS_REGEX, "")
             .replace("_", " ")
             .trim()
 
@@ -1296,7 +1299,7 @@ object MetadataFetcher {
     private fun normalizeTextForComparison(raw: String): String =
         raw
             .lowercase()
-            .replace(Regex("[^\\p{L}\\p{Nd}]+"), " ")
+            .replace(NON_ALPHANUMERIC_REGEX, " ")
             .trim()
 
     internal fun isArtistMatching(

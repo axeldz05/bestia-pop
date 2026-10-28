@@ -8,6 +8,8 @@ import kotlin.math.max
  * (e.g. "gans an rous" -> "Guns N' Roses", "kueen" -> "Queen", "eisi disi" -> "AC/DC").
  */
 object PhoneticMatchHelper {
+    private val CONNECTOR_REGEX = Regex("""\s+(?:an|and|y|und|\&)\s+""")
+
     /**
      * Folds a text string into a normalized phonetic representation.
      * Merges homophones in Spanish/English listening:
@@ -25,7 +27,7 @@ object PhoneticMatchHelper {
         var s = " $base "
 
         // 1. Common English/Spanish connector words
-        s = s.replace(Regex("""\s+(?:an|and|y|und|\&)\s+"""), " n ")
+        s = s.replace(CONNECTOR_REGEX, " n ")
 
         // 1b. Iconic acoustic phonetic names & letter words
         s = s.replace("maicol", "michael")

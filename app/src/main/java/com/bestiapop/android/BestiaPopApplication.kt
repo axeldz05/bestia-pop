@@ -246,6 +246,10 @@ class BestiaPopApplication :
             .clearSharedCaches()
         com.bestiapop.android.domain.util
             .clearAlbumNameCaches()
+        com.bestiapop.android.domain.util.MetadataSplitter
+            .clearDynamicArtistAliases()
+        com.bestiapop.android.domain.util.TrackMatchKeys
+            .clearCaches()
         com.bestiapop.android.data.network.HttpClients
             .evictIdleConnections()
     }

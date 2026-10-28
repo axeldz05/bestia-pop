@@ -20,12 +20,27 @@ object TrackMatchKeys {
     private val WHITESPACE = Regex("\\s+")
 
     private const val MAX_NORMALIZE_CACHE_ENTRIES = 1000
+    private const val MAX_CANDIDATE_KEYS_CACHE_ENTRIES = 1000
 
     private val normalizeCache =
         object : java.util.LinkedHashMap<String, String>(128, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > MAX_NORMALIZE_CACHE_ENTRIES
         }
+
+    private val candidateKeysCache =
+        object : java.util.LinkedHashMap<String, List<String>>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?): Boolean =
+                size > MAX_CANDIDATE_KEYS_CACHE_ENTRIES
+        }
+
     private val cacheLock = Any()
+
+    fun clearCaches() {
+        synchronized(cacheLock) {
+            normalizeCache.clear()
+            candidateKeysCache.clear()
+        }
+    }
 
     private fun hasNonAscii(s: String): Boolean {
         for (i in 0 until s.length) {
@@ -333,6 +348,11 @@ object TrackMatchKeys {
         artist: String,
         title: String,
     ): List<String> {
+        val cacheKey = "$artist\u0000$title"
+        synchronized(cacheLock) {
+            candidateKeysCache[cacheKey]?.let { return it }
+        }
+
         val canonical = matchKey(artist, title)
         if (canonical.isEmpty()) return emptyList()
 
@@ -448,7 +468,11 @@ object TrackMatchKeys {
             emitTitle(clean)
         }
 
-        return out.toList()
+        val result = out.toList()
+        synchronized(cacheLock) {
+            candidateKeysCache[cacheKey] = result
+        }
+        return result
     }
 
     /** Level 2: Candidate match keys directly from [TrackMeta] without unpacking. */

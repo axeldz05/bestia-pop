@@ -38,6 +38,7 @@ import com.bestiapop.android.data.model.DownloadMessages
 import com.bestiapop.android.data.model.TrackMeta
 import com.bestiapop.android.domain.usecase.RelatedAlbumItem
 import com.bestiapop.android.domain.util.TrackMatchKeys
+import com.bestiapop.android.domain.util.candidateMatchKeys
 
 /** L1: circular progress + percent label. */
 @Composable
@@ -290,7 +291,7 @@ fun List<ActiveDownload>.findTracksDownloadProgress(matchKeys: Set<String>): Act
 /** Level 1: Query download progress across active transfers for a given list of tracks. */
 fun List<ActiveDownload>.findTracksDownloadProgress(tracks: Iterable<TrackMeta>): ActiveAlbumDownloadProgress {
     if (isEmpty()) return ActiveAlbumDownloadProgress()
-    val matchKeys = tracks.flatMap { TrackMatchKeys.candidateMatchKeys(it.artist, it.title) }.toHashSet()
+    val matchKeys = tracks.candidateMatchKeys()
     return findTracksDownloadProgress(matchKeys)
 }
 

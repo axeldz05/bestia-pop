@@ -81,6 +81,7 @@ import com.bestiapop.android.data.model.isRemote
 import com.bestiapop.android.data.model.toPlayableItem
 import com.bestiapop.android.data.preferences.SubmenuSwipeAction
 import com.bestiapop.android.domain.util.TrackMatchKeys
+import com.bestiapop.android.domain.util.candidateMatchKeys
 import com.bestiapop.android.ui.MusicPlayerViewModel
 import com.bestiapop.android.ui.components.AlbumDownloadStateButton
 import com.bestiapop.android.ui.components.ArtworkHero
@@ -526,7 +527,7 @@ private fun PlaylistDetailScreen(
                     }
                 val undownloadedMatchKeys: Set<String> =
                     remember(undownloadedMetas) {
-                        undownloadedMetas.flatMap { TrackMatchKeys.candidateMatchKeys(it.artist, it.title) }.toHashSet()
+                        undownloadedMetas.candidateMatchKeys()
                     }
                 val playlistDownloadProgress =
                     remember(activeDownloads, undownloadedMatchKeys) {

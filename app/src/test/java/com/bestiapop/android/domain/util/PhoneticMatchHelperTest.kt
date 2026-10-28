@@ -43,4 +43,20 @@ class PhoneticMatchHelperTest {
             )
         assertTrue(matches)
     }
+
+    @Test
+    fun similarity_edgeCases() {
+        org.junit.Assert.assertEquals(1.0, PhoneticMatchHelper.similarity("", ""), 0.001)
+        org.junit.Assert.assertEquals(0.0, PhoneticMatchHelper.similarity("a", ""), 0.001)
+        org.junit.Assert.assertEquals(0.0, PhoneticMatchHelper.similarity("", "b"), 0.001)
+        org.junit.Assert.assertEquals(1.0, PhoneticMatchHelper.similarity("a", "a"), 0.001)
+        org.junit.Assert.assertEquals(0.0, PhoneticMatchHelper.similarity("a", "b"), 0.001)
+    }
+
+    @Test
+    fun matchesPhonetically_emptyOrNonMatch() {
+        org.junit.Assert.assertFalse(PhoneticMatchHelper.matchesPhonetically("", "Guns N' Roses"))
+        org.junit.Assert.assertFalse(PhoneticMatchHelper.matchesPhonetically("hello", ""))
+        org.junit.Assert.assertFalse(PhoneticMatchHelper.matchesPhonetically("completely unrelated", "Guns N' Roses"))
+    }
 }

@@ -478,6 +478,9 @@ object TrackMatchKeys {
     /** Level 2: Candidate match keys directly from [TrackMeta] without unpacking. */
     fun candidateMatchKeys(meta: TrackMeta): List<String> = candidateMatchKeys(meta.artist, meta.title)
 
+    /** Level 2: Candidate match keys set across an iterable of [TrackMeta] without unpacking. */
+    fun candidateMatchKeys(tracks: Iterable<TrackMeta>): Set<String> = tracks.flatMap { candidateMatchKeys(it) }.toHashSet()
+
     /** L2: stable [ActiveDownload] / queue id from artist+title (empty if either blank). */
     fun downloadIdFor(
         artist: String,
@@ -846,3 +849,6 @@ fun <T : TrackMeta> filterMissingAlbumCandidates(
         !matchesFuzzy
     }
 }
+
+/** Level 2: Candidate match keys set across an iterable of [TrackMeta] without unpacking. */
+fun Iterable<TrackMeta>.candidateMatchKeys(): Set<String> = TrackMatchKeys.candidateMatchKeys(this)

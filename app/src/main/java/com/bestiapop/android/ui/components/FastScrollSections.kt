@@ -346,25 +346,6 @@ object FastScrollSections {
         return if (sections.size <= 1) emptyList() else sections
     }
 
-    inline fun buildDeduplicatedSections(
-        totalItems: Int,
-        resolveSection: (index: Int) -> FastScrollSection?,
-    ): List<FastScrollSection> {
-        if (totalItems < MIN_ITEMS_THRESHOLD) return emptyList()
-        val sections = ArrayList<FastScrollSection>()
-        var lastKey: String? = null
-
-        for (i in 0 until totalItems) {
-            val section = resolveSection(i) ?: continue
-            if (section.label != lastKey) {
-                lastKey = section.label
-                sections += section
-            }
-        }
-
-        return if (sections.size <= 1) emptyList() else sections
-    }
-
     /**
      * Builds sections for [LibraryListModel] (songs, album groups, and recent lists).
      */

@@ -52,6 +52,7 @@ import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.firstArtworkUri
 import com.bestiapop.android.data.model.toDiscoverOrigin
 import com.bestiapop.android.domain.util.TrackMatchKeys
+import com.bestiapop.android.domain.util.candidateMatchKeys
 import com.bestiapop.android.ui.components.AlbumDownloadStateButton
 import com.bestiapop.android.ui.components.ArtworkThumbnail
 import com.bestiapop.android.ui.components.CollectionDetailHero
@@ -340,7 +341,7 @@ internal fun CfRecommendationsDetailScreen(
             }
         val remoteMatchKeys: Set<String> =
             remember(remoteMatches) {
-                remoteMatches.flatMap { TrackMatchKeys.candidateMatchKeys(it.identity.artist, it.identity.title) }.toHashSet()
+                remoteMatches.map { it.identity }.candidateMatchKeys()
             }
         val cfDownloadProgress =
             remember(actions.activeDownloads, remoteMatchKeys) {
@@ -509,7 +510,7 @@ internal fun LbPlaylistDetailScreen(
             }
         val remoteMatchKeys: Set<String> =
             remember(remoteMatches) {
-                remoteMatches.flatMap { TrackMatchKeys.candidateMatchKeys(it.identity.artist, it.identity.title) }.toHashSet()
+                remoteMatches.map { it.identity }.candidateMatchKeys()
             }
         val lbDownloadProgress =
             remember(actions.activeDownloads, remoteMatchKeys) {

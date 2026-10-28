@@ -318,6 +318,57 @@ class AppDatabaseMigrationTest {
         }
 
     @Test
+    fun migration17To18_preservesSongsAndCrossReferences() =
+        runTest {
+            createLegacyDatabase(version = 17, schema = ::createVersion17Schema) { db ->
+                db.execSQL(
+                    """
+                    INSERT INTO songs (
+                        id, uriString, title, artist, album, genre, durationMs, year, trackNumber,
+                        artworkUri, lyrics, folderPath, dateAdded, lastPlayedAt
+                    ) VALUES (
+                        101, '/music/yesterday.mp3', 'Yesterday', 'The Beatles', 'Help!', 'Rock',
+                        125000, 1965, 1, 'file:///art.jpg', 'lyrics text', '/music', 1000, 5000
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "INSERT INTO artists (id, name, normalizedName) VALUES (1, 'The Beatles', 'the beatles')",
+                )
+                db.execSQL(
+                    "INSERT INTO song_artist_cross_ref (songId, artistId, isPrimary, position) VALUES (101, 1, 1, 0)",
+                )
+                db.execSQL(
+                    "INSERT INTO genres (id, name, normalizedName) VALUES (1, 'Rock', 'rock')",
+                )
+                db.execSQL(
+                    "INSERT INTO song_genre_cross_ref (songId, genreId) VALUES (101, 1)",
+                )
+            }
+
+            val database = AppDatabase.getDatabase(context)
+            val musicDao = database.musicDao()
+
+            val songs = musicDao.getAllSongs()
+            assertEquals(1, songs.size)
+            assertEquals("Yesterday", songs[0].title)
+            assertEquals("The Beatles", songs[0].artist)
+            assertEquals("Help!", songs[0].album)
+
+            val artistSongs = musicDao.getSongsForArtistNormalized("the beatles")
+            assertEquals(1, artistSongs.size)
+            assertEquals(101L, artistSongs[0].id)
+
+            val genreSongs = musicDao.getSongsForGenreNormalized("rock")
+            assertEquals(1, genreSongs.size)
+            assertEquals(101L, genreSongs[0].id)
+
+            val albumSongs = musicDao.getSongsForAlbum("help!")
+            assertEquals(1, albumSongs.size)
+            assertEquals("Yesterday", albumSongs[0].title)
+        }
+
+    @Test
     fun migration1To13_runsWholeChainAndKeepsLegacyLibraryDataUsable() =
         runTest {
             createLegacyDatabase(version = 1, schema = ::createVersion1Schema) { db ->
@@ -574,6 +625,119 @@ class AppDatabaseMigrationTest {
     private fun createVersion12Schema(db: SupportSQLiteDatabase) {
         createVersion11Schema(db)
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_title` ON `songs` (`title`)")
+    }
+
+    private fun createVersion17Schema(db: SupportSQLiteDatabase) {
+        createVersion12Schema(db)
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_artist_album` ON `songs` (`artist`, `album`)")
+        db.execSQL("DROP INDEX IF EXISTS `index_songs_artist`")
+        db.execSQL("DROP TABLE IF EXISTS `playlist_song_cross_ref`")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `playlist_song_cross_ref` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `playlistId` INTEGER NOT NULL,
+                `songId` INTEGER NOT NULL,
+                `position` INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_playlist_song_cross_ref_playlistId` ON `playlist_song_cross_ref` (`playlistId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_playlist_song_cross_ref_songId` ON `playlist_song_cross_ref` (`songId`)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `artists` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `name` TEXT NOT NULL,
+                `normalizedName` TEXT NOT NULL,
+                `photoUri` TEXT
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_artists_normalizedName` ON `artists` (`normalizedName`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_artists_name` ON `artists` (`name`)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `genres` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `name` TEXT NOT NULL,
+                `normalizedName` TEXT NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_genres_normalizedName` ON `genres` (`normalizedName`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_genres_name` ON `genres` (`name`)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `song_artist_cross_ref` (
+                `songId` INTEGER NOT NULL,
+                `artistId` INTEGER NOT NULL,
+                `isPrimary` INTEGER NOT NULL DEFAULT 1,
+                `position` INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(`songId`, `artistId`),
+                FOREIGN KEY(`songId`) REFERENCES `songs`(`id`) ON DELETE CASCADE,
+                FOREIGN KEY(`artistId`) REFERENCES `artists`(`id`) ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_song_artist_cross_ref_songId` ON `song_artist_cross_ref` (`songId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_song_artist_cross_ref_artistId` ON `song_artist_cross_ref` (`artistId`)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `song_genre_cross_ref` (
+                `songId` INTEGER NOT NULL,
+                `genreId` INTEGER NOT NULL,
+                PRIMARY KEY(`songId`, `genreId`),
+                FOREIGN KEY(`songId`) REFERENCES `songs`(`id`) ON DELETE CASCADE,
+                FOREIGN KEY(`genreId`) REFERENCES `genres`(`id`) ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_song_genre_cross_ref_songId` ON `song_genre_cross_ref` (`songId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_song_genre_cross_ref_genreId` ON `song_genre_cross_ref` (`genreId`)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `album_artist_cross_ref` (
+                `albumKey` TEXT NOT NULL,
+                `artistId` INTEGER NOT NULL,
+                PRIMARY KEY(`albumKey`, `artistId`),
+                FOREIGN KEY(`artistId`) REFERENCES `artists`(`id`) ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_album_artist_cross_ref_albumKey` ON `album_artist_cross_ref` (`albumKey`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_album_artist_cross_ref_artistId` ON `album_artist_cross_ref` (`artistId`)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `album_genre_cross_ref` (
+                `albumKey` TEXT NOT NULL,
+                `genreId` INTEGER NOT NULL,
+                PRIMARY KEY(`albumKey`, `genreId`),
+                FOREIGN KEY(`genreId`) REFERENCES `genres`(`id`) ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_album_genre_cross_ref_albumKey` ON `album_genre_cross_ref` (`albumKey`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_album_genre_cross_ref_genreId` ON `album_genre_cross_ref` (`genreId`)")
+
+        db.execSQL("ALTER TABLE `playlist_pending_tracks` ADD COLUMN `artworkUri` TEXT DEFAULT NULL")
+        db.execSQL("ALTER TABLE `song_play_stats` ADD COLUMN `playCount` INTEGER NOT NULL DEFAULT 0")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `favorites` (
+                `songId` INTEGER NOT NULL,
+                `addedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`songId`)
+            )
+            """.trimIndent(),
+        )
     }
 
     private fun createSongsTableWithoutLastPlayed(db: SupportSQLiteDatabase) {

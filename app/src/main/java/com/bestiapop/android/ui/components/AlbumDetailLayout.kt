@@ -158,12 +158,10 @@ fun AlbumDetailLayout(
                                     modifier = Modifier.size(36.dp),
                                 )
                             }
-                            if (localSongs.isEmpty() && actions.onDownloadAll != null &&
-                                actions.albumStatus != ItemLibraryStatus.DOWNLOADED
-                            ) {
+                            actions.onDownloadAll?.let { onDownload ->
                                 AlbumDownloadStateButton(
                                     progress = actions.albumDownloadProgress,
-                                    onDownload = actions.onDownloadAll,
+                                    onDownload = onDownload,
                                 )
                             }
                         }

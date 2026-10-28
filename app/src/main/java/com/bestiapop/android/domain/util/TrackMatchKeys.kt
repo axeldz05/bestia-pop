@@ -695,13 +695,25 @@ fun CatalogAlbum.matchKey(): String = TrackMatchKeys.matchKey(artist, title)
 fun List<CatalogAlbum>.distinctCatalogAlbums(limit: Int = size): List<CatalogAlbum> =
     distinctCatalogAlbums(limit, artistOf = { it.artist }, titleOf = { it.title })
 
+/** Level 1: Filter out catalog tracks matching a local membership predicate. */
+fun List<OnlineCatalogTrack>.filterNotMatchingSongs(isLocal: (TrackMeta) -> Boolean): List<OnlineCatalogTrack> {
+    if (isEmpty()) return this
+    return filterNot { isLocal(it) }
+}
+
+/** Level 1: Filter out catalog tracks whose exact match exists in a pre-built [localIndex]. */
+fun List<OnlineCatalogTrack>.filterNotMatchingSongs(localIndex: Map<String, Song>): List<OnlineCatalogTrack> {
+    if (isEmpty() || localIndex.isEmpty()) return this
+    return filter { track ->
+        TrackMatchKeys.lookupLocalSong(localIndex, track) == null
+    }
+}
+
 /** Level 2: Filter out catalog tracks whose exact match exists in [localSongs]. */
 fun List<OnlineCatalogTrack>.filterNotMatchingSongs(localSongs: Collection<Song>): List<OnlineCatalogTrack> {
     if (isEmpty() || localSongs.isEmpty()) return this
     val localIndex = TrackMatchKeys.buildLibraryIndex(localSongs.toList())
-    return filter { track ->
-        TrackMatchKeys.lookupLocalSong(localIndex, track) == null
-    }
+    return filterNotMatchingSongs(localIndex)
 }
 
 /** Level 2: Filter out catalog albums whose exact match exists in [localAlbums]. */

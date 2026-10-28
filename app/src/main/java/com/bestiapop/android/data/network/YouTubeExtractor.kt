@@ -1460,58 +1460,22 @@ object YouTubeExtractor {
                 )
             }
 
-            var videoId = extractYouTubeId(trimmed)
-            if (videoId == null && isUrl) {
+            val explicitVideoId = extractYouTubeId(trimmed)
+            if (explicitVideoId == null && isUrl) {
                 return@withContext YouTubeExtractResult.Error("El enlace ingresado no contiene un ID de video de YouTube válido")
             }
 
-            if (videoId == null) {
-                val isIsrc = ISRC_REGEX.matches(trimmed)
-                val primaryQuery =
-                    if (isIsrc) {
-                        fallbackQuery?.takeIf { it.isNotBlank() && !ISRC_REGEX.matches(it) }
-                            ?: listOfNotNull(expected?.artist, expected?.title).joinToString(" ").trim()
-                    } else {
-                        trimmed
-                    }
-
-                if (primaryQuery.isNotBlank()) {
-                    val searchResults =
-                        searchYouTube(
-                            query = primaryQuery,
-                            expected = expected,
-                        )
-                    if (searchResults.isNotEmpty()) {
-                        videoId = searchResults.first().id
-                    } else {
-                        // Fallback query: Limpiar paréntesis, "Remastered", "Deluxe", "feat.", y caracteres especiales
-                        val candidateFallback =
-                            fallbackQuery?.takeIf { it != primaryQuery && !ISRC_REGEX.matches(it) } ?: run {
-                                primaryQuery
-                                    .replace(FALLBACK_PAREN, "")
-                                    .replace(FALLBACK_BRACKET, "")
-                                    .replace(NON_ALPHANUM_SPACE, " ")
-                                    .trim()
-                            }
-                        if (candidateFallback.isNotBlank() && candidateFallback != primaryQuery) {
-                            val fallbackResults =
-                                searchYouTube(
-                                    query = candidateFallback,
-                                    expected = expected,
-                                )
-                            if (fallbackResults.isNotEmpty()) {
-                                videoId = fallbackResults.first().id
-                            }
-                        }
-                    }
+            val isIsrc = ISRC_REGEX.matches(trimmed)
+            val primaryQuery =
+                if (isIsrc) {
+                    fallbackQuery?.takeIf { it.isNotBlank() && !ISRC_REGEX.matches(it) }
+                        ?: listOfNotNull(expected?.artist, expected?.title).joinToString(" ").trim()
+                } else if (explicitVideoId == null) {
+                    trimmed
+                } else {
+                    fallbackQuery?.takeIf { it.isNotBlank() && !ISRC_REGEX.matches(it) }
+                        ?: listOfNotNull(expected?.artist, expected?.title).joinToString(" ").trim()
                 }
-            }
-
-            if (videoId == null) {
-                return@withContext YouTubeExtractResult.Error("No se encontró ningún video en YouTube para la búsqueda ingresada")
-            }
-
-            var lastErrorReason = ""
 
             val candidateProfiles =
                 AUDIO_CLIENTS
@@ -1521,25 +1485,110 @@ object YouTubeExtractor {
                         AUDIO_CLIENTS.filter { it.name !in excludedClients }.ifEmpty { AUDIO_CLIENTS }
                     }
 
-            for (clientProfile in candidateProfiles) {
-                try {
-                    val (res, reason) = callPlayerApi(clientProfile, videoId)
-                    if (res != null) {
-                        return@withContext YouTubeExtractResult.Success(res)
+            var lastErrorReason = ""
+            var lastTestedVideoId = explicitVideoId.orEmpty()
+
+            fun testClientProfiles(vid: String): YouTubeStreamResult? {
+                lastTestedVideoId = vid
+                for (clientProfile in candidateProfiles) {
+                    try {
+                        val (res, reason) = callPlayerApi(clientProfile, vid)
+                        if (res != null) {
+                            return res
+                        }
+                        if (!reason.isNullOrBlank()) {
+                            lastErrorReason = reason
+                        }
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                        CrashReporter.recordNonFatal(
+                            e,
+                            mapOf(
+                                "yt_phase" to "player_api",
+                                "yt_client" to clientProfile.name,
+                                "yt_video_id" to vid,
+                            ),
+                        )
                     }
-                    if (!reason.isNullOrBlank()) {
-                        lastErrorReason = reason
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
+                }
+                return null
+            }
+
+            // 1. If explicit video ID was provided (direct URL or ID), try it first
+            if (explicitVideoId != null) {
+                val directResult = testClientProfiles(explicitVideoId)
+                if (directResult != null) {
+                    return@withContext YouTubeExtractResult.Success(directResult)
+                }
+                // If it failed and there is no query or it's a hardcoded direct URL, abort
+                if (isUrl || primaryQuery.isBlank() || primaryQuery == explicitVideoId) {
+                    val finalErrorMsg =
+                        if (lastErrorReason.isNotBlank()) {
+                            "El video de YouTube no está disponible ($lastErrorReason)"
+                        } else {
+                            "No se pudo extraer la pista de audio de este video de YouTube"
+                        }
                     CrashReporter.recordNonFatal(
-                        e,
+                        IllegalStateException(finalErrorMsg),
                         mapOf(
-                            "yt_phase" to "player_api",
-                            "yt_client" to clientProfile.name,
-                            "yt_video_id" to videoId,
+                            "yt_phase" to "extract_exhausted",
+                            "yt_video_id" to explicitVideoId,
+                            "yt_last_reason" to lastErrorReason.ifBlank { "none" },
                         ),
                     )
+                    return@withContext YouTubeExtractResult.Error(finalErrorMsg)
+                }
+            }
+
+            // 2. Query search candidates (multi-candidate fallback)
+            val candidateVideoIds = mutableListOf<String>()
+            if (primaryQuery.isNotBlank()) {
+                val searchResults =
+                    searchYouTube(
+                        query = primaryQuery,
+                        expected = expected,
+                    )
+                for (track in searchResults) {
+                    val vid = extractYouTubeId(track.id) ?: track.id.takeIf { !it.startsWith("http") && it.length == 11 }
+                    if (vid != null && vid != explicitVideoId && vid !in candidateVideoIds) {
+                        candidateVideoIds.add(vid)
+                        if (candidateVideoIds.size >= 5) break
+                    }
+                }
+                if (candidateVideoIds.isEmpty()) {
+                    val candidateFallback =
+                        fallbackQuery?.takeIf { it != primaryQuery && !ISRC_REGEX.matches(it) } ?: run {
+                            primaryQuery
+                                .replace(FALLBACK_PAREN, "")
+                                .replace(FALLBACK_BRACKET, "")
+                                .replace(NON_ALPHANUM_SPACE, " ")
+                                .trim()
+                        }
+                    if (candidateFallback.isNotBlank() && candidateFallback != primaryQuery) {
+                        val fallbackResults =
+                            searchYouTube(
+                                query = candidateFallback,
+                                expected = expected,
+                            )
+                        for (track in fallbackResults) {
+                            val vid = extractYouTubeId(track.id) ?: track.id.takeIf { !it.startsWith("http") && it.length == 11 }
+                            if (vid != null && vid != explicitVideoId && vid !in candidateVideoIds) {
+                                candidateVideoIds.add(vid)
+                                if (candidateVideoIds.size >= 5) break
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (candidateVideoIds.isEmpty() && explicitVideoId == null) {
+                return@withContext YouTubeExtractResult.Error("No se encontró ningún video en YouTube para la búsqueda ingresada")
+            }
+
+            for (candidateVid in candidateVideoIds) {
+                val candidateResult = testClientProfiles(candidateVid)
+                if (candidateResult != null) {
+                    return@withContext YouTubeExtractResult.Success(candidateResult)
                 }
             }
 
@@ -1554,7 +1603,7 @@ object YouTubeExtractor {
                 IllegalStateException(finalErrorMsg),
                 mapOf(
                     "yt_phase" to "extract_exhausted",
-                    "yt_video_id" to videoId,
+                    "yt_video_id" to lastTestedVideoId.ifBlank { explicitVideoId ?: "none" },
                     "yt_last_reason" to lastErrorReason.ifBlank { "none" },
                 ),
             )
@@ -1696,7 +1745,13 @@ object YouTubeExtractor {
             val status = playability?.optString("status")
             if (status != null && status != "OK") {
                 val reason = playability.optString("reason", status)
-                clientCooldowns[clientProfile.name] = System.currentTimeMillis() + DEFAULT_CLIENT_COOLDOWN_MS
+                // Only place client profile on cooldown if this is a client/IP level bot verification check,
+                // NOT when a specific video is age-restricted, login-gated, or unplayable!
+                if (reason.contains("bot", ignoreCase = true) ||
+                    (status == "LOGIN_REQUIRED" && reason.contains("Sign in to confirm", ignoreCase = true))
+                ) {
+                    clientCooldowns[clientProfile.name] = System.currentTimeMillis() + DEFAULT_CLIENT_COOLDOWN_MS
+                }
                 return Pair(null, reason)
             }
 

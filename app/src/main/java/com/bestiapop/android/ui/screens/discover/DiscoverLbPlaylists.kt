@@ -51,6 +51,7 @@ import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.firstArtworkUri
 import com.bestiapop.android.data.model.toDiscoverOrigin
+import com.bestiapop.android.ui.components.AlbumDownloadStateButton
 import com.bestiapop.android.ui.components.ArtworkThumbnail
 import com.bestiapop.android.ui.components.CollectionDetailHero
 import com.bestiapop.android.ui.components.DiscoverMatchedTrackActions
@@ -59,6 +60,7 @@ import com.bestiapop.android.ui.components.MatchedTrackLazyColumn
 import com.bestiapop.android.ui.components.ScreenBackHeader
 import com.bestiapop.android.ui.components.SongItemActions
 import com.bestiapop.android.ui.components.SongQueueActions
+import com.bestiapop.android.ui.components.findTracksDownloadProgress
 import com.bestiapop.android.ui.components.toListItem
 import com.bestiapop.android.ui.state.LoadPhase
 import com.bestiapop.android.ui.state.LoadableUiState
@@ -234,6 +236,7 @@ internal fun MatchedPlaylistContent(
     actions: DiscoverMatchedTrackActions,
     emptyMessage: String,
     modifier: Modifier = Modifier,
+    actionButtons: (@Composable RowScope.() -> Unit)? = null,
     bannerContent: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val listItems =
@@ -252,6 +255,7 @@ internal fun MatchedPlaylistContent(
             onShuffle = onShuffle,
             playEnabled = matches.isNotEmpty(),
             shuffleEnabled = matches.isNotEmpty(),
+            actionButtons = actionButtons ?: {},
             bannerContent = bannerContent,
         )
     }
@@ -321,6 +325,23 @@ internal fun CfRecommendationsDetailScreen(
         loading = matched == null && (state.phase is LoadPhase.Loading || state.phase is LoadPhase.Idle),
         errorMessage = state.errorMessage,
     ) {
+        val remoteMatches: List<PlayableItem.Remote> =
+            remember(matched?.matches) {
+                matched
+                    ?.matches
+                    ?.mapNotNull { match ->
+                        if (match.localSong == null) {
+                            match.toPlayableItem() as? PlayableItem.Remote
+                        } else {
+                            null
+                        }
+                    }.orEmpty()
+            }
+        val cfDownloadProgress =
+            remember(actions.activeDownloads, remoteMatches) {
+                actions.activeDownloads.findTracksDownloadProgress(remoteMatches.map { it.identity })
+            }
+
         MatchedPlaylistContent(
             title = "Recomendados para vos",
             subtitle = subtitle,
@@ -334,6 +355,19 @@ internal fun CfRecommendationsDetailScreen(
             onShuffle = onShuffle,
             actions = actions,
             emptyMessage = "Aún no hay recomendaciones CF para tu cuenta.",
+            actionButtons =
+                if (remoteMatches.isNotEmpty()) {
+                    {
+                        AlbumDownloadStateButton(
+                            progress = cfDownloadProgress,
+                            onDownload = {
+                                remoteMatches.forEach { actions.onDownloadRemote(it) }
+                            },
+                        )
+                    }
+                } else {
+                    null
+                },
         )
     }
 }
@@ -458,6 +492,20 @@ internal fun LbPlaylistDetailScreen(
             remember(matched) {
                 matched.detail.summary.coverUrl ?: matched.matches.firstArtworkUri()
             }
+        val remoteMatches: List<PlayableItem.Remote> =
+            remember(matched.matches) {
+                matched.matches.mapNotNull { match ->
+                    if (match.localSong == null) {
+                        match.toPlayableItem() as? PlayableItem.Remote
+                    } else {
+                        null
+                    }
+                }
+            }
+        val lbDownloadProgress =
+            remember(actions.activeDownloads, remoteMatches) {
+                actions.activeDownloads.findTracksDownloadProgress(remoteMatches.map { it.identity })
+            }
 
         MatchedPlaylistContent(
             title = matched.detail.summary.title,
@@ -472,6 +520,17 @@ internal fun LbPlaylistDetailScreen(
             onShuffle = onShuffle,
             actions = actions,
             emptyMessage = "Esta playlist no tiene tracks",
+            actionButtons =
+                if (hasUnmatched) {
+                    {
+                        AlbumDownloadStateButton(
+                            progress = lbDownloadProgress,
+                            onDownload = onImportWithDownloads,
+                        )
+                    }
+                } else {
+                    null
+                },
             bannerContent = {
                 if (hasMatched || hasUnmatched) {
                     Row(

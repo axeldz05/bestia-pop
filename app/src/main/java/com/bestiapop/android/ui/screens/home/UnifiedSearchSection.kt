@@ -56,6 +56,7 @@ import com.bestiapop.android.data.model.CatalogPlaylist
 import com.bestiapop.android.data.model.OnlineCatalogTrack
 import com.bestiapop.android.data.model.Playlist
 import com.bestiapop.android.data.model.Song
+import com.bestiapop.android.data.model.TrackMeta
 import com.bestiapop.android.domain.util.filterNotMatchingAlbums
 import com.bestiapop.android.domain.util.filterNotMatchingSongs
 import com.bestiapop.android.ui.components.ArtworkThumbnail
@@ -86,8 +87,8 @@ fun UnifiedSearchSection(
     localPlaylists: List<Playlist> = emptyList(),
     artists: List<Artist> = emptyList(),
     catalogPlaylists: List<CatalogPlaylist> = emptyList(),
-    allLocalSongs: List<Song> = localSongs,
-    allLocalAlbums: List<Album> = localAlbums,
+    isSongInLibrary: ((TrackMeta) -> Boolean)? = null,
+    isAlbumInLibrary: ((artist: String, title: String) -> Boolean)? = null,
     onSelectLocalAlbum: (Album) -> Unit = {},
     onSelectLocalPlaylist: (Playlist) -> Unit = {},
     onSelectArtist: (Artist) -> Unit = {},
@@ -96,13 +97,23 @@ fun UnifiedSearchSection(
     lazyListState: LazyListState = rememberLazyListState(),
 ) {
     val deduplicatedCatalogTracks =
-        remember(catalogTracks, allLocalSongs) {
-            catalogTracks.filterNotMatchingSongs(allLocalSongs)
+        remember(catalogTracks, isSongInLibrary) {
+            val predicate = isSongInLibrary
+            if (predicate != null) {
+                catalogTracks.filterNotMatchingSongs(predicate)
+            } else {
+                catalogTracks
+            }
         }
 
     val deduplicatedCatalogAlbums =
-        remember(catalogAlbums, allLocalAlbums) {
-            catalogAlbums.filterNotMatchingAlbums(allLocalAlbums)
+        remember(catalogAlbums, isAlbumInLibrary) {
+            val predicate = isAlbumInLibrary
+            if (predicate != null) {
+                catalogAlbums.filterNot { predicate(it.artist, it.title) }
+            } else {
+                catalogAlbums
+            }
         }
 
     var isArtistsExpanded by rememberSaveable { mutableStateOf(true) }
@@ -209,8 +220,14 @@ fun UnifiedSearchSection(
 
             if (localSongs.isEmpty() && localAlbums.isEmpty() && localPlaylists.isEmpty()) {
                 item {
+                    val emptyMessage =
+                        if (searchQuery.isBlank()) {
+                            "Escribe para buscar canciones, álbumes o artistas"
+                        } else {
+                            "Sin resultados locales que coincidan con \"$searchQuery\""
+                        }
                     Text(
-                        text = "Sin resultados locales que coincidan con \"$searchQuery\"",
+                        text = emptyMessage,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -284,6 +301,10 @@ fun UnifiedSearchSection(
 
                             catalogTracks.isNotEmpty() || catalogAlbums.isNotEmpty() || catalogPlaylists.isNotEmpty() -> {
                                 "Las sugerencias encontradas ya están en tu dispositivo"
+                            }
+
+                            searchQuery.isBlank() -> {
+                                "Las sugerencias de streaming aparecerán aquí"
                             }
 
                             else -> {

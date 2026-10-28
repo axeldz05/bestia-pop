@@ -15,24 +15,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -41,12 +31,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bestiapop.android.data.model.Album
 import com.bestiapop.android.data.model.Artist
 import com.bestiapop.android.data.model.CatalogAlbum
+import com.bestiapop.android.data.model.OnlineCatalogTrack
 import com.bestiapop.android.data.model.Playlist
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.isRemote
@@ -64,9 +54,26 @@ import com.bestiapop.android.ui.screens.discover.DiscoverListenBrainzActions
 import com.bestiapop.android.ui.screens.discover.DiscoverScreen
 import com.bestiapop.android.ui.screens.discover.DiscoverTopRelatedActions
 import com.bestiapop.android.ui.screens.library.rememberSongActionDialogs
+import com.bestiapop.android.ui.state.ItemLibraryStatus
 import com.bestiapop.android.ui.state.LibraryBrowseFilter
 import com.bestiapop.android.ui.state.PlaylistDetailNav
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+@Immutable
+private data class HomeSearchResult(
+    val songs: List<Song> = emptyList(),
+    val albums: List<Album> = emptyList(),
+    val artists: List<Artist> = emptyList(),
+    val playlists: List<Playlist> = emptyList(),
+    val unifiedArtists: List<Artist> = emptyList(),
+    val catalogTracks: List<OnlineCatalogTrack> = emptyList(),
+    val catalogAlbums: List<CatalogAlbum> = emptyList(),
+) {
+    companion object {
+        val EMPTY = HomeSearchResult()
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,12 +87,14 @@ fun HomeScreen(
     val catalogSearch by viewModel.catalogSearch.collectAsStateWithLifecycle()
 
     var searchQuery by rememberSaveable { mutableStateOf(catalogSearch.searchQueryDraft) }
+    var isSearchActive by rememberSaveable { mutableStateOf(catalogSearch.searchQueryDraft.isNotBlank()) }
     val searchListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     var isLibraryBrowseOpen by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(catalogSearch.searchQueryDraft) {
         if (catalogSearch.searchQueryDraft != searchQuery) {
             searchQuery = catalogSearch.searchQueryDraft
+            isSearchActive = catalogSearch.searchQueryDraft.isNotBlank()
         }
     }
 
@@ -156,96 +165,110 @@ fun HomeScreen(
             SongItemActions.from(songActions, songDialogs)
         }
 
-    val isSearchActive = searchQuery.isNotBlank()
-
-    var debouncedLocalQuery by remember { mutableStateOf(searchQuery) }
-    LaunchedEffect(searchQuery) {
+    val searchResult by produceState(
+        initialValue = HomeSearchResult.EMPTY,
+        searchQuery,
+        allSongs,
+        albums,
+        artists,
+        playlists,
+        catalogSearch.tracks,
+        catalogSearch.albums,
+        catalogSearch.artists,
+    ) {
         if (searchQuery.isBlank()) {
-            debouncedLocalQuery = ""
-        } else {
-            delay(60)
-            debouncedLocalQuery = searchQuery
+            value = HomeSearchResult.EMPTY
+            return@produceState
         }
-    }
+        value =
+            withContext(Dispatchers.Default) {
+                val cleanQuery = searchQuery.trim()
+                val normQuery = TrackMatchKeys.normalize(cleanQuery)
+                val tokens = normQuery.split(' ').filter { it.isNotEmpty() }
 
-    val cleanSearchQuery = remember(debouncedLocalQuery) { debouncedLocalQuery.trim() }
-    val normalizedSearchQuery = remember(cleanSearchQuery) { TrackMatchKeys.normalize(cleanSearchQuery) }
-    val searchTokens = remember(normalizedSearchQuery) { normalizedSearchQuery.split(' ').filter { it.isNotEmpty() } }
-
-    // Filter local songs matching query (using comprehensive taxonomy, lyrics, phonetics, and catalog matching)
-    val matchingLocalSongs =
-        remember(cleanSearchQuery, allSongs, catalogSearch.tracks) {
-            if (cleanSearchQuery.isEmpty()) {
-                emptyList()
-            } else {
-                val direct = viewModel.filterLocalSongs(allSongs, cleanSearchQuery)
+                val direct = viewModel.filterLocalSongs(allSongs, cleanQuery)
                 val directIds = direct.mapTo(HashSet()) { it.id }
                 val fromCatalog = mutableListOf<Song>()
                 if (catalogSearch.tracks.isNotEmpty()) {
-                    val index = TrackMatchKeys.buildLibraryIndex(allSongs)
                     for (remote in catalogSearch.tracks) {
-                        val matched = TrackMatchKeys.lookupLocalSong(index, remote.identity)
+                        val matched = viewModel.findLocalSongFor(remote.identity)
                         if (matched != null && !matched.isRemote && directIds.add(matched.id)) {
                             fromCatalog.add(matched)
                         }
                     }
                 }
-                if (fromCatalog.isEmpty()) direct else direct + fromCatalog
-            }
-        }
+                val matchingSongs = if (fromCatalog.isEmpty()) direct else direct + fromCatalog
 
-    // Filter local albums matching query
-    val matchingLocalAlbums =
-        remember(normalizedSearchQuery, albums) {
-            if (normalizedSearchQuery.isEmpty()) {
-                emptyList()
-            } else {
-                albums.filter { album ->
-                    TrackMatchKeys.matchesQuery(
-                        "${album.name} ${album.artist}",
-                        normalizedSearchQuery,
-                        searchTokens,
-                    )
-                }
-            }
-        }
+                val matchingAlbums =
+                    if (normQuery.isEmpty()) {
+                        emptyList()
+                    } else {
+                        albums.filter { album ->
+                            TrackMatchKeys.matchesQuery(
+                                "${album.name} ${album.artist}",
+                                normQuery,
+                                tokens,
+                            )
+                        }
+                    }
 
-    // Filter local artists matching query
-    val matchingLocalArtists =
-        remember(normalizedSearchQuery, artists) {
-            if (normalizedSearchQuery.isEmpty()) {
-                emptyList()
-            } else {
-                artists.filter { artist ->
-                    TrackMatchKeys.matchesQuery(
-                        artist.name,
-                        normalizedSearchQuery,
-                        searchTokens,
-                    )
-                }
-            }
-        }
+                val matchingArtists =
+                    if (normQuery.isEmpty()) {
+                        emptyList()
+                    } else {
+                        artists.filter { artist ->
+                            TrackMatchKeys.matchesQuery(
+                                artist.name,
+                                normQuery,
+                                tokens,
+                            )
+                        }
+                    }
 
-    // Filter local playlists matching query
-    val matchingLocalPlaylists =
-        remember(normalizedSearchQuery, playlists) {
-            if (normalizedSearchQuery.isEmpty()) {
-                emptyList()
-            } else {
-                playlists.filter { playlist ->
-                    TrackMatchKeys.matchesQuery(
-                        playlist.name,
-                        normalizedSearchQuery,
-                        searchTokens,
-                    )
-                }
-            }
-        }
+                val matchingPlaylists =
+                    if (normQuery.isEmpty()) {
+                        emptyList()
+                    } else {
+                        playlists.filter { playlist ->
+                            TrackMatchKeys.matchesQuery(
+                                playlist.name,
+                                normQuery,
+                                tokens,
+                            )
+                        }
+                    }
 
-    val unifiedArtists =
-        remember(matchingLocalArtists, catalogSearch.artists) {
-            MetadataSplitter.deduplicateArtists(matchingLocalArtists + catalogSearch.artists)
-        }
+                val unified = MetadataSplitter.deduplicateArtists(matchingArtists + catalogSearch.artists)
+
+                val deduplicatedTracks =
+                    if (catalogSearch.tracks.isEmpty()) {
+                        emptyList()
+                    } else {
+                        catalogSearch.tracks.filterNot { remote ->
+                            viewModel.findLocalSongFor(remote.identity) != null
+                        }
+                    }
+
+                val deduplicatedAlbums =
+                    if (catalogSearch.albums.isEmpty()) {
+                        emptyList()
+                    } else {
+                        catalogSearch.albums.filterNot { catAlb ->
+                            viewModel.getAlbumLibraryStatus(catAlb.title, catAlb.artist) == ItemLibraryStatus.DOWNLOADED
+                        }
+                    }
+
+                HomeSearchResult(
+                    songs = matchingSongs,
+                    albums = matchingAlbums,
+                    artists = matchingArtists,
+                    playlists = matchingPlaylists,
+                    unifiedArtists = unified,
+                    catalogTracks = deduplicatedTracks,
+                    catalogAlbums = deduplicatedAlbums,
+                )
+            }
+    }
 
     // Prepare Speed Dial items
     val speedDialItems =
@@ -283,6 +306,7 @@ fun HomeScreen(
 
     BackHandler(enabled = isSearchActive) {
         searchQuery = ""
+        isSearchActive = false
         viewModel.setCatalogSearchDraft("")
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
@@ -290,71 +314,40 @@ fun HomeScreen(
 
     Column(modifier = modifier.fillMaxSize()) {
         // --- TOP SEARCH BAR ---
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-        ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { query ->
-                    searchQuery = query
-                    if (!isOfflineMode) {
-                        viewModel.searchCatalogDebounced(query = query)
+        HomeTopSearchBar(
+            query = searchQuery,
+            onQueryDebounced = { debouncedQuery ->
+                if (searchQuery != debouncedQuery) {
+                    searchQuery = debouncedQuery
+                    if (!isOfflineMode && debouncedQuery.isNotBlank()) {
+                        viewModel.searchCatalogDebounced(query = debouncedQuery, debounceMs = 200L)
                     }
-                },
-                placeholder = { Text("Buscar…") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                },
-                trailingIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    searchQuery = ""
-                                    viewModel.setCatalogSearchDraft("")
-                                    focusManager.clearFocus(force = true)
-                                    keyboardController?.hide()
-                                },
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "Borrar")
-                            }
-                        }
-                        IconButton(onClick = { showSearchHistorySheet = true }) {
-                            Icon(Icons.Default.History, contentDescription = "Historial")
-                        }
+                }
+            },
+            onActiveChanged = { active ->
+                if (isSearchActive != active) {
+                    isSearchActive = active
+                    if (!active) {
+                        searchQuery = ""
+                        viewModel.setCatalogSearchDraft("")
                     }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions =
-                    KeyboardActions(
-                        onSearch = {
-                            viewModel.setCatalogSearchDraft(searchQuery)
-                            viewModel.commitActiveSearchToHistory(searchQuery)
-                            if (!isOfflineMode && searchQuery.isNotBlank()) {
-                                viewModel.submitCatalogSearch(searchQuery.trim())
-                            }
-                            focusManager.clearFocus(force = true)
-                            keyboardController?.hide()
-                        },
-                    ),
-                singleLine = true,
-                shape = RoundedCornerShape(28.dp),
-                colors =
-                    OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
-                    ),
-                modifier = Modifier.weight(1f),
-            )
-        }
+                }
+            },
+            onSearchSubmit = { query ->
+                searchQuery = query
+                viewModel.setCatalogSearchDraft(query)
+                viewModel.commitActiveSearchToHistory(query)
+                if (!isOfflineMode && query.isNotBlank()) {
+                    viewModel.submitCatalogSearch(query)
+                }
+            },
+            onClear = {
+                searchQuery = ""
+                isSearchActive = false
+                viewModel.setCatalogSearchDraft("")
+            },
+            onOpenHistory = { showSearchHistorySheet = true },
+        )
 
         // --- TU BIBLIOTECA SHORTCUTS ROW ---
         if (!isSearchActive) {
@@ -378,60 +371,72 @@ fun HomeScreen(
             UnifiedSearchSection(
                 searchQuery = searchQuery,
                 lazyListState = searchListState,
-                localSongs = matchingLocalSongs,
-                localAlbums = matchingLocalAlbums,
-                localPlaylists = matchingLocalPlaylists,
-                allLocalSongs = allSongs,
-                allLocalAlbums = albums,
-                catalogTracks = catalogSearch.tracks,
-                catalogAlbums = catalogSearch.albums,
+                localSongs = searchResult.songs,
+                localAlbums = searchResult.albums,
+                localPlaylists = searchResult.playlists,
+                catalogTracks = searchResult.catalogTracks,
+                catalogAlbums = searchResult.catalogAlbums,
                 catalogPlaylists = catalogSearch.playlists,
                 isSearchingOnline = catalogSearch.isSearching,
                 currentSongUri = currentItem?.mediaId,
                 songItemActions = songItemActions,
-                onPlayLocalSong = { song ->
-                    viewModel.playSearchedSong(
-                        song = song,
-                        filteredCollection = matchingLocalSongs,
-                        fullCollection = allSongs,
-                    )
-                },
-                onSelectLocalAlbum = { album ->
-                    viewModel.openLibraryAlbum(album.name)
-                },
-                onSelectLocalPlaylist = { playlist ->
-                    viewModel.openLocalPlaylist(playlist.id)
-                },
-                onPlayCatalogTrack = { track ->
-                    viewModel.playCatalogOrLocalTrack(track)
-                },
-                onDownloadCatalogTrack = { track ->
-                    viewModel.downloadOnlineTrack(track)
-                },
-                onSelectCatalogAlbum = { album ->
-                    viewModel.openAlbum(album)
-                },
-                onSelectCatalogPlaylist = { playlist ->
-                    viewModel.selectPlaylistForInspection(playlist)
-                },
-                onSearchMoreOnline = {
-                    viewModel.searchMore()
-                },
+                onPlayLocalSong =
+                    remember(viewModel, searchResult.songs, allSongs) {
+                        { song ->
+                            viewModel.playSearchedSong(
+                                song = song,
+                                filteredCollection = searchResult.songs,
+                                fullCollection = allSongs,
+                            )
+                        }
+                    },
+                onSelectLocalAlbum =
+                    remember(viewModel) {
+                        { album -> viewModel.openLibraryAlbum(album.name) }
+                    },
+                onSelectLocalPlaylist =
+                    remember(viewModel) {
+                        { playlist -> viewModel.openLocalPlaylist(playlist.id) }
+                    },
+                onPlayCatalogTrack =
+                    remember(viewModel) {
+                        { track -> viewModel.playCatalogOrLocalTrack(track) }
+                    },
+                onDownloadCatalogTrack =
+                    remember(viewModel) {
+                        { track -> viewModel.downloadOnlineTrack(track) }
+                    },
+                onSelectCatalogAlbum =
+                    remember(viewModel) {
+                        { album -> viewModel.openAlbum(album) }
+                    },
+                onSelectCatalogPlaylist =
+                    remember(viewModel) {
+                        { playlist -> viewModel.selectPlaylistForInspection(playlist) }
+                    },
+                onSearchMoreOnline =
+                    remember(viewModel) {
+                        { viewModel.searchMore() }
+                    },
                 activeDownloads = activeDownloads,
                 canLoadMoreOnline = catalogSearch.canLoadMore,
                 isLoadingMoreOnline = catalogSearch.isLoadingMore,
-                artists = unifiedArtists,
-                onSelectArtist = { artist ->
-                    val isLocal = matchingLocalArtists.any { it.name.equals(artist.name, ignoreCase = true) }
-                    if (isLocal || isOfflineMode) {
-                        viewModel.openLibraryArtist(artist.name)
-                    } else {
-                        viewModel.selectArtistForInspection(artist.name)
-                    }
-                },
-                onEnqueueCatalogTrack = { track ->
-                    viewModel.enqueueCatalogOrLocalTrack(track)
-                },
+                artists = searchResult.unifiedArtists,
+                onSelectArtist =
+                    remember(viewModel, searchResult.artists, isOfflineMode) {
+                        { artist ->
+                            val isLocal = searchResult.artists.any { it.name.equals(artist.name, ignoreCase = true) }
+                            if (isLocal || isOfflineMode) {
+                                viewModel.openLibraryArtist(artist.name)
+                            } else {
+                                viewModel.selectArtistForInspection(artist.name)
+                            }
+                        }
+                    },
+                onEnqueueCatalogTrack =
+                    remember(viewModel) {
+                        { track -> viewModel.enqueueCatalogOrLocalTrack(track) }
+                    },
                 modifier = Modifier.weight(1f),
             )
         } else {
@@ -517,6 +522,7 @@ fun HomeScreen(
             recentSearches = recentSearches,
             onSelectQuery = { query ->
                 searchQuery = query
+                isSearchActive = query.isNotBlank()
                 viewModel.setCatalogSearchDraft(query)
                 viewModel.addRecentSearch(query)
                 if (!isOfflineMode) {

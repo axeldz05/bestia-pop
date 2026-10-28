@@ -76,10 +76,13 @@ import com.bestiapop.android.data.model.Playlist
 import com.bestiapop.android.data.model.PlaylistMessages
 import com.bestiapop.android.data.model.PlaylistPendingTrack
 import com.bestiapop.android.data.model.Song
+import com.bestiapop.android.data.model.TrackMeta
+import com.bestiapop.android.data.model.isRemote
 import com.bestiapop.android.data.model.toPlayableItem
 import com.bestiapop.android.data.preferences.SubmenuSwipeAction
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.ui.MusicPlayerViewModel
+import com.bestiapop.android.ui.components.AlbumDownloadStateButton
 import com.bestiapop.android.ui.components.ArtworkHero
 import com.bestiapop.android.ui.components.ArtworkThumbnail
 import com.bestiapop.android.ui.components.CollectionDetailHero
@@ -98,6 +101,7 @@ import com.bestiapop.android.ui.components.SongItemActions
 import com.bestiapop.android.ui.components.SongListItem
 import com.bestiapop.android.ui.components.SongQueueActions
 import com.bestiapop.android.ui.components.SubmenuSwipeBox
+import com.bestiapop.android.ui.components.findTracksDownloadProgress
 import com.bestiapop.android.ui.components.findUiDownloadByTrack
 import com.bestiapop.android.ui.components.isCurrentPlaying
 import com.bestiapop.android.ui.components.rememberReorderListState
@@ -513,6 +517,24 @@ private fun PlaylistDetailScreen(
                     }
                 }
 
+                val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
+                val remoteSongs = remember(localSongs) { localSongs.map { it.song }.filter { it.isRemote } }
+                val hasUndownloaded = remoteSongs.isNotEmpty() || pendingTracks.isNotEmpty()
+                val undownloadedMetas: List<TrackMeta> =
+                    remember(remoteSongs, pendingTracks) {
+                        remoteSongs + pendingTracks
+                    }
+                val playlistDownloadProgress =
+                    remember(activeDownloads, undownloadedMetas) {
+                        activeDownloads.findTracksDownloadProgress(undownloadedMetas)
+                    }
+                val onDownloadAllAction: () -> Unit = {
+                    if (pendingTracks.isNotEmpty()) {
+                        onDownloadPending()
+                    }
+                    remoteSongs.forEach { viewModel.downloadSong(it) }
+                }
+
                 val metadataLabel =
                     if (pendingTracks.isEmpty()) {
                         "${localSongs.size} canciones"
@@ -552,13 +574,20 @@ private fun PlaylistDetailScreen(
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text("Añadir", maxLines = 1, softWrap = false)
                                     }
+                                    if (hasUndownloaded) {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        AlbumDownloadStateButton(
+                                            progress = playlistDownloadProgress,
+                                            onDownload = onDownloadAllAction,
+                                        )
+                                    }
                                 },
                                 bannerContent =
-                                    if (pendingTracks.isNotEmpty()) {
+                                    if (hasUndownloaded) {
                                         {
                                             DownloadMissingTracksButton(
-                                                onClick = onDownloadPending,
-                                                count = pendingTracks.size,
+                                                onClick = onDownloadAllAction,
+                                                count = undownloadedMetas.size,
                                                 modifier = Modifier.fillMaxWidth(),
                                             )
                                         }

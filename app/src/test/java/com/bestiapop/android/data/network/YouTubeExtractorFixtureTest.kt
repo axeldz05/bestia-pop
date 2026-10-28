@@ -103,6 +103,34 @@ class YouTubeExtractorFixtureTest {
             }
         }
 
+    @Test
+    fun extractAudioStreamDetailed_fallsBackToNextCandidateVideo_whenFirstCandidateFails() =
+        runBlocking {
+            // 1. Search response with 2 candidate videos
+            enqueueJson(MULTI_CANDIDATE_SEARCH_FIXTURE)
+
+            // 2. Watch request (visitorData cached in extractor for subsequent video requests)
+            server.enqueue(MockResponse().setResponseCode(200).setBody("<html>\"visitorData\":\"test-visitor\"</html>"))
+
+            // 3. First candidate player attempts (all 5 clients fail with LOGIN_REQUIRED)
+            repeat(AUDIO_CLIENTS_COUNT) {
+                enqueueJson(LOGIN_REQUIRED_FIXTURE)
+            }
+
+            // 4. Second candidate player attempt (succeeds on first client)
+            enqueueJson(PLAYER_FIXTURE)
+
+            val result =
+                YouTubeExtractor.extractAudioStreamDetailed(
+                    urlOrQuery = "Artist - Song",
+                )
+
+            assertTrue(result is YouTubeExtractResult.Success)
+            val stream = (result as YouTubeExtractResult.Success).result
+            assertEquals("cand2_vid34", stream.videoId)
+            assertEquals("https://media.invalid/fixture-audio.m4a", stream.audioUrl)
+        }
+
     private fun enqueueJson(body: String) {
         server.enqueue(
             MockResponse()
@@ -114,6 +142,47 @@ class YouTubeExtractorFixtureTest {
 
     private companion object {
         const val VIDEO_ID = "abc123DEF45"
+        const val AUDIO_CLIENTS_COUNT = 5
+
+        val LOGIN_REQUIRED_FIXTURE = """
+            {
+              "playabilityStatus": {
+                "status": "LOGIN_REQUIRED",
+                "reason": "Inicia sesión para confirmar que no eres un bot"
+              }
+            }
+        """
+
+        val MULTI_CANDIDATE_SEARCH_FIXTURE = """
+            {
+              "contents": {
+                "sectionListRenderer": {
+                  "contents": [{
+                    "itemSectionRenderer": {
+                      "contents": [
+                        {
+                          "videoRenderer": {
+                            "videoId": "cand1_vid12",
+                            "title": {"runs": [{"text": "Artist - Song (Official Video)"}]},
+                            "ownerText": {"runs": [{"text": "Artist - Topic"}]},
+                            "lengthText": {"simpleText": "3:23"}
+                          }
+                        },
+                        {
+                          "videoRenderer": {
+                            "videoId": "cand2_vid34",
+                            "title": {"runs": [{"text": "Artist - Song (Alternative Upload)"}]},
+                            "ownerText": {"runs": [{"text": "Alternative Channel"}]},
+                            "lengthText": {"simpleText": "3:23"}
+                          }
+                        }
+                      ]
+                    }
+                  }]
+                }
+              }
+            }
+        """
 
         val SEARCH_FIXTURE = """
             {

@@ -18,6 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bestiapop.android.data.model.CatalogTrackCandidate
 import com.bestiapop.android.data.model.firstArtworkUri
+import com.bestiapop.android.data.model.isRemote
+import com.bestiapop.android.data.model.isSavedRemote
 import com.bestiapop.android.data.network.MetadataFetcher
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.domain.util.albumNamesMatch
@@ -143,6 +145,25 @@ fun LibraryAlbumDetailView(
             null
         }
 
+    val hasUndownloadedTracks =
+        localSongs.any { it.isRemote } ||
+            missingCandidates.any { viewModel.getTrackLibraryStatus(it.identity) != ItemLibraryStatus.DOWNLOADED }
+
+    val computedAlbumStatus =
+        when {
+            hasUndownloadedTracks -> {
+                if (localSongs.isNotEmpty()) ItemLibraryStatus.SAVED_REMOTE else ItemLibraryStatus.NOT_IN_LIBRARY
+            }
+
+            localSongs.isNotEmpty() -> {
+                ItemLibraryStatus.DOWNLOADED
+            }
+
+            else -> {
+                viewModel.getAlbumLibraryStatus(albumDisplayName, albumArtist)
+            }
+        }
+
     val albumActions =
         remember(
             onBack,
@@ -155,6 +176,8 @@ fun LibraryAlbumDetailView(
             albumArtist,
             activeDownloads,
             albumDisplayName,
+            hasUndownloadedTracks,
+            computedAlbumStatus,
         ) {
             AlbumDetailActions(
                 onBack = onBack,
@@ -185,8 +208,9 @@ fun LibraryAlbumDetailView(
                 },
                 onDownloadCandidate = { candidate -> viewModel.downloadCatalogCandidate(candidate) },
                 onDownloadAll =
-                    if (missingCandidates.isNotEmpty()) {
+                    if (hasUndownloadedTracks) {
                         {
+                            localSongs.filter { it.isRemote }.forEach { viewModel.downloadSong(it) }
                             missingCandidates
                                 .filter { viewModel.getTrackLibraryStatus(it.identity) != ItemLibraryStatus.DOWNLOADED }
                                 .forEach { viewModel.downloadCatalogCandidate(it) }
@@ -197,6 +221,7 @@ fun LibraryAlbumDetailView(
                 onSelectArtist = { artistName -> viewModel.openLibraryArtist(artistName) },
                 songActions = actions.songActions,
                 albumDownloadProgress = activeDownloads.findAlbumDownloadProgress(albumDisplayName, albumArtist),
+                albumStatus = computedAlbumStatus,
                 getTrackStatus = { candidate -> viewModel.getTrackLibraryStatus(candidate.identity) },
             )
         }

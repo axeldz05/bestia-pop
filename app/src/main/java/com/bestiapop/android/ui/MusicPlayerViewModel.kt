@@ -597,11 +597,18 @@ class MusicPlayerViewModel(
     fun filterLocalSongs(
         songs: List<Song>,
         query: String,
+        haystackById: Map<Long, String>? = getLibrarySongsUseCase.getOrBuildHaystack(songs),
     ): List<Song> =
         if (query.isBlank()) {
             emptyList()
         } else {
-            getLibrarySongsUseCase.execute(songs, query, SortOption.TITLE, SortDirection.ASC)
+            getLibrarySongsUseCase.execute(
+                songs = songs,
+                query = query,
+                sortOption = SortOption.TITLE,
+                sortDirection = SortDirection.ASC,
+                haystackById = haystackById,
+            )
         }
 
     fun sortSongsWithinAlbum(songs: List<Song>): List<Song> = getLibrarySongsUseCase.sortSongsWithinAlbum(songs)
@@ -3203,6 +3210,13 @@ class MusicPlayerViewModel(
 
     fun downloadRemoteItem(remote: PlayableItem.Remote) {
         catalogDownloadCoordinator.downloadRemoteItem(remote)
+    }
+
+    fun downloadSong(song: Song) {
+        val playable = song.toPlayableItem()
+        if (playable is PlayableItem.Remote) {
+            catalogDownloadCoordinator.downloadRemoteItem(playable)
+        }
     }
 
     fun retryActiveDownload(id: String) {

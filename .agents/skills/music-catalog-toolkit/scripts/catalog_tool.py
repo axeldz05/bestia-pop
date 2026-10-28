@@ -430,84 +430,89 @@ class YouTubeExtractorClient:
     def extract_stream_url(self, query_or_url: str) -> Optional[Dict[str, Any]]:
         trimmed = query_or_url.strip()
         vid_match = re.search(r"(?:v=|/v/|youtu\.be/|/embed/|^)([a-zA-Z0-9_-]{11})(?:[&?]|$)", trimmed)
-        video_id = vid_match.group(1) if vid_match else None
+        direct_video_id = vid_match.group(1) if vid_match else None
 
-        # If not a valid video ID/URL, search YouTube first
-        if not video_id:
-            hits = self.search(trimmed, limit=1)
-            if hits:
-                video_id = hits[0]["id"]
-            else:
-                return None
+        candidate_ids = [direct_video_id] if direct_video_id else []
+        if not candidate_ids:
+            hits = self.search(trimmed, limit=5)
+            candidate_ids = [h["id"] for h in hits if "id" in h]
 
-        # Attempt extraction via InnerTube client profiles
-        for profile in self.CLIENT_PROFILES:
-            endpoint = (
-                f"{YOUTUBE_WEB_BASE}/youtubei/v1/player"
-                if not profile["apiKey"]
-                else f"{YOUTUBE_API_BASE}/youtubei/v1/player?key={profile['apiKey']}"
-            )
-            client_ctx = {
-                "clientName": profile["name"],
-                "clientVersion": profile["version"],
-                "hl": "es",
-                "gl": "US",
-                "userAgent": profile["userAgent"],
-                "osName": profile["osName"],
-                "osVersion": profile["osVersion"]
-            }
-            if profile.get("extra_context"):
-                client_ctx.update(profile["extra_context"])
+        if not candidate_ids:
+            return None
 
-            payload = {
-                "videoId": video_id,
-                "context": {
-                    "client": client_ctx
-                },
-                "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS"}},
-                "contentCheckOk": True,
-                "racyCheckOk": True
-            }
-            headers = {
-                "User-Agent": profile["userAgent"],
-                "X-YouTube-Client-Name": profile["clientId"],
-                "X-YouTube-Client-Version": profile["version"],
-                "Content-Type": "application/json"
-            }
-            try:
-                resp = self.session.post(endpoint, json=payload, headers=headers, timeout=self.timeout)
-                if resp.status_code != 200:
-                    continue
-                res_data = resp.json()
-                streaming_data = res_data.get("streamingData", {})
-                formats = streaming_data.get("adaptiveFormats", []) + streaming_data.get("formats", [])
-                audio_formats = [
-                    f for f in formats
-                    if f.get("mimeType", "").startswith("audio/") and "url" in f
-                ]
-                if not audio_formats:
-                    # Fallback to muxed MP4 (e.g. format 18 AAC)
+        # Attempt extraction across candidate videos
+        for video_id in candidate_ids:
+            # Attempt extraction via InnerTube client profiles
+            for profile in self.CLIENT_PROFILES:
+                endpoint = (
+                    f"{YOUTUBE_WEB_BASE}/youtubei/v1/player"
+                    if not profile["apiKey"]
+                    else f"{YOUTUBE_API_BASE}/youtubei/v1/player?key={profile['apiKey']}"
+                )
+                client_ctx = {
+                    "clientName": profile["name"],
+                    "clientVersion": profile["version"],
+                    "hl": "es",
+                    "gl": "US",
+                    "userAgent": profile["userAgent"],
+                    "osName": profile["osName"],
+                    "osVersion": profile["osVersion"]
+                }
+                if profile.get("extra_context"):
+                    client_ctx.update(profile["extra_context"])
+
+                payload = {
+                    "videoId": video_id,
+                    "context": {
+                        "client": client_ctx
+                    },
+                    "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS"}},
+                    "contentCheckOk": True,
+                    "racyCheckOk": True
+                }
+                headers = {
+                    "User-Agent": profile["userAgent"],
+                    "X-YouTube-Client-Name": profile["clientId"],
+                    "X-YouTube-Client-Version": profile["version"],
+                    "Content-Type": "application/json"
+                }
+                try:
+                    resp = self.session.post(endpoint, json=payload, headers=headers, timeout=self.timeout)
+                    if resp.status_code != 200:
+                        continue
+                    res_data = resp.json()
+                    status = res_data.get("playabilityStatus", {}).get("status")
+                    if status and status != "OK":
+                        continue
+                    streaming_data = res_data.get("streamingData", {})
+                    formats = streaming_data.get("adaptiveFormats", []) + streaming_data.get("formats", [])
                     audio_formats = [
                         f for f in formats
-                        if (f.get("itag") == 18 or "mp4a" in f.get("mimeType", "")) and "url" in f
+                        if f.get("mimeType", "").startswith("audio/") and "url" in f
                     ]
-                if not audio_formats:
+                    if not audio_formats:
+                        # Fallback to muxed MP4 (e.g. format 18 AAC)
+                        audio_formats = [
+                            f for f in formats
+                            if (f.get("itag") == 18 or "mp4a" in f.get("mimeType", "")) and "url" in f
+                        ]
+                    if not audio_formats:
+                        continue
+                    best_audio = max(audio_formats, key=lambda x: x.get("bitrate", 0))
+                    video_details = res_data.get("videoDetails", {})
+                    return {
+                        "video_id": video_id,
+                        "title": video_details.get("title", ""),
+                        "author": video_details.get("author", ""),
+                        "duration_seconds": video_details.get("lengthSeconds", "0"),
+                        "audio_url": best_audio["url"],
+                        "mime_type": best_audio.get("mimeType", ""),
+                        "bitrate": best_audio.get("bitrate", 0),
+                        "client_used": profile["name"],
+                        "is_audio_only": profile.get("is_audio_only", True)
+                    }
+                except Exception:
                     continue
-                best_audio = max(audio_formats, key=lambda x: x.get("bitrate", 0))
-                video_details = res_data.get("videoDetails", {})
-                return {
-                    "video_id": video_id,
-                    "title": video_details.get("title", ""),
-                    "author": video_details.get("author", ""),
-                    "duration_seconds": video_details.get("lengthSeconds", "0"),
-                    "audio_url": best_audio["url"],
-                    "mime_type": best_audio.get("mimeType", ""),
-                    "bitrate": best_audio.get("bitrate", 0),
-                    "client_used": profile["name"],
-                    "is_audio_only": profile.get("is_audio_only", True)
-                }
-            except Exception:
-                continue
         return None
 
     def test_clients(self, query_or_url: str) -> Dict[str, Any]:

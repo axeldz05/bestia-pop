@@ -552,9 +552,6 @@ class GetLibrarySongsUseCaseListItemsTest {
                 SortOption.ARTIST,
                 genre = "Rock",
                 dateAdded = 1L,
-                alreadyShowsArtist = true,
-                alreadyShowsAlbum = true,
-                alreadyShowsTitle = true,
             ),
         )
         assertEquals(
@@ -563,9 +560,6 @@ class GetLibrarySongsUseCaseListItemsTest {
                 SortOption.GENRE,
                 genre = "Rock",
                 dateAdded = 1L,
-                alreadyShowsArtist = true,
-                alreadyShowsAlbum = true,
-                alreadyShowsTitle = true,
             ),
         )
         assertNotNull(
@@ -573,9 +567,6 @@ class GetLibrarySongsUseCaseListItemsTest {
                 SortOption.DATE_ADDED,
                 genre = "Rock",
                 dateAdded = 1_700_000_000_000L,
-                alreadyShowsArtist = true,
-                alreadyShowsAlbum = true,
-                alreadyShowsTitle = true,
             ),
         )
         assertNull(
@@ -583,9 +574,6 @@ class GetLibrarySongsUseCaseListItemsTest {
                 SortOption.GENRE,
                 genre = "Unknown Genre",
                 dateAdded = null,
-                alreadyShowsArtist = true,
-                alreadyShowsAlbum = true,
-                alreadyShowsTitle = true,
             ),
         )
     }

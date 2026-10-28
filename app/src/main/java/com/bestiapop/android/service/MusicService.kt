@@ -1,6 +1,5 @@
 package com.bestiapop.android.service
 
-import android.annotation.SuppressLint
 import android.app.AppOpsManager
 import android.app.Notification
 import android.app.NotificationChannel

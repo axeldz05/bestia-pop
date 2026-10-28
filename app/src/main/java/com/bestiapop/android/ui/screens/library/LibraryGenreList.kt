@@ -98,9 +98,6 @@ fun GenreListItem(
                 sortOption = sortOption,
                 genre = null,
                 dateAdded = genre.dateAdded,
-                alreadyShowsArtist = false,
-                alreadyShowsAlbum = false,
-                alreadyShowsTitle = true,
             )
         }
     val subtitle =

@@ -61,9 +61,6 @@ fun LibraryAlbumBrowseList(
                     sortOption = sortOption,
                     genre = album.genre,
                     dateAdded = album.dateAdded,
-                    alreadyShowsArtist = true,
-                    alreadyShowsAlbum = true,
-                    alreadyShowsTitle = true,
                 )
             }
         val headerActions =

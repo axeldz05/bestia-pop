@@ -407,7 +407,7 @@ internal class PlaybackQueueCoordinator(
             }
         val nextRepeat =
             when {
-                fromRadio -> PlaybackModeClear.afterRadioStart(isShuffle(), getRepeatMode()).second
+                fromRadio -> PlaybackModeClear.afterRadioStart(getRepeatMode()).second
                 isManual -> repeatAfterManual
                 else -> getRepeatMode()
             }
@@ -564,7 +564,6 @@ internal class PlaybackQueueCoordinator(
     fun applyRadioStartModes() {
         val (shuffle, repeat) =
             PlaybackModeClear.afterRadioStart(
-                isShuffle(),
                 getRepeatMode(),
             )
         if (shuffle != isShuffle()) {

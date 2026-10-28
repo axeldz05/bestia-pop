@@ -1,6 +1,5 @@
 package com.bestiapop.android.ui.screens
 
-import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -18,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bestiapop.android.data.preferences.MAX_STREAM_SKIP_GRACE_SECONDS
 import com.bestiapop.android.data.system.BackgroundExecutionProbe
@@ -293,17 +291,11 @@ fun PlaybackSettingsScreen(viewModel: MusicPlayerViewModel) {
     }
 }
 
-// Explicit, user-triggered exception for uninterrupted media playback; never requested silently.
-@SuppressLint("BatteryLife")
 private fun requestIgnoreBatteryOptimizations(context: Context) {
     try {
-        context.startActivity(
-            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                data = "package:${context.packageName}".toUri()
-            },
-        )
-    } catch (_: ActivityNotFoundException) {
         context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    } catch (_: ActivityNotFoundException) {
+        // Ignored if settings intent cannot be handled
     }
 }
 

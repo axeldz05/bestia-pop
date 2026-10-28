@@ -11,7 +11,6 @@ class PlaybackModeClearTest {
     fun afterRadioStart_disablesShuffleAndRepeatOne() {
         val result =
             PlaybackModeClear.afterRadioStart(
-                shuffle = true,
                 repeat = RepeatMode.ONE,
             )
 
@@ -23,7 +22,6 @@ class PlaybackModeClearTest {
     fun afterRadioStart_keepsRepeatAll() {
         val result =
             PlaybackModeClear.afterRadioStart(
-                shuffle = false,
                 repeat = RepeatMode.ALL,
             )
 
@@ -35,7 +33,6 @@ class PlaybackModeClearTest {
     fun afterRadioStart_keepsRepeatOff() {
         val result =
             PlaybackModeClear.afterRadioStart(
-                shuffle = true,
                 repeat = RepeatMode.OFF,
             )
 

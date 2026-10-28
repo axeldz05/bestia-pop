@@ -12,14 +12,10 @@ import java.util.Locale
  * Extra subtitle fragment for album/artist aggregate rows when the sort field is not already shown.
  * Song rows use [sortEmphasisFor] instead.
  */
-@Suppress("UNUSED_PARAMETER")
 fun formatSortRelevantInfo(
     sortOption: SortOption,
     genre: String?,
     dateAdded: Long?,
-    alreadyShowsArtist: Boolean = false,
-    alreadyShowsAlbum: Boolean = false,
-    alreadyShowsTitle: Boolean = false,
 ): String? =
     when (sortOption) {
         SortOption.TITLE, SortOption.ARTIST, SortOption.ALBUM -> {

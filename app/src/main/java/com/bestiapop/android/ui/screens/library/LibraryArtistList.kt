@@ -98,9 +98,6 @@ fun ArtistListItem(
                 sortOption = sortOption,
                 genre = artist.genre,
                 dateAdded = artist.dateAdded,
-                alreadyShowsArtist = true,
-                alreadyShowsAlbum = false,
-                alreadyShowsTitle = false,
             )
         }
     val subtitle =

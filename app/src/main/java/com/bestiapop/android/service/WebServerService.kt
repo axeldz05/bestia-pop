@@ -378,9 +378,7 @@ class WebServerService : Service() {
             }
         }
 
-        fun getLocalIpAddress(
-            @Suppress("UNUSED_PARAMETER") context: Context,
-        ): String? {
+        fun getLocalIpAddress(): String? {
             try {
                 val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
                 for (intf in interfaces) {
@@ -496,7 +494,7 @@ class WebServerService : Service() {
             try {
                 val repository = (application as BestiaPopApplication).musicRepository
                 val audioStore = MusicFileStore(applicationContext)
-                val ip = getLocalIpAddress(applicationContext) ?: "localhost"
+                val ip = getLocalIpAddress() ?: "localhost"
                 val boundary =
                     WifiSyncHttpBoundary(
                         port = PORT,

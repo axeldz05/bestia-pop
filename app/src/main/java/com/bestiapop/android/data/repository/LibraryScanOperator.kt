@@ -7,6 +7,7 @@ import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.bestiapop.android.data.db.AppDatabase
 import com.bestiapop.android.data.db.MusicDao
+import com.bestiapop.android.data.db.SongColumnIndices
 import com.bestiapop.android.data.db.toSong
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.util.AlbumArtworkCache
@@ -76,8 +77,9 @@ internal class LibraryScanOperator(
             val ticker = ScanProgressTicker(cursor?.count ?: 0, onProgress)
 
             cursor?.use {
+                val indices = SongColumnIndices.from(it)
                 while (it.moveToNext()) {
-                    val song = it.toSong()
+                    val song = it.toSong(indices)
                     val tickName = song.title.ifBlank { song.folderPath.substringAfterLast('/') }
                     ticker.tick(tickName)
                     if (!isRealMusicTrack(song.durationMs, song.folderPath)) continue

@@ -476,137 +476,168 @@ internal suspend fun syncSongsRelations(
             com.bestiapop.android.domain.util.IdentifyRanking::isPlaceholderArtist,
         )
     db.withTransaction {
+        val allArtistsMap = musicDao.getAllArtists().associateBy { it.normalizedName }.toMutableMap()
+        val allGenresMap = musicDao.getAllGenres().associateBy { it.normalizedName }.toMutableMap()
+
+        val newArtistsToInsert = mutableListOf<com.bestiapop.android.data.db.ArtistEntity>()
+        val newGenresToInsert = mutableListOf<com.bestiapop.android.data.db.GenreEntity>()
+
+        class SongParsedTokens(
+            val songId: Long,
+            val albumKey: String,
+            val artistKeys: List<String>,
+            val genreKeys: List<String>,
+        )
+
+        val parsedSongs = ArrayList<SongParsedTokens>(songs.size)
+        val seenNewArtistKeys = mutableSetOf<String>()
+        val seenNewGenreKeys = mutableSetOf<String>()
+
         for (song in songs) {
             val songId = song.id
             if (songId <= 0L) continue
 
-            // 1. Artists — use identity key for normalizedName, update display name when better
             val artistTokens =
                 com.bestiapop.android.domain.util.MetadataSplitter
                     .splitArtists(song.artist, candidateArtists)
-            val artistIds = mutableListOf<Long>()
-            val seenArtistKeys = mutableSetOf<String>()
+            val artistKeys = mutableListOf<String>()
+            val songArtistKeys = mutableSetOf<String>()
             for (token in artistTokens) {
                 val identityKey =
                     com.bestiapop.android.domain.util.MetadataSplitter
                         .artistIdentityKey(token)
-                if (!seenArtistKeys.add(identityKey)) continue
-                val existing = musicDao.getArtistByNormalizedName(identityKey)
-                val id: Long
-                if (existing != null) {
-                    id = existing.id
-                    val preferred =
-                        com.bestiapop.android.domain.util.MetadataSplitter.preferredArtistDisplayName(
-                            listOf(existing.name, token),
-                        )
-                    if (preferred != existing.name) {
-                        musicDao.updateArtistName(existing.id, preferred)
-                    }
-                } else {
-                    val inserted =
-                        musicDao.insertArtist(
+                if (songArtistKeys.add(identityKey)) {
+                    artistKeys.add(identityKey)
+                    val existing = allArtistsMap[identityKey]
+                    if (existing != null) {
+                        val preferred =
+                            com.bestiapop.android.domain.util.MetadataSplitter.preferredArtistDisplayName(
+                                listOf(existing.name, token),
+                            )
+                        if (preferred != existing.name) {
+                            musicDao.updateArtistName(existing.id, preferred)
+                            allArtistsMap[identityKey] = existing.copy(name = preferred)
+                        }
+                    } else if (seenNewArtistKeys.add(identityKey)) {
+                        newArtistsToInsert.add(
                             com.bestiapop.android.data.db
                                 .ArtistEntity(name = token, normalizedName = identityKey),
                         )
-                    id =
-                        if (inserted != -1L) {
-                            inserted
-                        } else {
-                            musicDao.getArtistByNormalizedName(identityKey)?.id ?: continue
-                        }
+                    }
                 }
-                artistIds.add(id)
-            }
-            musicDao.deleteSongArtistCrossRefs(songId)
-            if (artistIds.isNotEmpty()) {
-                musicDao.insertSongArtistCrossRefs(
-                    artistIds.mapIndexed { idx, aId ->
-                        com.bestiapop.android.data.db.SongArtistCrossRef(
-                            songId = songId,
-                            artistId = aId,
-                            isPrimary = idx == 0,
-                            position = idx,
-                        )
-                    },
-                )
             }
 
-            // 2. Genres — use identity key for normalizedName, update display name when better
             val genreTokens =
                 com.bestiapop.android.domain.util.MetadataSplitter
                     .splitGenres(song.genre)
-            val genreIds = mutableListOf<Long>()
-            val seenGenreKeys = mutableSetOf<String>()
+            val genreKeys = mutableListOf<String>()
+            val songGenreKeys = mutableSetOf<String>()
             for (token in genreTokens) {
                 val identityKey =
                     com.bestiapop.android.domain.util.MetadataSplitter
                         .genreIdentityKey(token)
-                if (!seenGenreKeys.add(identityKey)) continue
-                val existing = musicDao.getGenreByNormalizedName(identityKey)
-                val id: Long
-                if (existing != null) {
-                    id = existing.id
-                    val preferred =
-                        com.bestiapop.android.domain.util.MetadataSplitter.preferredGenreDisplayName(
-                            listOf(existing.name, token),
-                        )
-                    if (preferred != existing.name) {
-                        musicDao.updateGenreName(existing.id, preferred)
-                    }
-                } else {
-                    val inserted =
-                        musicDao.insertGenre(
+                if (songGenreKeys.add(identityKey)) {
+                    genreKeys.add(identityKey)
+                    val existing = allGenresMap[identityKey]
+                    if (existing != null) {
+                        val preferred =
+                            com.bestiapop.android.domain.util.MetadataSplitter.preferredGenreDisplayName(
+                                listOf(existing.name, token),
+                            )
+                        if (preferred != existing.name) {
+                            musicDao.updateGenreName(existing.id, preferred)
+                            allGenresMap[identityKey] = existing.copy(name = preferred)
+                        }
+                    } else if (seenNewGenreKeys.add(identityKey)) {
+                        newGenresToInsert.add(
                             com.bestiapop.android.data.db
                                 .GenreEntity(name = token, normalizedName = identityKey),
                         )
-                    id =
-                        if (inserted != -1L) {
-                            inserted
-                        } else {
-                            musicDao.getGenreByNormalizedName(identityKey)?.id ?: continue
-                        }
+                    }
                 }
-                genreIds.add(id)
-            }
-            musicDao.deleteSongGenreCrossRefs(songId)
-            if (genreIds.isNotEmpty()) {
-                musicDao.insertSongGenreCrossRefs(
-                    genreIds.map { gId ->
-                        com.bestiapop.android.data.db.SongGenreCrossRef(
-                            songId = songId,
-                            genreId = gId,
-                        )
-                    },
-                )
             }
 
-            // 3. Album Relations
             val albumKey =
                 com.bestiapop.android.domain.util
                     .albumIdentityKey(song.album)
-            if (albumKey.isNotBlank()) {
-                if (artistIds.isNotEmpty()) {
-                    val albumArtistRefs =
-                        artistIds.map { aId ->
-                            com.bestiapop.android.data.db.AlbumArtistCrossRef(
-                                albumKey = albumKey,
-                                artistId = aId,
-                            )
-                        }
-                    musicDao.insertAlbumArtistCrossRefs(albumArtistRefs)
-                }
+            parsedSongs.add(SongParsedTokens(songId, albumKey, artistKeys, genreKeys))
+        }
 
-                if (genreIds.isNotEmpty()) {
-                    val albumGenreRefs =
-                        genreIds.map { gId ->
-                            com.bestiapop.android.data.db.AlbumGenreCrossRef(
-                                albumKey = albumKey,
-                                genreId = gId,
-                            )
-                        }
-                    musicDao.insertAlbumGenreCrossRefs(albumGenreRefs)
+        if (newArtistsToInsert.isNotEmpty()) {
+            musicDao.insertArtists(newArtistsToInsert)
+            allArtistsMap.clear()
+            allArtistsMap.putAll(musicDao.getAllArtists().associateBy { it.normalizedName })
+        }
+
+        if (newGenresToInsert.isNotEmpty()) {
+            musicDao.insertGenres(newGenresToInsert)
+            allGenresMap.clear()
+            allGenresMap.putAll(musicDao.getAllGenres().associateBy { it.normalizedName })
+        }
+
+        val allSongArtistRefs = mutableListOf<com.bestiapop.android.data.db.SongArtistCrossRef>()
+        val allSongGenreRefs = mutableListOf<com.bestiapop.android.data.db.SongGenreCrossRef>()
+        val allAlbumArtistRefs = mutableListOf<com.bestiapop.android.data.db.AlbumArtistCrossRef>()
+        val allAlbumGenreRefs = mutableListOf<com.bestiapop.android.data.db.AlbumGenreCrossRef>()
+
+        for (parsed in parsedSongs) {
+            val songId = parsed.songId
+            musicDao.deleteSongArtistCrossRefs(songId)
+            musicDao.deleteSongGenreCrossRefs(songId)
+
+            val artistIds = parsed.artistKeys.mapNotNull { allArtistsMap[it]?.id }
+            artistIds.forEachIndexed { idx, aId ->
+                allSongArtistRefs.add(
+                    com.bestiapop.android.data.db.SongArtistCrossRef(
+                        songId = songId,
+                        artistId = aId,
+                        isPrimary = idx == 0,
+                        position = idx,
+                    ),
+                )
+            }
+
+            val genreIds = parsed.genreKeys.mapNotNull { allGenresMap[it]?.id }
+            genreIds.forEach { gId ->
+                allSongGenreRefs.add(
+                    com.bestiapop.android.data.db.SongGenreCrossRef(
+                        songId = songId,
+                        genreId = gId,
+                    ),
+                )
+            }
+
+            if (parsed.albumKey.isNotBlank()) {
+                artistIds.forEach { aId ->
+                    allAlbumArtistRefs.add(
+                        com.bestiapop.android.data.db.AlbumArtistCrossRef(
+                            albumKey = parsed.albumKey,
+                            artistId = aId,
+                        ),
+                    )
+                }
+                genreIds.forEach { gId ->
+                    allAlbumGenreRefs.add(
+                        com.bestiapop.android.data.db.AlbumGenreCrossRef(
+                            albumKey = parsed.albumKey,
+                            genreId = gId,
+                        ),
+                    )
                 }
             }
+        }
+
+        if (allSongArtistRefs.isNotEmpty()) {
+            musicDao.insertSongArtistCrossRefs(allSongArtistRefs)
+        }
+        if (allSongGenreRefs.isNotEmpty()) {
+            musicDao.insertSongGenreCrossRefs(allSongGenreRefs)
+        }
+        if (allAlbumArtistRefs.isNotEmpty()) {
+            musicDao.insertAlbumArtistCrossRefs(allAlbumArtistRefs)
+        }
+        if (allAlbumGenreRefs.isNotEmpty()) {
+            musicDao.insertAlbumGenreCrossRefs(allAlbumGenreRefs)
         }
     }
 }

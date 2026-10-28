@@ -7,30 +7,60 @@ import androidx.core.net.toUri
 import com.bestiapop.android.data.model.Song
 import java.io.File
 
-fun Cursor.toSong(): Song {
-    val id = getLong(getColumnIndexOrThrow(MediaStore.Audio.Media._ID))
-    val title = getString(getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)) ?: "Track $id"
-    val rawArtist = getString(getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST))
+class SongColumnIndices(
+    val id: Int,
+    val title: Int,
+    val artist: Int,
+    val album: Int,
+    val duration: Int,
+    val year: Int,
+    val track: Int,
+    val data: Int,
+    val albumId: Int,
+    val dateAdded: Int,
+    val dateModified: Int,
+) {
+    companion object {
+        fun from(cursor: Cursor): SongColumnIndices =
+            SongColumnIndices(
+                id = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID),
+                title = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE),
+                artist = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST),
+                album = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM),
+                duration = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION),
+                year = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR),
+                track = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK),
+                data = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA),
+                albumId = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID),
+                dateAdded = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED),
+                dateModified = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED),
+            )
+    }
+}
+
+fun Cursor.toSong(indices: SongColumnIndices = SongColumnIndices.from(this)): Song {
+    val id = getLong(indices.id)
+    val title = getString(indices.title) ?: "Track $id"
+    val rawArtist = getString(indices.artist)
     val artist =
         if (rawArtist == MediaStore.UNKNOWN_STRING || rawArtist.isNullOrEmpty()) {
             "Unknown Artist"
         } else {
             rawArtist
         }
-    val rawAlbum = getString(getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM))
+    val rawAlbum = getString(indices.album)
     val album =
         if (rawAlbum == MediaStore.UNKNOWN_STRING || rawAlbum.isNullOrEmpty()) {
             "Unknown Album"
         } else {
             rawAlbum
         }
-    val duration = getLong(getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION))
-    val year = getInt(getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR))
-    val track = getInt(getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK))
-    val filePath = getString(getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)) ?: ""
+    val duration = getLong(indices.duration)
+    val year = getInt(indices.year)
+    val track = getInt(indices.track)
+    val filePath = getString(indices.data) ?: ""
     val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString()
-    val albumIdIdx = getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
-    val albumId = if (albumIdIdx != -1) getLong(albumIdIdx) else -1L
+    val albumId = if (indices.albumId != -1) getLong(indices.albumId) else -1L
     val artworkUri =
         if (albumId > 0) {
             ContentUris
@@ -42,10 +72,8 @@ fun Cursor.toSong(): Song {
             null
         }
 
-    val dateAddedIdx = getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
-    val dateAddedSec = if (dateAddedIdx != -1) getLong(dateAddedIdx) else 0L
-    val dateModifiedIdx = getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
-    val dateModifiedSec = if (dateModifiedIdx != -1) getLong(dateModifiedIdx) else 0L
+    val dateAddedSec = if (indices.dateAdded != -1) getLong(indices.dateAdded) else 0L
+    val dateModifiedSec = if (indices.dateModified != -1) getLong(indices.dateModified) else 0L
 
     val dateAddedMs =
         when {

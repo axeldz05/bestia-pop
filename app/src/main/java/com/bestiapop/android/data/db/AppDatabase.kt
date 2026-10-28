@@ -26,7 +26,7 @@ import com.bestiapop.android.data.model.SongPlayStat
         AlbumArtistCrossRef::class,
         AlbumGenreCrossRef::class,
     ],
-    version = 17,
+    version = 18,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -352,8 +352,55 @@ abstract class AppDatabase : RoomDatabase() {
                 }
             }
 
+        private val MIGRATION_17_18 =
+            object : Migration(17, 18) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `songs_new` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `uriString` TEXT NOT NULL,
+                            `title` TEXT NOT NULL COLLATE NOCASE,
+                            `artist` TEXT NOT NULL COLLATE NOCASE,
+                            `album` TEXT NOT NULL COLLATE NOCASE,
+                            `genre` TEXT NOT NULL,
+                            `durationMs` INTEGER NOT NULL,
+                            `year` INTEGER NOT NULL,
+                            `trackNumber` INTEGER NOT NULL,
+                            `artworkUri` TEXT,
+                            `lyrics` TEXT,
+                            `folderPath` TEXT NOT NULL,
+                            `dateAdded` INTEGER NOT NULL,
+                            `lastPlayedAt` INTEGER NOT NULL
+                        )
+                        """.trimIndent(),
+                    )
+                    db.execSQL(
+                        """
+                        INSERT INTO `songs_new` (
+                            `id`, `uriString`, `title`, `artist`, `album`, `genre`,
+                            `durationMs`, `year`, `trackNumber`, `artworkUri`, `lyrics`,
+                            `folderPath`, `dateAdded`, `lastPlayedAt`
+                        )
+                        SELECT
+                            `id`, `uriString`, `title`, `artist`, `album`, `genre`,
+                            `durationMs`, `year`, `trackNumber`, `artworkUri`, `lyrics`,
+                            `folderPath`, `dateAdded`, `lastPlayedAt`
+                        FROM `songs`
+                        """.trimIndent(),
+                    )
+                    db.execSQL("DROP TABLE `songs`")
+                    db.execSQL("ALTER TABLE `songs_new` RENAME TO `songs`")
+                    db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_songs_uriString` ON `songs` (`uriString`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_title` ON `songs` (`title`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_album` ON `songs` (`album`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_artist_album` ON `songs` (`artist`, `album`)")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_dateAdded` ON `songs` (`dateAdded`)")
+                }
+            }
+
         /** Kept in sync with the `@Database` version so a downgrade can be detected and reported. */
-        const val VERSION = 17
+        const val VERSION = 18
 
         fun getDatabase(context: Context): AppDatabase =
             instance ?: synchronized(this) {
@@ -380,6 +427,7 @@ abstract class AppDatabase : RoomDatabase() {
                             MIGRATION_14_15,
                             MIGRATION_15_16,
                             MIGRATION_16_17,
+                            MIGRATION_17_18,
                         )
                         // Sideloading an older APK is plausible here (GitHub Releases), and Room would refuse
                         // to open a newer schema, so the app has to stay usable. The wipe is not silent:

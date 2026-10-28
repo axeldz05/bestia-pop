@@ -208,15 +208,18 @@ class MusicRepository private constructor(
                 }
             }.shareIn(libraryShareScope, SharingStarted.WhileSubscribed(5_000L), replay = 1)
 
-    override val songPlayStatsFlow: Flow<Map<Long, Long>> =
+    private val rawPlayStatsFlow =
         musicDao
             .getPlayStatsFlow()
+            .shareIn(libraryShareScope, SharingStarted.WhileSubscribed(5_000L), replay = 1)
+
+    override val songPlayStatsFlow: Flow<Map<Long, Long>> =
+        rawPlayStatsFlow
             .map { stats -> stats.associate { it.songId to it.lastPlayedAt } }
             .distinctUntilChanged()
 
     override val songPlayCountsFlow: Flow<Map<Long, Int>> =
-        musicDao
-            .getPlayStatsFlow()
+        rawPlayStatsFlow
             .map { stats -> stats.associate { it.songId to it.playCount } }
             .distinctUntilChanged()
 

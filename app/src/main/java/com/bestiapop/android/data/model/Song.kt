@@ -1,6 +1,7 @@
 package com.bestiapop.android.data.model
 
 import androidx.compose.runtime.Immutable
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -20,8 +21,11 @@ data class Song(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
     val uriString: String,
+    @ColumnInfo(collate = ColumnInfo.NOCASE)
     override val title: String,
+    @ColumnInfo(collate = ColumnInfo.NOCASE)
     override val artist: String = "Unknown Artist",
+    @ColumnInfo(collate = ColumnInfo.NOCASE)
     override val album: String = "Unknown Album",
     val genre: String = UNKNOWN_GENRE,
     override val durationMs: Long = 0,

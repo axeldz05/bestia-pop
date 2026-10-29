@@ -84,6 +84,13 @@ fun SettingsScreen(
     var section by remember { mutableStateOf<SettingsSection?>(null) }
     val pendingSettingsSection by viewModel.pendingSettingsSection.collectAsStateWithLifecycle()
     val isOfflineMode by viewModel.isOfflineMode.collectAsStateWithLifecycle()
+    val settingsTabReselectedTrigger by viewModel.settingsTabReselectedTrigger.collectAsStateWithLifecycle()
+
+    LaunchedEffect(settingsTabReselectedTrigger) {
+        if (settingsTabReselectedTrigger > 0L) {
+            section = null
+        }
+    }
 
     LaunchedEffect(pendingSettingsSection) {
         when (pendingSettingsSection) {

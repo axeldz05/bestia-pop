@@ -28,6 +28,7 @@ class UiNavigationCoordinator(
     private val libraryPreferences: LibraryPreferencesRepository,
     private val onClearSearchQuery: () -> Unit,
     private val onCloseDiscoverSessionUi: () -> Unit,
+    private val onResetHomeExternal: () -> Unit = {},
     private val onOpenListenBrainzPlaylist: (String) -> Unit,
     private val onOpenCfRecommendations: () -> Unit,
     private val onRestoreListenBrainzPlaylist: suspend (String) -> Boolean,
@@ -53,6 +54,12 @@ class UiNavigationCoordinator(
     private val _pendingSettingsSection = MutableStateFlow<String?>(null)
     val pendingSettingsSection: StateFlow<String?> = _pendingSettingsSection.asStateFlow()
 
+    private val _homeTabReselectedTrigger = MutableStateFlow(0L)
+    val homeTabReselectedTrigger: StateFlow<Long> = _homeTabReselectedTrigger.asStateFlow()
+
+    private val _settingsTabReselectedTrigger = MutableStateFlow(0L)
+    val settingsTabReselectedTrigger: StateFlow<Long> = _settingsTabReselectedTrigger.asStateFlow()
+
     fun updateNavigation(transform: (UiNavigationState) -> UiNavigationState): Boolean {
         while (true) {
             val current = _navigation.value
@@ -73,9 +80,14 @@ class UiNavigationCoordinator(
     ) {
         val sanitized = LibraryUiPreferencesCodec.sanitizeNavIndex(index)
         navIndexBeforeTransient = null
-        if (_selectedNavIndex.value == sanitized && _navigation.value.selectedNavIndex == sanitized) {
-            if (sanitized == NAV_HOME) maybeRestoreDiscoverDetail()
-            return
+        if (_selectedNavIndex.value == sanitized) {
+            when (sanitized) {
+                NAV_HOME -> resetHomeSubNavigation()
+                NAV_SETTINGS -> resetSettingsSubNavigation()
+            }
+            if (_navigation.value.selectedNavIndex == sanitized) {
+                return
+            }
         }
         _selectedNavIndex.value = sanitized
         updateNavigation { it.copy(selectedNavIndex = sanitized) }
@@ -84,6 +96,26 @@ class UiNavigationCoordinator(
             persistNavSnapshot()
         }
         if (sanitized == NAV_HOME) maybeRestoreDiscoverDetail()
+    }
+
+    fun resetHomeSubNavigation() {
+        onResetHomeExternal()
+        onCloseDiscoverSessionUi()
+        onClearSearchQuery()
+        updateNavigation {
+            it.copy(
+                libraryStack = LibraryBrowseStack.EMPTY,
+                playlistDetail = PlaylistDetailNav.None,
+                libraryBrowseFilter = LibraryBrowseFilter.SONGS,
+            )
+        }
+        persistNavSnapshot()
+        _homeTabReselectedTrigger.value++
+    }
+
+    fun resetSettingsSubNavigation() {
+        _pendingSettingsSection.value = null
+        _settingsTabReselectedTrigger.value++
     }
 
     fun openDownloadsTabTransient() {

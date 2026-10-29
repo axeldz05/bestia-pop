@@ -528,6 +528,10 @@ class MusicPlayerViewModel(
             libraryPreferences = libraryPreferences,
             onClearSearchQuery = { setSearchQuery("") },
             onCloseDiscoverSessionUi = { closeDiscoverSessionUi() },
+            onResetHomeExternal = {
+                catalogInspectionCoordinator.clearSelectedCollection()
+                catalogSearchCoordinator.setDraft("")
+            },
             onOpenListenBrainzPlaylist = { listenBrainzIntegrationCoordinator.openListenBrainzPlaylist(it) },
             onOpenCfRecommendations = { openCfRecommendations() },
             onRestoreListenBrainzPlaylist = { listenBrainzIntegrationCoordinator.loadListenBrainzPlaylist(it, forRestore = true) },
@@ -542,6 +546,8 @@ class MusicPlayerViewModel(
     val navigation: StateFlow<UiNavigationState> = uiNavigationCoordinator.navigation
     val selectedNavIndex: StateFlow<Int> = uiNavigationCoordinator.selectedNavIndex
     val pendingSettingsSection: StateFlow<String?> = uiNavigationCoordinator.pendingSettingsSection
+    val homeTabReselectedTrigger: StateFlow<Long> = uiNavigationCoordinator.homeTabReselectedTrigger
+    val settingsTabReselectedTrigger: StateFlow<Long> = uiNavigationCoordinator.settingsTabReselectedTrigger
 
     private val libraryPrefsReady = MutableStateFlow(true)
     private val getLibrarySongsUseCase =
@@ -2420,6 +2426,10 @@ class MusicPlayerViewModel(
         index: Int,
         persist: Boolean = true,
     ) = uiNavigationCoordinator.setSelectedNavIndex(index, persist)
+
+    fun resetHomeSubNavigation() = uiNavigationCoordinator.resetHomeSubNavigation()
+
+    fun resetSettingsSubNavigation() = uiNavigationCoordinator.resetSettingsSubNavigation()
 
     fun openDownloadsTabTransient() = uiNavigationCoordinator.openDownloadsTabTransient()
 

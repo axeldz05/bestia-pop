@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -89,12 +90,34 @@ fun HomeScreen(
     var searchQuery by rememberSaveable { mutableStateOf(catalogSearch.searchQueryDraft) }
     var isSearchActive by rememberSaveable { mutableStateOf(catalogSearch.searchQueryDraft.isNotBlank()) }
     val searchListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val feedScrollState = rememberScrollState()
     var isLibraryBrowseOpen by rememberSaveable { mutableStateOf(false) }
+    var showSearchHistorySheet by rememberSaveable { mutableStateOf(false) }
+
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    val homeTabReselectedTrigger by viewModel.homeTabReselectedTrigger.collectAsStateWithLifecycle()
 
     LaunchedEffect(catalogSearch.searchQueryDraft) {
         if (catalogSearch.searchQueryDraft != searchQuery) {
             searchQuery = catalogSearch.searchQueryDraft
             isSearchActive = catalogSearch.searchQueryDraft.isNotBlank()
+        }
+    }
+
+    LaunchedEffect(homeTabReselectedTrigger) {
+        if (homeTabReselectedTrigger > 0L) {
+            isLibraryBrowseOpen = false
+            isSearchActive = false
+            searchQuery = ""
+            showSearchHistorySheet = false
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+            searchListState.scrollToItem(0)
+            if (feedScrollState.value > 0) {
+                feedScrollState.animateScrollTo(0)
+            }
         }
     }
 
@@ -153,10 +176,6 @@ fun HomeScreen(
     val lbSettings by viewModel.listenBrainzSettings.collectAsStateWithLifecycle()
 
     val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
-    var showSearchHistorySheet by rememberSaveable { mutableStateOf(false) }
-
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
 
     val songActions = rememberSongQueueActions(viewModel)
     val songDialogs = rememberSongActionDialogs(viewModel = viewModel, playlists = playlists)
@@ -447,6 +466,7 @@ fun HomeScreen(
                 onPlayRecentSong = { song -> viewModel.playCollection(recentSongs, song) },
                 onPlayFrequentSong = { song -> viewModel.playCollection(frequentSongs, song) },
                 modifier = Modifier.weight(1f),
+                scrollState = feedScrollState,
                 discoveryContent = {
                     if (!isOfflineMode) {
                         val catalogActions =

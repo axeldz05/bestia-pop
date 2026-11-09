@@ -4,6 +4,9 @@ import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.TrackIdentity
 import com.bestiapop.android.domain.util.TrackMatchKeys
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -103,17 +106,36 @@ class DeezerSimilarRadio(
             }
         }
 
-        append(runCatching { fetchArtistRadio(artistId) }.getOrDefault(emptyList()))
+        val (radioList, relatedIds) =
+            coroutineScope {
+                val radioDeferred =
+                    async {
+                        runCatching { fetchArtistRadio(artistId) }.getOrDefault(emptyList())
+                    }
+                val relatedDeferred =
+                    async {
+                        runCatching {
+                            fetchRelatedArtistIds(artistId, relatedArtistLimit)
+                        }.getOrDefault(emptyList())
+                    }
+                radioDeferred.await() to relatedDeferred.await()
+            }
+        append(radioList)
 
-        val relatedIds =
-            runCatching {
-                fetchRelatedArtistIds(artistId, relatedArtistLimit)
-            }.getOrDefault(emptyList())
-        for (relatedId in relatedIds) {
-            append(
-                runCatching { fetchArtistTop(relatedId, relatedTopLimit) }
-                    .getOrDefault(emptyList()),
-            )
+        if (relatedIds.isNotEmpty()) {
+            val tops =
+                coroutineScope {
+                    relatedIds
+                        .map { relatedId ->
+                            async {
+                                runCatching { fetchArtistTop(relatedId, relatedTopLimit) }
+                                    .getOrDefault(emptyList())
+                            }
+                        }.awaitAll()
+                }
+            for (topList in tops) {
+                append(topList)
+            }
         }
 
         mutex.withLock {

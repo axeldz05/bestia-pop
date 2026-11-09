@@ -174,6 +174,7 @@ fun HomeScreen(
     val cfRecommendationsState by viewModel.cfRecommendations.collectAsStateWithLifecycle()
     val cfRecommendations = cfRecommendationsState.data
     val lbSettings by viewModel.listenBrainzSettings.collectAsStateWithLifecycle()
+    val activeRadioTargetKey by viewModel.activeRadioTargetKey.collectAsStateWithLifecycle()
 
     val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
 
@@ -524,6 +525,7 @@ fun HomeScreen(
                             topRelatedFeed = topRelatedFeed,
                             isLoadingTopRelated = isLoadingTopRelated,
                             topRelatedActions = topRelatedActions,
+                            activeRadioTargetKey = activeRadioTargetKey,
                             lbDiscoverPlaylists = lbDiscover.data ?: emptyList(),
                             cfRecommendations = cfRecommendations,
                             lbActions = lbActions,

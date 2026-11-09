@@ -579,6 +579,50 @@ class PlaybackRuntimeContinuityTest {
     }
 
     @Test
+    fun startRadio_withExternalSeed_playsSeedImmediatelyAndFillsUpcomingWithSuggestions() {
+        val seedSong = song(50, "Fresh Seed")
+        val suggested =
+            listOf(
+                PlayableItem.Local(song(51, "Radio Rec 1")),
+                PlayableItem.Local(song(52, "Radio Rec 2")),
+            )
+        val fixture =
+            fixture(
+                radioSuggester =
+                    PlaybackRuntimeRadioSuggester {
+                        RadioSuggestResult(
+                            items = suggested,
+                            usedOnlineDiscovery = false,
+                            onlineDiscoveryFailed = false,
+                        )
+                    },
+            )
+        try {
+            fixture.runtime.playPlayableCollection(
+                listOf(PlayableItem.Local(song(1, "Old Song"))),
+                rotate = false,
+            )
+            fixture.controller.state = Player.STATE_READY
+
+            fixture.runtime.startRadio(seedSong = seedSong, mode = RadioMode.KNOWN)
+
+            assertEquals(
+                "Fresh Seed",
+                fixture.runtime.currentItem.value
+                    ?.title,
+            )
+            assertEquals(
+                listOf("Fresh Seed", "Radio Rec 1", "Radio Rec 2"),
+                fixture.runtime.queue.value
+                    .map { it.title },
+            )
+            assertTrue(fixture.runtime.radioActive.value)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
     fun radioModes_publishObservableStatusLabels() {
         val fixture =
             fixture(

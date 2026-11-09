@@ -124,6 +124,10 @@ internal class PlaybackRadioCoordinator(
                 ?: if (dependencies.isOnline()) RadioMode.BOTH else RadioMode.KNOWN
         val isTargetingCurrent = (seedSong == null && seedPlayable == null) || isCurrentSeed(seed)
         val keepCurrent = !auto && canKeepCurrent() && isTargetingCurrent
+        val shouldFastStartSeed = !auto && !keepCurrent
+        if (shouldFastStartSeed) {
+            onPlayPlayableCollection(listOf(seed), true, false)
+        }
         radioStartJob?.cancel()
         _radioError.value = null
         _radioLoading.value = true
@@ -175,7 +179,7 @@ internal class PlaybackRadioCoordinator(
                     _radioError.value = null
                     updateRadioStatusLabel()
                     if (announceMode && !auto) onEmitEvent(radioModeLabel(resolvedMode))
-                    if (keepCurrent) {
+                    if (keepCurrent || shouldFastStartSeed) {
                         onReplaceUpcomingWithRadio(batch.items)
                         onEmitEvent("Se agregaron canciones de la radio a la cola")
                         onPrefetchAround(getCurrentIndex())

@@ -101,6 +101,7 @@ fun DiscoverHomeFeedView(
     topRelatedFeed: TopRelatedFeed = TopRelatedFeed(),
     isLoadingTopRelated: Boolean = false,
     topRelatedActions: DiscoverTopRelatedActions = DiscoverTopRelatedActions(),
+    activeRadioTargetKey: String? = null,
     lbDiscoverPlaylists: List<LbPlaylistSummary> = emptyList(),
     cfRecommendations: MatchedCfRecommendations? = null,
     lbActions: DiscoverListenBrainzActions = DiscoverListenBrainzActions(),
@@ -118,6 +119,7 @@ fun DiscoverHomeFeedView(
         topRelatedFeed = topRelatedFeed,
         isLoadingTopRelated = isLoadingTopRelated,
         topRelatedActions = topRelatedActions,
+        activeRadioTargetKey = activeRadioTargetKey,
         lbDiscoverPlaylists = lbDiscoverPlaylists,
         cfRecommendations = cfRecommendations,
         lbActions = lbActions,
@@ -143,6 +145,7 @@ fun DiscoverHomeFeedView(
     topRelatedFeed: TopRelatedFeed = TopRelatedFeed(),
     isLoadingTopRelated: Boolean = false,
     topRelatedActions: DiscoverTopRelatedActions = DiscoverTopRelatedActions(),
+    activeRadioTargetKey: String? = null,
     lbDiscoverPlaylists: List<LbPlaylistSummary> = emptyList(),
     cfRecommendations: MatchedCfRecommendations? = null,
     lbActions: DiscoverListenBrainzActions = DiscoverListenBrainzActions(),
@@ -204,6 +207,7 @@ fun DiscoverHomeFeedView(
             feed = topRelatedFeed,
             isLoading = isLoadingTopRelated,
             actions = topRelatedActions,
+            activeRadioTargetKey = activeRadioTargetKey,
         )
 
         // Section: Recomendados para vos (CF)
@@ -339,6 +343,7 @@ fun DiscoverTopRelatedSection(
     feed: TopRelatedFeed,
     isLoading: Boolean,
     actions: DiscoverTopRelatedActions,
+    activeRadioTargetKey: String? = null,
     modifier: Modifier = Modifier,
 ) {
     DiscoverTopRelatedSection(
@@ -351,6 +356,7 @@ fun DiscoverTopRelatedSection(
         onStartRadioForAlbum = actions.onStartRadioForAlbum,
         onPlayTrack = actions.onPlayTrack,
         onStartRadioForTrack = actions.onStartRadioForTrack,
+        activeRadioTargetKey = activeRadioTargetKey,
         modifier = modifier,
     )
 }
@@ -367,9 +373,11 @@ fun DiscoverTopRelatedSection(
     onStartRadioForAlbum: (RelatedAlbumItem) -> Unit = {},
     onPlayTrack: (RelatedTrackItem) -> Unit,
     onStartRadioForTrack: (RelatedTrackItem) -> Unit = {},
+    activeRadioTargetKey: String? = null,
     modifier: Modifier = Modifier,
 ) {
     var selectedTabIndex by remember { mutableIntStateOf(0) }
+    val isAnyRadioLoading = activeRadioTargetKey != null
 
     Card(
         modifier =
@@ -476,6 +484,8 @@ fun DiscoverTopRelatedSection(
                                     artist = artist,
                                     onSelect = { onSelectArtist(artist.name) },
                                     onRadio = { onStartRadioForArtist(artist.name) },
+                                    isRadioLoading = activeRadioTargetKey == "artist:${artist.name}",
+                                    isAnyRadioLoading = isAnyRadioLoading,
                                 )
                             }
                         }
@@ -501,6 +511,8 @@ fun DiscoverTopRelatedSection(
                                     album = album,
                                     onSelect = { onSelectAlbum(album) },
                                     onRadio = { onStartRadioForAlbum(album) },
+                                    isRadioLoading = activeRadioTargetKey == "album:${album.artist}|${album.title}",
+                                    isAnyRadioLoading = isAnyRadioLoading,
                                 )
                             }
                         }
@@ -520,6 +532,8 @@ fun DiscoverTopRelatedSection(
                                     track = track,
                                     onPlay = { onPlayTrack(track) },
                                     onRadio = { onStartRadioForTrack(track) },
+                                    isRadioLoading = activeRadioTargetKey == "track:${track.artist}|${track.title}",
+                                    isAnyRadioLoading = isAnyRadioLoading,
                                 )
                             }
                         }
@@ -569,24 +583,40 @@ internal fun SourceBadge(
 @Composable
 internal fun CandidateRadioButton(
     onClick: () -> Unit,
+    isLoading: Boolean = false,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     FilledTonalButton(
         onClick = onClick,
+        enabled = enabled && !isLoading,
         modifier = modifier.height(30.dp),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
         shape = RoundedCornerShape(8.dp),
     ) {
-        Icon(
-            imageVector = Icons.Default.Radio,
-            contentDescription = null,
-            modifier = Modifier.size(15.dp),
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        Text(
-            text = "Radio",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-        )
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "Iniciando…",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Default.Radio,
+                contentDescription = null,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "Radio",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            )
+        }
     }
 }
 
@@ -596,6 +626,8 @@ internal fun RelatedArtistCard(
     artist: RelatedArtistItem,
     onSelect: () -> Unit,
     onRadio: () -> Unit,
+    isRadioLoading: Boolean = false,
+    isAnyRadioLoading: Boolean = false,
     onSwipeAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -654,6 +686,8 @@ internal fun RelatedArtistCard(
                 Spacer(modifier = Modifier.height(8.dp))
                 CandidateRadioButton(
                     onClick = onRadio,
+                    isLoading = isRadioLoading,
+                    enabled = !isAnyRadioLoading || isRadioLoading,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -684,6 +718,8 @@ internal fun RelatedAlbumCard(
     album: RelatedAlbumItem,
     onSelect: () -> Unit,
     onRadio: () -> Unit,
+    isRadioLoading: Boolean = false,
+    isAnyRadioLoading: Boolean = false,
     activeDownloads: List<ActiveDownload>? = LocalDiscoverContext.current.activeDownloads,
     isDownloading: Boolean = activeDownloads?.isAlbumDownloading(album) ?: false,
     onSwipeAction: (() -> Unit)? = null,
@@ -762,6 +798,8 @@ internal fun RelatedAlbumCard(
                 Spacer(modifier = Modifier.height(8.dp))
                 CandidateRadioButton(
                     onClick = onRadio,
+                    isLoading = isRadioLoading,
+                    enabled = !isAnyRadioLoading || isRadioLoading,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -789,6 +827,8 @@ internal fun RelatedTrackRow(
     track: RelatedTrackItem,
     onPlay: () -> Unit,
     onRadio: () -> Unit,
+    isRadioLoading: Boolean = false,
+    isAnyRadioLoading: Boolean = false,
     onSwipeAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -805,6 +845,8 @@ internal fun RelatedTrackRow(
                 SourceBadge(source = track.source)
                 CandidateRadioButton(
                     onClick = onRadio,
+                    isLoading = isRadioLoading,
+                    enabled = !isAnyRadioLoading || isRadioLoading,
                 )
             }
         },

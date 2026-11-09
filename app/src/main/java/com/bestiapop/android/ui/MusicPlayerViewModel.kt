@@ -56,6 +56,7 @@ import com.bestiapop.android.data.model.isRemote
 import com.bestiapop.android.data.model.isSavedRemote
 import com.bestiapop.android.data.model.isStreamHistory
 import com.bestiapop.android.data.model.lane
+import com.bestiapop.android.data.model.toIdentity
 import com.bestiapop.android.data.model.toListenBrainzCatalogTrack
 import com.bestiapop.android.data.model.toPlayableItem
 import com.bestiapop.android.data.network.ConnectivityObserver
@@ -680,6 +681,8 @@ class MusicPlayerViewModel(
 
     val radioActive = playbackRuntime.radioActive
     val radioLoading = playbackRuntime.radioLoading
+    private val _activeRadioTargetKey = MutableStateFlow<String?>(null)
+    val activeRadioTargetKey: StateFlow<String?> = _activeRadioTargetKey.asStateFlow()
     val radioMode = playbackRuntime.radioMode
     val radioStatusLabel = playbackRuntime.radioStatusLabel
     val radioError = playbackRuntime.radioError
@@ -1460,6 +1463,13 @@ class MusicPlayerViewModel(
             playbackRuntime.events.collect { toast(it) }
         }
         viewModelScope.launch {
+            playbackRuntime.radioLoading.collect { loading ->
+                if (!loading) {
+                    _activeRadioTargetKey.value = null
+                }
+            }
+        }
+        viewModelScope.launch {
             listenBrainzPreferences.settingsFlow
                 .distinctUntilChangedBy { Triple(it.userToken, it.username, it.enabled) }
                 .drop(1)
@@ -2211,10 +2221,15 @@ class MusicPlayerViewModel(
             auto = auto,
             announceMode = announceMode,
         )
+        if (!playbackRuntime.radioLoading.value) {
+            _activeRadioTargetKey.value = null
+        }
     }
 
     fun startRadioForArtist(artistName: String) {
         commitActiveSearchToHistory()
+        _activeRadioTargetKey.value = "artist:$artistName"
+        toast("Iniciando radio de $artistName…")
         val artistSongs = songsForArtist(libraryProjection.songs.value, artistName)
         if (artistSongs.isNotEmpty()) {
             startRadio(seedSong = artistSongs.random())
@@ -2226,13 +2241,35 @@ class MusicPlayerViewModel(
             if (feedTrack != null) {
                 startRadioForTrack(feedTrack)
             } else {
-                selectArtistForInspection(artistName)
+                viewModelScope.launch(Dispatchers.IO) {
+                    val onlineTracks =
+                        runCatching {
+                            MetadataFetcher.fetchArtistTopTracks(artistName)
+                        }.getOrDefault(emptyList())
+                    val candidate =
+                        onlineTracks.firstOrNull()
+                            ?: runCatching { MetadataFetcher.fetchItunesArtistSongs(artistName, limit = 5) }
+                                .getOrDefault(emptyList())
+                                .firstOrNull()
+                    withContext(Dispatchers.Main) {
+                        if (candidate != null) {
+                            val remote = PlayableItem.remoteFrom(identity = candidate.toIdentity())
+                            startRadio(seedPlayable = remote)
+                        } else {
+                            _activeRadioTargetKey.value = null
+                            toast("No se encontraron canciones para $artistName")
+                            selectArtistForInspection(artistName)
+                        }
+                    }
+                }
             }
         }
     }
 
     fun startRadioForAlbum(album: RelatedAlbumItem) {
         commitActiveSearchToHistory()
+        _activeRadioTargetKey.value = "album:${album.artist}|${album.title}"
+        toast("Iniciando radio de ${album.title}…")
         val allAlbumSongs = songsForAlbum(libraryProjection.songs.value, album.title)
         val albumSongs =
             allAlbumSongs.filter { it.artist.equals(album.artist, ignoreCase = true) }.ifEmpty { allAlbumSongs }
@@ -2247,13 +2284,39 @@ class MusicPlayerViewModel(
             if (feedTrack != null) {
                 startRadioForTrack(feedTrack)
             } else {
-                selectAlbumForInspection(album)
+                viewModelScope.launch(Dispatchers.IO) {
+                    val tracks =
+                        runCatching {
+                            MetadataFetcher.fetchAlbumTrackCandidates(
+                                albumId = "",
+                                albumTitle = album.title,
+                                artistName = album.artist,
+                                albumCoverUrl = album.artworkUri,
+                            )
+                        }.getOrDefault(emptyList())
+                    val candidate =
+                        tracks.firstOrNull {
+                            it.artist.equals(album.artist, ignoreCase = true)
+                        } ?: tracks.firstOrNull()
+                    withContext(Dispatchers.Main) {
+                        if (candidate != null) {
+                            val remote = PlayableItem.remoteFrom(identity = candidate.toIdentity())
+                            startRadio(seedPlayable = remote)
+                        } else {
+                            _activeRadioTargetKey.value = null
+                            toast("No se encontraron canciones para ${album.title}")
+                            selectAlbumForInspection(album)
+                        }
+                    }
+                }
             }
         }
     }
 
     fun startRadioForTrack(track: RelatedTrackItem) {
         commitActiveSearchToHistory()
+        _activeRadioTargetKey.value = "track:${track.artist}|${track.title}"
+        toast("Iniciando radio de ${track.title}…")
         if (track.localSong != null) {
             startRadio(seedSong = track.localSong)
         } else {
@@ -2262,7 +2325,6 @@ class MusicPlayerViewModel(
                 startRadio(seedSong = local)
             } else {
                 val remote = PlayableItem.remoteFrom(identity = track.identity)
-                playPlayableCollection(listOf(remote), 0)
                 startRadio(seedPlayable = remote)
             }
         }

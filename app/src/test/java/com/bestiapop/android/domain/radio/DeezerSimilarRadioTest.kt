@@ -148,4 +148,29 @@ class DeezerSimilarRadioTest {
                 )
             assertTrue(result.isEmpty())
         }
+
+    @Test
+    fun fetchesRelatedTopsConcurrently() =
+        runBlocking {
+            val radio =
+                DeezerSimilarRadio(
+                    resolveArtistId = { 10L },
+                    fetchArtistRadio = { listOf(hint("Radio Track", "Artist A")) },
+                    fetchRelatedArtistIds = { _, _ -> listOf(101L, 102L) },
+                    fetchArtistTop = { id, _ ->
+                        when (id) {
+                            101L -> listOf(hint("Top 101", "Neighbor 1"))
+                            102L -> listOf(hint("Top 102", "Neighbor 2"))
+                            else -> emptyList()
+                        }
+                    },
+                    fetchItunesArtistSongs = { _, _ -> emptyList() },
+                )
+            val seed = song(1, "Seed", "Artist A")
+            val result = radio.suggest(seed.toPlayable(), emptyList(), emptySet(), limit = 10)
+            assertEquals(3, result.size)
+            assertTrue(result.any { it.title == "Radio Track" })
+            assertTrue(result.any { it.title == "Top 101" })
+            assertTrue(result.any { it.title == "Top 102" })
+        }
 }

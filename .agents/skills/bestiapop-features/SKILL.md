@@ -446,6 +446,7 @@ Portadas en streaming y Descubrir: `PlayableItem.Remote.artworkUri` hereda con f
 - Long-press Radio en Now Playing: Solo conocidos / Solo nuevos / Ambos / Detener radio (`PlaybackRuntime.stopRadio` no vacía cola). Cancela `radioStartJob` y `radioRefillJob` process-scoped, limpia `radioLoading` y resetea el cooldown de refill vacío; una nueva radio confirmada también lo resetea. Tras el fetch, `startRadio` chequea `isActive` antes de mutar estado.
 - **Auto:** al llegar a `STATE_ENDED` con `RepeatMode.OFF` o al saltar en el último tema de la cola (`skipToNext` con `RepeatMode.OFF`, delegando desde `PlaybackQueueCoordinator` a `onStartAutoRadioOnQueueEnd` con `RadioMode.BOTH` y `auto = true`), arranca la radio automáticamente; en fin natural respeta preferred o default (`BOTH` si hay red, si no `KNOWN`), mientras que en salto manual siempre arranca con conocidos+nuevos (`BOTH`).
 - **Durante reproducción:** no saltea el tema actual; `replaceUpcomingWithRadio` + toast “Se agregaron canciones de la radio a la cola”.
+- **Arranque con semilla externa (`!keepCurrent`):** inicia la reproducción de la semilla inmediatamente (`onPlayPlayableCollection`) sin esperar la resolución de red; al completar el lote de sugerencias, reemplaza los temas próximos con la radio (`replaceUpcomingWithRadio`).
 - Tras obtener sugerencias, `PlaybackModeClear.afterRadioStart` se aplica tanto al reemplazo de próximos como a la cola nueva: apaga shuffle restaurando orden y Repeat One; no toca Repeat All. Si no hubo sugerencias, no cambia modos.
 - **KNOWN:** solo biblioteca (`LocalMetadataRadio` + boost co-playlist). **NEW:** solo `PlayableItem.Remote` vía LB → CF → Deezer (+ iTunes fill); matches de biblioteca se omiten; reintenta con backoff hasta ~45s (`suggestRadioWithRetry`); toast “Radio online no disponible” solo si tras timeout no hay Remotes. **BOTH:** intercala Remote, Local… (`RadioEngine.interleaveEquitable`); sin red sigue con conocidos (sin toast).
 - Fill remoto: `SimilarTracksProvider` (Deezer); LB/CF siguen cableados en `RadioEngine` con credenciales.
@@ -463,7 +464,7 @@ Portadas en streaming y Descubrir: `PlayableItem.Remote.artworkUri` hereda con f
 | CF fill | `CfRecommendationsRadio.suggest` (`artist_type=similar`, cache TTL) |
 | Deezer fill | `DeezerSimilarRadio.suggest` + `MetadataFetcher.resolveDeezerArtistId` / `fetchDeezerArtistRadio` / `fetchDeezerRelatedArtistIds` / `fetchDeezerArtistTop` / `fetchItunesArtistSongs` |
 | Sesión cola | `PlaybackRuntime.startRadio` / `stopRadio` / `setRadioPreferredMode` / `replaceUpcomingWithRadio` / refill/auto; jobs process-scoped |
-| UI | Now Playing (tap/long-press + ⋮ “Iniciar radio”); mini bar `statusLabel` (radio / resolving); menú canción biblioteca “Iniciar radio”; multi-select `MultiSelectActionBar` “Similares” + `SimilarPlaylistPreviewDialog` |
+| UI | Now Playing (tap/long-press + ⋮ “Iniciar radio”); mini bar `statusLabel` (radio / resolving); menú canción biblioteca “Iniciar radio”; candidatos de más relacionados (`CandidateRadioButton` con `activeRadioTargetKey`); multi-select `MultiSelectActionBar` “Similares” + `SimilarPlaylistPreviewDialog` |
 
 ## 12. System back (jerarquía UI)
 

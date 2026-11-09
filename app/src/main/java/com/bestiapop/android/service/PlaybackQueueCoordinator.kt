@@ -46,6 +46,7 @@ internal class PlaybackQueueCoordinator(
     private val onPersistPlaybackSession: (force: Boolean) -> Unit,
     private val onBumpQueueFocus: () -> Unit,
     private val onStopRadio: () -> Unit,
+    private val onStartAutoRadioOnQueueEnd: () -> Unit,
     private val onCancelPendingPlayIntent: () -> Unit,
     private val onClearDiscoverPlaybackOrigin: () -> Unit,
     private val onReleaseControllerIfIdle: () -> Unit,
@@ -457,6 +458,13 @@ internal class PlaybackQueueCoordinator(
 
     fun skipToNext(onSkipToIndex: (Int) -> Unit) {
         applySkipModes()
+        val q = getQueue()
+        val currentIndex = currentQueueIndex()
+        val isLastInQueue = q.isNotEmpty() && currentIndex >= q.lastIndex
+        if (isLastInQueue && getRepeatMode() != RepeatMode.ALL && getRepeatMode() != RepeatMode.ONE) {
+            onStartAutoRadioOnQueueEnd()
+            return
+        }
         val player = getController()
         if (player != null) {
             if (player.repeatMode == Player.REPEAT_MODE_ONE) {

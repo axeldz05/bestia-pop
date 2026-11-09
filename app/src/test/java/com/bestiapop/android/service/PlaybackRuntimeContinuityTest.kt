@@ -1737,6 +1737,133 @@ class PlaybackRuntimeContinuityTest {
     }
 
     @Test
+    fun skipToNext_whenLastTrackInQueue_startsRadioAutomaticallyWithBoth() {
+        val radioCalls = AtomicInteger(0)
+        var requestedMode: RadioMode? = null
+        var requestedSeed: PlayableItem? = null
+        val radioItem = PlayableItem.Local(song(99, "Radio Both Track"))
+        val fixture =
+            fixture(
+                radioSuggester =
+                    PlaybackRuntimeRadioSuggester { request ->
+                        radioCalls.incrementAndGet()
+                        requestedMode = request.mode
+                        requestedSeed = request.seed
+                        RadioSuggestResult(listOf(radioItem), false, false)
+                    },
+            )
+        try {
+            val album = (1..2).map { PlayableItem.Local(song(it.toLong(), "Song $it")) }
+            fixture.runtime.playPlayableCollection(album, rotate = false)
+            assertEquals(
+                "Song 1",
+                fixture.runtime.currentItem.value
+                    ?.title,
+            )
+
+            // Skip to Song 2 (the last track in the queue)
+            fixture.runtime.skipToNext()
+            assertEquals(
+                "Song 2",
+                fixture.runtime.currentItem.value
+                    ?.title,
+            )
+            assertEquals(0, radioCalls.get())
+            assertFalse(fixture.runtime.radioActive.value)
+
+            // Press skipToNext on Song 2 (last track in queue)
+            fixture.runtime.skipToNext()
+
+            assertEquals(1, radioCalls.get())
+            assertEquals(RadioMode.BOTH, requestedMode)
+            assertEquals("Song 2", requestedSeed?.title)
+            assertTrue(fixture.runtime.radioActive.value)
+            assertEquals(RadioMode.BOTH, fixture.runtime.radioMode.value)
+            assertEquals(
+                "Radio Both Track",
+                fixture.runtime.currentItem.value
+                    ?.title,
+            )
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun skipToNext_whenLastTrackInQueueAndRepeatModeAll_loopsQueueInsteadOfStartingRadio() {
+        val radioCalls = AtomicInteger(0)
+        val fixture =
+            fixture(
+                radioSuggester =
+                    PlaybackRuntimeRadioSuggester {
+                        radioCalls.incrementAndGet()
+                        RadioSuggestResult(emptyList(), false, false)
+                    },
+            )
+        try {
+            val album = (1..2).map { PlayableItem.Local(song(it.toLong(), "Song $it")) }
+            fixture.runtime.playPlayableCollection(album, rotate = false)
+            fixture.runtime.setRepeatMode(RepeatMode.ALL)
+
+            // Skip to Song 2 (last track)
+            fixture.runtime.skipToNext()
+            assertEquals(
+                "Song 2",
+                fixture.runtime.currentItem.value
+                    ?.title,
+            )
+
+            // Skip on Song 2 with RepeatMode.ALL -> should wrap to Song 1 without starting radio
+            fixture.runtime.skipToNext()
+
+            assertEquals(0, radioCalls.get())
+            assertFalse(fixture.runtime.radioActive.value)
+            assertEquals(
+                "Song 1",
+                fixture.runtime.currentItem.value
+                    ?.title,
+            )
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
+    fun skipToNext_whenNotLastTrackInQueue_doesNotStartRadio() {
+        val radioCalls = AtomicInteger(0)
+        val fixture =
+            fixture(
+                radioSuggester =
+                    PlaybackRuntimeRadioSuggester {
+                        radioCalls.incrementAndGet()
+                        RadioSuggestResult(emptyList(), false, false)
+                    },
+            )
+        try {
+            val album = (1..3).map { PlayableItem.Local(song(it.toLong(), "Song $it")) }
+            fixture.runtime.playPlayableCollection(album, rotate = false)
+            assertEquals(
+                "Song 1",
+                fixture.runtime.currentItem.value
+                    ?.title,
+            )
+
+            // Skip to Song 2 (not last track)
+            fixture.runtime.skipToNext()
+
+            assertEquals(0, radioCalls.get())
+            assertFalse(fixture.runtime.radioActive.value)
+            assertEquals(
+                "Song 2",
+                fixture.runtime.currentItem.value
+                    ?.title,
+            )
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
     fun skipToPrevious_withRepeatModeOneAndKeepRepeatOneOnSkip_advancesToPreviousTrackAndPreservesRepeatModeOne() {
         val settings =
             MutableStateFlow(
@@ -2861,6 +2988,17 @@ class PlaybackRuntimeContinuityTest {
 
         private fun adjacentMediaItemIndex(offset: Int): Int? {
             if (repeatModeValue == Player.REPEAT_MODE_ONE) return index.takeIf { it in timeline.indices }
+            if (repeatModeValue == Player.REPEAT_MODE_ALL && timeline.isNotEmpty()) {
+                if (!shuffle) {
+                    val raw = index + offset
+                    return ((raw % timeline.size) + timeline.size) % timeline.size
+                }
+                val traversalIndex = shuffleOrder.indexOf(index)
+                if (traversalIndex < 0) return 0
+                val raw = traversalIndex + offset
+                val target = ((raw % shuffleOrder.size) + shuffleOrder.size) % shuffleOrder.size
+                return shuffleOrder.getOrNull(target)
+            }
             if (!shuffle) return (index + offset).takeIf { it in timeline.indices }
             val traversalIndex = shuffleOrder.indexOf(index)
             return shuffleOrder.getOrNull(traversalIndex + offset)

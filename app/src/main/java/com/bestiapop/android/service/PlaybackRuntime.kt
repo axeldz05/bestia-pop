@@ -188,6 +188,13 @@ class PlaybackRuntime internal constructor(
             onPersistPlaybackSession = { sessionHydrator.persistPlaybackSession(it) },
             onBumpQueueFocus = ::bumpQueueFocus,
             onStopRadio = ::stopRadio,
+            onStartAutoRadioOnQueueEnd = {
+                radioCoordinator.startRadio(
+                    seedPlayable = _currentItem.value ?: _queue.value.lastOrNull(),
+                    mode = RadioMode.BOTH,
+                    auto = true,
+                )
+            },
             onCancelPendingPlayIntent = ::cancelPendingPlayIntent,
             onClearDiscoverPlaybackOrigin = ::clearDiscoverPlaybackOrigin,
             onReleaseControllerIfIdle = ::releaseControllerIfIdle,

@@ -300,6 +300,15 @@ internal class AlbumMetadataOperator(
         artistName: String,
     ): Int =
         withContext(Dispatchers.IO) {
-            musicDao.deleteSavedRemoteAlbum(albumName.trim(), artistName.trim())
+            val songs = musicDao.getSavedRemoteAlbumSongs(albumName.trim(), artistName.trim())
+            if (songs.isEmpty()) return@withContext 0
+            val songIds = songs.map { it.id }
+            val deleted =
+                database.withTransaction {
+                    musicDao.deletePlaylistRefsForSongs(songIds)
+                    musicDao.deleteSavedRemoteAlbum(albumName.trim(), artistName.trim())
+                }
+            identityCache.invalidate()
+            deleted
         }
 }

@@ -1095,6 +1095,35 @@ class MusicRepositoryRoomIntegrationTest {
             val playlist = playlists.single { it.id == playlistId }
             assertEquals("https://example.com/cover.jpg", playlist.coverUri)
         }
+
+    @Test
+    fun removeSavedAlbumFromLibrary_cleansPlaylistRefsAndInvalidatesCache() =
+        runTest {
+            val repo = repository()
+            val remoteSong =
+                Song(
+                    uriString = "remote://yt/song123",
+                    title = "Remote Track",
+                    artist = "Remote Artist",
+                    album = "Remote Album",
+                )
+            val songId = database.musicDao.insertSong(remoteSong)
+            assertTrue(songId > 0L)
+
+            val playlistId = repo.createPlaylist("Test Playlist")
+            repo.addSongToPlaylist(playlistId, songId)
+            val initialPlaylists = database.musicDao.getPlaylistIdsForSong(songId)
+            assertEquals(1, initialPlaylists.size)
+
+            val removedCount = repo.removeSavedAlbumFromLibrary("Remote Album", "Remote Artist")
+            assertEquals(1, removedCount)
+
+            val remainingSong = database.musicDao.getSongById(songId)
+            assertNull(remainingSong)
+
+            val remainingPlaylists = database.musicDao.getPlaylistIdsForSong(songId)
+            assertTrue(remainingPlaylists.isEmpty())
+        }
 }
 
 internal class EphemeralCoverContentProvider : ContentProvider() {

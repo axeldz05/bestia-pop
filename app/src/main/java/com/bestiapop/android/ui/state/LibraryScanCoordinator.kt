@@ -13,6 +13,7 @@ import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.preferences.LibraryPreferencesRepository
 import com.bestiapop.android.data.util.CrashReporter
 import com.bestiapop.android.domain.repository.IMusicRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -124,14 +125,14 @@ class LibraryScanCoordinator(
                 if (!hasAudioPermission()) return@launch
                 try {
                     runLibraryDiskImport(showRecoveryToast = showRecoveryToast)
+                    libraryPreferences.setInitialScanCompleted(true)
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     e.printStackTrace()
                     CrashReporter.recordNonFatal(
                         e,
                         mapOf("phase" to "ensureInitialLibraryImport"),
                     )
-                } finally {
-                    libraryPreferences.setInitialScanCompleted(true)
                 }
             }
         }

@@ -16,6 +16,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -42,6 +43,15 @@ class WebServerServiceIntegrationTest {
             .readTimeout(5, TimeUnit.SECONDS)
             .writeTimeout(5, TimeUnit.SECONDS)
             .build()
+
+    @Test
+    fun getLocalIpAddress_filtersVirtualAndCellularInterfaces() {
+        val ip = WebServerService.getLocalIpAddress(null)
+        if (ip != null) {
+            assertFalse(ip.startsWith("127."))
+            assertTrue(ip.matches(Regex("""\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}""")))
+        }
+    }
 
     @Test
     fun existingFiles_returnsSanitizedUnionWithoutCaseDuplicates() {

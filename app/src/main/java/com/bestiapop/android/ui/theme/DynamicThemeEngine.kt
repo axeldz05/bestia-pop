@@ -77,11 +77,7 @@ object DynamicThemeEngine {
             withContext(Dispatchers.IO) {
                 val bitmap = loadThumbnailBitmap(context, artworkUri)
                 if (bitmap != null) {
-                    try {
-                        deriveThemeFromBitmap(bitmap, artworkUri, isDark)
-                    } finally {
-                        bitmap.recycle()
-                    }
+                    deriveThemeFromBitmap(bitmap, artworkUri, isDark)
                 } else {
                     fallback ?: fallbackTheme(isDark)
                 }

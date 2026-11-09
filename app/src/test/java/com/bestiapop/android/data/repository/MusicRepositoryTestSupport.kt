@@ -41,7 +41,14 @@ internal class TemporaryRepositoryFileStore(
 
     override fun prepareWrite(displayName: String): StorageUtils.PendingWrite {
         val destination = File(root, displayName)
-        return StorageUtils.PendingWrite(destination) { destination.absolutePath }
+        val staging = File(root, ".stage_${System.currentTimeMillis()}_$displayName")
+        return StorageUtils.PendingWrite(staging) {
+            if (staging.exists()) {
+                if (destination.exists()) destination.delete()
+                staging.renameTo(destination)
+            }
+            destination.absolutePath
+        }
     }
 
     override fun delete(ref: AudioPersistRef) {

@@ -122,22 +122,17 @@ internal class LibraryScanOperator(
             val dedup = libraryDedupSets(existing)
 
             val ticker = ScanProgressTicker(managed.size, onProgress)
-            val inserted =
-                persistInsertedSongs(
-                    indexSourcesParallel(
-                        sources =
-                            managed.mapNotNull { file ->
-                                if (!file.isFile || !isAudioFile(file.name)) return@mapNotNull null
-                                IndexSource.fromFile(file, useCanonicalPathForMetadata = true)
-                            },
-                        dedup = dedup,
-                        ticker = ticker,
-                    ),
-                )
-            if (existing.isNotEmpty()) {
-                syncSongsRelations(database, musicDao, existing)
-            }
-            inserted
+            persistInsertedSongs(
+                indexSourcesParallel(
+                    sources =
+                        managed.mapNotNull { file ->
+                            if (!file.isFile || !isAudioFile(file.name)) return@mapNotNull null
+                            IndexSource.fromFile(file, useCanonicalPathForMetadata = true)
+                        },
+                    dedup = dedup,
+                    ticker = ticker,
+                ),
+            )
         }
 
     suspend fun scanFolderUri(
@@ -218,7 +213,7 @@ internal class LibraryScanOperator(
     ): String? {
         if (pictureBytes.isEmpty()) return null
         return try {
-            val artDir = File(context.cacheDir, "album_art")
+            val artDir = File(context.filesDir, "album_art")
             if (!artDir.exists()) artDir.mkdirs()
             val artFile = File(artDir, "art_${identifier.hashCode()}.jpg")
             artFile.outputStream().use { out -> out.write(pictureBytes) }

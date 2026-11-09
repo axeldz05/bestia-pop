@@ -70,6 +70,7 @@ object MetadataFetcher {
     internal fun resetTestOverrides() {
         client = defaultClient
         endpoints = MetadataFetcherEndpoints()
+        clearCaches()
     }
 
     private fun endpoint(
@@ -337,6 +338,68 @@ object MetadataFetcher {
     private val deezerArtistCache = java.util.concurrent.ConcurrentHashMap<String, DeezerArtistHit>()
     private val onlineCatalogCache = java.util.concurrent.ConcurrentHashMap<String, List<OnlineCatalogTrack>>()
     private val albumSearchCache = java.util.concurrent.ConcurrentHashMap<String, List<CatalogAlbum>>()
+    private val artistSearchCache = java.util.concurrent.ConcurrentHashMap<String, List<Artist>>()
+    private val playlistSearchCache = java.util.concurrent.ConcurrentHashMap<String, List<CatalogPlaylist>>()
+    private val albumTracksCache = java.util.concurrent.ConcurrentHashMap<String, List<CatalogTrackCandidate>>()
+    private val playlistTracksCache = java.util.concurrent.ConcurrentHashMap<String, List<CatalogTrackCandidate>>()
+    private val artistDiscographyCache = java.util.concurrent.ConcurrentHashMap<String, ArtistDiscography>()
+
+    fun getCachedAlbumTrackCandidates(
+        albumId: String = "",
+        albumTitle: String = "",
+        artistName: String = "",
+    ): List<CatalogTrackCandidate>? {
+        val idKey = if (albumId.isNotBlank()) "id:$albumId" else null
+        val cleanArtist = cleanArtist(artistName)
+        val cleanAlbum = albumTitle.trim()
+        val nameKey =
+            if (cleanArtist.isNotBlank() && cleanAlbum.isNotBlank()) {
+                "name:${cleanArtist.lowercase()}|${cleanAlbum.lowercase()}"
+            } else {
+                null
+            }
+        return idKey?.let { albumTracksCache[it] } ?: nameKey?.let { albumTracksCache[it] }
+    }
+
+    fun getCachedPlaylistTrackCandidates(playlistId: String): List<CatalogTrackCandidate>? {
+        val cleanId =
+            playlistId
+                .removePrefix("VL")
+                .substringAfter("list=")
+                .substringBefore("&")
+                .trim()
+        if (cleanId.isBlank()) return null
+        return playlistTracksCache["playlist:$cleanId"]
+    }
+
+    fun getCachedArtistDiscography(
+        artistName: String,
+        deezerArtistId: Long? = null,
+    ): ArtistDiscography? {
+        val cleanArtist = cleanArtist(artistName)
+        if (cleanArtist.isEmpty()) return null
+        val nameKey = "name:${cleanArtist.lowercase()}"
+        val idKey = if (deezerArtistId != null && deezerArtistId > 0L) "id:$deezerArtistId" else null
+        return idKey?.let { artistDiscographyCache[it] } ?: artistDiscographyCache[nameKey]
+    }
+
+    fun clearCaches() {
+        deezerArtistCache.clear()
+        onlineCatalogCache.clear()
+        albumSearchCache.clear()
+        artistSearchCache.clear()
+        playlistSearchCache.clear()
+        albumTracksCache.clear()
+        playlistTracksCache.clear()
+        artistDiscographyCache.clear()
+    }
+
+    internal fun setCachedAlbumTracksForTest(
+        key: String,
+        candidates: List<CatalogTrackCandidate>,
+    ) {
+        albumTracksCache[key] = candidates
+    }
 
     /** Deezer artist search hit (id + picture). Shared by photo URL and artist-id resolve. */
     fun searchDeezerArtist(name: String): DeezerArtistHit? {
@@ -1036,6 +1099,8 @@ object MetadataFetcher {
         withContext(Dispatchers.IO) {
             val cleanQ = cleanArtist(query)
             if (cleanQ.isEmpty()) return@withContext emptyList()
+            val cacheKey = "${cleanQ.lowercase()}|$limit"
+            artistSearchCache[cacheKey]?.let { return@withContext it }
             val list = mutableListOf<Artist>()
             try {
                 val url =
@@ -1065,8 +1130,14 @@ object MetadataFetcher {
             } catch (e: Exception) {
                 e.printStackTrace()
             }
-            return@withContext com.bestiapop.android.domain.util.MetadataSplitter
-                .deduplicateArtists(list)
+            val result =
+                com.bestiapop.android.domain.util.MetadataSplitter
+                    .deduplicateArtists(list)
+            if (result.isNotEmpty()) {
+                if (artistSearchCache.size > 200) artistSearchCache.clear()
+                artistSearchCache[cacheKey] = result
+            }
+            return@withContext result
         }
 
     /**
@@ -1081,6 +1152,11 @@ object MetadataFetcher {
         withContext(Dispatchers.IO) {
             val cleanArtist = cleanArtist(artistName)
             if (cleanArtist.isEmpty()) return@withContext ArtistDiscography()
+            val nameKey = "name:${cleanArtist.lowercase()}"
+            val idKey = if (deezerArtistId != null && deezerArtistId > 0L) "id:$deezerArtistId" else null
+            val cached = idKey?.let { artistDiscographyCache[it] } ?: artistDiscographyCache[nameKey]
+            if (cached != null) return@withContext cached
+
             val artistHit =
                 if (deezerArtistId != null && deezerArtistId > 0L) {
                     DeezerArtistHit(id = deezerArtistId, pictureUrl = null, name = cleanArtist)
@@ -1131,13 +1207,23 @@ object MetadataFetcher {
 
             val (albums, singlesAndEps, appearedOn) = partitionDiscography(rawAlbums, topTracks, cleanArtist)
 
-            return@withContext ArtistDiscography(
-                artistHit = artistHit,
-                albums = albums,
-                singlesAndEps = singlesAndEps,
-                appearedOn = appearedOn,
-                topTracks = topTracks,
-            )
+            val discography =
+                ArtistDiscography(
+                    artistHit = artistHit,
+                    albums = albums,
+                    singlesAndEps = singlesAndEps,
+                    appearedOn = appearedOn,
+                    topTracks = topTracks,
+                )
+            if (albums.isNotEmpty() || topTracks.isNotEmpty()) {
+                if (artistDiscographyCache.size > 100) artistDiscographyCache.clear()
+                artistDiscographyCache[nameKey] = discography
+                idKey?.let { artistDiscographyCache[it] = discography }
+                if (artistId != null && artistId > 0L && artistId != deezerArtistId) {
+                    artistDiscographyCache["id:$artistId"] = discography
+                }
+            }
+            return@withContext discography
         }
 
     internal fun filterTracksForArtist(
@@ -1262,6 +1348,8 @@ object MetadataFetcher {
     ): List<CatalogPlaylist> =
         withContext(Dispatchers.IO) {
             val cleanQ = query.trim().ifEmpty { "top hits" }
+            val cacheKey = "${cleanQ.lowercase()}|$limit|$index"
+            playlistSearchCache[cacheKey]?.let { return@withContext it }
             val list = mutableListOf<CatalogPlaylist>()
             try {
                 val url =
@@ -1292,6 +1380,10 @@ object MetadataFetcher {
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
+            }
+            if (list.isNotEmpty()) {
+                if (playlistSearchCache.size > 200) playlistSearchCache.clear()
+                playlistSearchCache[cacheKey] = list
             }
             return@withContext list
         }
@@ -1579,6 +1671,18 @@ object MetadataFetcher {
         withContext(Dispatchers.IO) {
             val cleanArtist = cleanArtist(artistName)
             val cleanAlbum = albumTitle.trim()
+            val idKey = if (albumId.isNotBlank()) "id:$albumId" else null
+            val nameKey =
+                if (cleanArtist.isNotBlank() && cleanAlbum.isNotBlank()) {
+                    "name:${cleanArtist.lowercase()}|${cleanAlbum.lowercase()}"
+                } else {
+                    null
+                }
+            val cached = idKey?.let { albumTracksCache[it] } ?: nameKey?.let { albumTracksCache[it] }
+            if (cached != null && cached.isNotEmpty()) {
+                return@withContext cached
+            }
+
             var effectiveCoverUrl = albumCoverUrl
             var effectiveAlbumId = albumId
 
@@ -1750,28 +1854,39 @@ object MetadataFetcher {
 
             val merged = mergeAlbumTrackCandidates(primary = deezerTracks, fallback = itunesTracks)
             val cover = effectiveCoverUrl
-            if (cover != null) {
-                return@withContext merged.map { candidate ->
-                    if (candidate.artworkUri.isNullOrBlank()) {
-                        val updatedIdentity = candidate.identity.copy(artworkUri = cover)
-                        val updatedCandidates =
-                            candidate.candidates.map { track ->
-                                if (track.artworkUri.isNullOrBlank()) {
-                                    track.copy(identity = track.identity.copy(artworkUri = cover))
-                                } else {
-                                    track
+            val result =
+                if (cover != null) {
+                    merged.map { candidate ->
+                        if (candidate.artworkUri.isNullOrBlank()) {
+                            val updatedIdentity = candidate.identity.copy(artworkUri = cover)
+                            val updatedCandidates =
+                                candidate.candidates.map { track ->
+                                    if (track.artworkUri.isNullOrBlank()) {
+                                        track.copy(identity = track.identity.copy(artworkUri = cover))
+                                    } else {
+                                        track
+                                    }
                                 }
-                            }
-                        candidate.copy(
-                            identity = updatedIdentity,
-                            candidates = updatedCandidates,
-                        )
-                    } else {
-                        candidate
+                            candidate.copy(
+                                identity = updatedIdentity,
+                                candidates = updatedCandidates,
+                            )
+                        } else {
+                            candidate
+                        }
                     }
+                } else {
+                    merged
+                }
+            if (result.isNotEmpty()) {
+                if (albumTracksCache.size > 200) albumTracksCache.clear()
+                idKey?.let { albumTracksCache[it] = result }
+                nameKey?.let { albumTracksCache[it] = result }
+                if (effectiveAlbumId.isNotBlank() && effectiveAlbumId != albumId) {
+                    albumTracksCache["id:$effectiveAlbumId"] = result
                 }
             }
-            return@withContext merged
+            return@withContext result
         }
 
     suspend fun fetchPlaylistTrackCandidates(
@@ -1785,8 +1900,17 @@ object MetadataFetcher {
                     .substringAfter("list=")
                     .substringBefore("&")
                     .trim()
+            val cacheKey = "playlist:$cleanId"
+            if (cleanId.isNotBlank()) {
+                playlistTracksCache[cacheKey]?.let { return@withContext it }
+            }
             if (cleanId.isNotBlank() && !cleanId.all { it.isDigit() }) {
-                return@withContext YouTubeExtractor.fetchPlaylistTrackCandidates(cleanId, playlistTitle)
+                val ytCandidates = YouTubeExtractor.fetchPlaylistTrackCandidates(cleanId, playlistTitle)
+                if (ytCandidates.isNotEmpty()) {
+                    if (playlistTracksCache.size > 100) playlistTracksCache.clear()
+                    playlistTracksCache[cacheKey] = ytCandidates
+                }
+                return@withContext ytCandidates
             }
             val resultCandidates = mutableListOf<CatalogTrackCandidate>()
             try {
@@ -1817,6 +1941,10 @@ object MetadataFetcher {
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
+            }
+            if (resultCandidates.isNotEmpty() && cleanId.isNotBlank()) {
+                if (playlistTracksCache.size > 100) playlistTracksCache.clear()
+                playlistTracksCache[cacheKey] = resultCandidates
             }
             return@withContext resultCandidates
         }

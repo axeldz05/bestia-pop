@@ -136,9 +136,36 @@ object StorageUtils {
         val dir = publicBestiaPopDir()
         if (ensureWritableDir(dir)) {
             val dest = File(dir, safeName)
-            return PendingWrite(dest) {
-                scanFile(context, dest.absolutePath, mime)
-                dest.absolutePath
+            val staging = File(context.cacheDir, "bp_stage_${System.currentTimeMillis()}_$safeName")
+            return PendingWrite(staging) {
+                try {
+                    if (staging.exists()) {
+                        if (!staging.renameTo(dest)) {
+                            val tempDest = File(dir, ".tmp_${System.currentTimeMillis()}_$safeName")
+                            try {
+                                staging.inputStream().use { input ->
+                                    tempDest.outputStream().use { output ->
+                                        input.copyTo(output)
+                                    }
+                                }
+                                if (dest.exists()) dest.delete()
+                                if (!tempDest.renameTo(dest)) {
+                                    tempDest.inputStream().use { input ->
+                                        dest.outputStream().use { output ->
+                                            input.copyTo(output)
+                                        }
+                                    }
+                                }
+                            } finally {
+                                if (tempDest.exists()) tempDest.delete()
+                            }
+                        }
+                    }
+                    scanFile(context, dest.absolutePath, mime)
+                    dest.absolutePath
+                } finally {
+                    if (staging.exists()) staging.delete()
+                }
             }
         }
         val staging = File(context.cacheDir, "bp_${System.currentTimeMillis()}_$safeName")

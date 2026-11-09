@@ -139,9 +139,6 @@ internal class OnlineTrackDownloadOperator(
 
             val sanitizedName = UploadNameSanitizer.sanitize(finalArtist + "_" + finalTitle)
             val displayName = "$sanitizedName.$ext"
-            overwriteTarget?.let { target ->
-                audioStore.delete(audioStore.canonicalize(target.uriString, target.folderPath))
-            }
             val pendingWrite = audioStore.prepareWrite(displayName)
             val file = pendingWrite.stagingFile
             if (file.exists()) {
@@ -368,19 +365,28 @@ internal class OnlineTrackDownloadOperator(
                             tempMp4
                         }
                     val m4aWrite = audioStore.prepareWrite("$sanitizedName.m4a")
-                    val demuxed =
-                        MediaDemuxer.extractAudioTrack(
-                            sourceFile = rawVideoFile,
-                            destinationFile = m4aWrite.stagingFile,
-                        )
-                    if (demuxed) {
-                        rawVideoFile.delete()
-                        audioStore.canonicalize(m4aWrite.publish())
-                    } else {
-                        if (rawVideoFile != file && rawVideoFile.exists()) {
-                            rawVideoFile.renameTo(file)
+                    try {
+                        val demuxed =
+                            MediaDemuxer.extractAudioTrack(
+                                sourceFile = rawVideoFile,
+                                destinationFile = m4aWrite.stagingFile,
+                            )
+                        if (demuxed) {
+                            rawVideoFile.delete()
+                            audioStore.canonicalize(m4aWrite.publish())
+                        } else {
+                            if (rawVideoFile != file && rawVideoFile.exists()) {
+                                rawVideoFile.renameTo(file)
+                            }
+                            audioStore.canonicalize(pendingWrite.publish())
                         }
-                        audioStore.canonicalize(pendingWrite.publish())
+                    } finally {
+                        if (m4aWrite.stagingFile.exists()) {
+                            m4aWrite.stagingFile.delete()
+                        }
+                        if (rawVideoFile != file && rawVideoFile.exists()) {
+                            rawVideoFile.delete()
+                        }
                     }
                 } else {
                     audioStore.canonicalize(pendingWrite.publish())
@@ -443,6 +449,7 @@ internal class OnlineTrackDownloadOperator(
 
             if (overwriteTarget != null) {
                 val wasRemote = overwriteTarget.isRemote
+                val oldRef = if (!wasRemote) audioStore.canonicalize(overwriteTarget.uriString, overwriteTarget.folderPath) else null
                 val updated =
                     overwriteTarget
                         .withIdentity(
@@ -461,6 +468,9 @@ internal class OnlineTrackDownloadOperator(
                         )
                 musicDao.updateSong(updated)
                 identityCache.remember(updated)
+                if (oldRef != null && oldRef != savedRef) {
+                    audioStore.delete(oldRef)
+                }
                 onSongSaved(updated)
                 if (wasRemote) {
                     onProgress?.invoke(DownloadPhase.Completed)

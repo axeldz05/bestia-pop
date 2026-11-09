@@ -36,6 +36,7 @@ import org.junit.experimental.categories.Category
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -281,6 +282,39 @@ class MusicRepositoryDownloadIntegrationTest {
             assertEquals("Conflict copy", savedAs.title)
             assertEquals(2, database.musicDao.getAllSongs().size)
             assertEquals("save-as", java.io.File(savedAs.uriString).readText())
+        }
+
+    @Test
+    fun overwriteFailure_preservesOriginalFileOnDisk() =
+        runTest {
+            val existingFile = files.create("preserve_me.m4a", "original-content".toByteArray())
+            val existingId =
+                database.musicDao.insertSong(
+                    Song(
+                        uriString = existingFile.absolutePath,
+                        title = "Preserve",
+                        artist = "Artist",
+                        album = "Original Album",
+                    ),
+                )
+            val repository = repository(resolver(server.url("/fail.m4a").toString()))
+            val requested = track(title = "Preserve")
+
+            server.enqueue(MockResponse().setResponseCode(500))
+            try {
+                repository.downloadAndSaveOnlineTrack(
+                    requested,
+                    conflictPolicy = DownloadConflictPolicy.Overwrite(existingId),
+                )
+                fail("Expected IOException on 500 failure")
+            } catch (_: IOException) {
+            }
+
+            assertTrue(existingFile.exists())
+            assertEquals("original-content", existingFile.readText())
+            val dbSong = database.musicDao.getSongById(existingId)
+            assertEquals("Preserve", dbSong?.title)
+            assertEquals("Original Album", dbSong?.album)
         }
 
     @Test

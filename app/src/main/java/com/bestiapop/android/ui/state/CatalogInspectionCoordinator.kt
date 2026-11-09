@@ -40,12 +40,14 @@ class CatalogInspectionCoordinator(
         albumId: String = "",
     ) {
         val key = if (albumId.isNotBlank()) "album:$albumId" else "album:$artist:$title"
+        val cached = MetadataFetcher.getCachedAlbumTrackCandidates(albumId, title, artist)
         selectCollectionForInspection(
             selectionKey = key,
             title = title,
             artist = artist.takeIf { it.isNotBlank() },
             kind = CatalogCollectionKind.ALBUM,
             coverUrl = coverUrl,
+            cachedCandidates = cached,
         ) {
             MetadataFetcher.fetchAlbumTrackCandidates(albumId, title, artist, coverUrl)
         }
@@ -72,11 +74,13 @@ class CatalogInspectionCoordinator(
     }
 
     fun selectPlaylistForInspection(playlist: CatalogPlaylist) {
+        val cached = MetadataFetcher.getCachedPlaylistTrackCandidates(playlist.id)
         selectCollectionForInspection(
             selectionKey = "playlist:${playlist.id}",
             title = playlist.title,
             kind = CatalogCollectionKind.PLAYLIST,
             coverUrl = playlist.coverUrl,
+            cachedCandidates = cached,
         ) {
             MetadataFetcher.fetchPlaylistTrackCandidates(playlist.id, playlist.title)
         }
@@ -103,6 +107,25 @@ class CatalogInspectionCoordinator(
         val requestKey = "artist:$cleanArtist#${++catalogCollectionGeneration}"
         catalogCollectionJob?.cancel()
         onResetBatchPlaylistTarget()
+        val cachedDiscography = MetadataFetcher.getCachedArtistDiscography(cleanArtist)
+        if (cachedDiscography != null) {
+            val candidates = cachedDiscography.topTracks.map { MetadataFetcher.toCatalogCandidate(it) }
+            val coverUrl = cachedDiscography.artistHit?.pictureUrl ?: cachedDiscography.albums.firstOrNull()?.coverUrl
+            _catalogCollection.value =
+                CatalogCollectionUiState(
+                    selectionKey = requestKey,
+                    title = cleanArtist,
+                    kind = CatalogCollectionKind.ARTIST,
+                    parent = parent,
+                    coverUrl = coverUrl,
+                    candidates = candidates,
+                    albums = cachedDiscography.albums,
+                    singlesAndEps = cachedDiscography.singlesAndEps,
+                    appearedOn = cachedDiscography.appearedOn,
+                    isLoading = false,
+                )
+            return
+        }
         _catalogCollection.value =
             CatalogCollectionUiState(
                 selectionKey = requestKey,
@@ -148,6 +171,7 @@ class CatalogInspectionCoordinator(
         artist: String? = null,
         kind: CatalogCollectionKind,
         coverUrl: String?,
+        cachedCandidates: List<CatalogTrackCandidate>? = null,
         fetch: suspend () -> List<CatalogTrackCandidate>,
     ) {
         val current = _catalogCollection.value
@@ -155,6 +179,22 @@ class CatalogInspectionCoordinator(
         val requestKey = "$selectionKey#${++catalogCollectionGeneration}"
         catalogCollectionJob?.cancel()
         onResetBatchPlaylistTarget()
+        if (cachedCandidates != null && cachedCandidates.isNotEmpty()) {
+            val resolvedCover = coverUrl ?: cachedCandidates.firstArtworkUri()
+            val resolvedArtist = cachedCandidates.firstOrNull()?.artist?.takeIf { it.isNotBlank() } ?: artist
+            _catalogCollection.value =
+                CatalogCollectionUiState(
+                    selectionKey = requestKey,
+                    title = title,
+                    artist = resolvedArtist,
+                    kind = kind,
+                    coverUrl = resolvedCover,
+                    parent = parent,
+                    candidates = cachedCandidates,
+                    isLoading = false,
+                )
+            return
+        }
         _catalogCollection.value =
             CatalogCollectionUiState(
                 selectionKey = requestKey,

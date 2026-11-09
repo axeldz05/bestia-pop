@@ -250,6 +250,8 @@ class BestiaPopApplication :
             .clearDynamicArtistAliases()
         com.bestiapop.android.domain.util.TrackMatchKeys
             .clearCaches()
+        com.bestiapop.android.data.network.MetadataFetcher
+            .clearCaches()
         com.bestiapop.android.data.network.HttpClients
             .evictIdleConnections()
     }

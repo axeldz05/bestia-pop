@@ -7,6 +7,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -49,6 +51,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.Collections
 import java.util.Locale
@@ -378,17 +381,74 @@ class WebServerService : Service() {
             }
         }
 
-        fun getLocalIpAddress(): String? {
+        fun getLocalIpAddress(context: Context? = null): String? {
+            if (context != null) {
+                try {
+                    val cm = context.getSystemService(ConnectivityManager::class.java)
+                    val activeNetwork = cm?.activeNetwork
+                    val caps = cm?.getNetworkCapabilities(activeNetwork)
+                    if (caps != null &&
+                        (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+                    ) {
+                        val linkAddresses = cm.getLinkProperties(activeNetwork)?.linkAddresses
+                        val wifiIp =
+                            linkAddresses
+                                ?.firstOrNull {
+                                    val addr = it.address
+                                    addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress
+                                }?.address
+                                ?.hostAddress
+                        if (!wifiIp.isNullOrBlank()) {
+                            return wifiIp
+                        }
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+
             try {
                 val interfaces = Collections.list(NetworkInterface.getNetworkInterfaces())
+                val candidates = mutableListOf<Pair<Int, String>>()
                 for (intf in interfaces) {
+                    if (!intf.isUp || intf.isLoopback) continue
+                    val name = intf.name.lowercase(Locale.ROOT)
+                    if (name.startsWith("tun") ||
+                        name.startsWith("tap") ||
+                        name.startsWith("rmnet") ||
+                        name.startsWith("ccmni") ||
+                        name.startsWith("qmimux") ||
+                        name.startsWith("clat") ||
+                        name.startsWith("pdp") ||
+                        name.startsWith("ppp") ||
+                        name.startsWith("wwan") ||
+                        name.startsWith("dummy") ||
+                        name.startsWith("p2p") ||
+                        name.startsWith("radio") ||
+                        name.startsWith("data") ||
+                        name.startsWith("rndis") ||
+                        name.startsWith("usb")
+                    ) {
+                        continue
+                    }
+                    val priority =
+                        when {
+                            name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("softap") -> 0
+                            name.startsWith("eth") || name.startsWith("en") -> 1
+                            else -> null
+                        } ?: continue
                     val addrs = Collections.list(intf.inetAddresses)
                     for (addr in addrs) {
-                        if (!addr.isLoopbackAddress && addr.hostAddress?.contains(":") == false) {
-                            return addr.hostAddress
+                        if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                            val host = addr.hostAddress
+                            if (!host.isNullOrBlank() && !host.contains(":")) {
+                                candidates.add(priority to host)
+                            }
                         }
                     }
                 }
+                candidates.sortBy { it.first }
+                return candidates.firstOrNull()?.second
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -494,7 +554,7 @@ class WebServerService : Service() {
             try {
                 val repository = (application as BestiaPopApplication).musicRepository
                 val audioStore = MusicFileStore(applicationContext)
-                val ip = getLocalIpAddress() ?: "localhost"
+                val ip = getLocalIpAddress(applicationContext) ?: "localhost"
                 val boundary =
                     WifiSyncHttpBoundary(
                         port = PORT,
@@ -1023,10 +1083,20 @@ class WebServerService : Service() {
     }
 
     override fun onDestroy() {
+        val toStop = server
+        server = null
         releaseLocks()
-        server?.stop(1000, 2000)
         serviceScope.cancel()
         _serverState.value = null
+        if (toStop != null) {
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    toStop.stop(1000, 2000)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Error stopping web server", e)
+                }
+            }
+        }
         // Keep received items visible after stop; only clear in-progress ones.
         _transfers.update { transfers ->
             transfers.filter {

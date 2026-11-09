@@ -60,7 +60,6 @@ import com.bestiapop.android.data.model.toListenBrainzCatalogTrack
 import com.bestiapop.android.data.model.toPlayableItem
 import com.bestiapop.android.data.network.ConnectivityObserver
 import com.bestiapop.android.data.network.ListenBrainzClient
-import com.bestiapop.android.data.network.LyricsTranslationSource
 import com.bestiapop.android.data.network.MetadataFetcher
 import com.bestiapop.android.data.network.YouTubeExtractor
 import com.bestiapop.android.data.preferences.DEFAULT_CROSSFADE_DURATION_SECONDS
@@ -1635,13 +1634,6 @@ class MusicPlayerViewModel(
         }
     }
 
-    val isTranslationActive: StateFlow<Boolean> = lyricsCoordinator.isTranslationActive
-    val isFetchingTranslation: StateFlow<Boolean> = lyricsCoordinator.isFetchingTranslation
-    val translationSource: StateFlow<LyricsTranslationSource?> = lyricsCoordinator.translationSource
-    val pendingGoogleTranslatePrompt: StateFlow<Boolean> = lyricsCoordinator.pendingGoogleTranslatePrompt
-    val romanizationVersion: StateFlow<Int> = lyricsCoordinator.romanizationVersion
-    val translationVersion: StateFlow<Int> = lyricsCoordinator.translationVersion
-
     fun setPhoneticGuideEnabled(enabled: Boolean) {
         lyricsCoordinator.setPhoneticGuideEnabled(enabled)
     }
@@ -3116,6 +3108,12 @@ class MusicPlayerViewModel(
             title,
             artist,
         )
+
+    /**
+     * Level 2: Finds a matching local [Artist] in the library by name.
+     */
+    fun findMatchingLocalArtist(name: String): Artist? =
+        libraryProjection.artists.value.firstOrNull { it.name.equals(name, ignoreCase = true) }
 
     /**
      * Level 1: Inspects an album with local library priority.

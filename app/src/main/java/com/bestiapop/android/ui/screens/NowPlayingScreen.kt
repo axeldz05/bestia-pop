@@ -81,6 +81,7 @@ import com.bestiapop.android.ui.state.NowPlayingTransportActions
 import com.bestiapop.android.ui.state.PlaylistDetailNav
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -198,26 +199,42 @@ fun NowPlayingScreen(
             is PlayableItem.Local -> item.song.album
             is PlayableItem.Remote -> item.album.takeIf { it.isNotBlank() } ?: "Stream"
         }
-    val matchedAlbum by remember(viewModel, item.album, item.artist) {
-        viewModel.libraryProjection.albums
-            .map { list ->
-                item.album.takeIf { it.isNotBlank() }?.let { albumName ->
-                    findMatchingAlbum(list, albumName, item.artist)
-                }
-            }.flowOn(Dispatchers.Default)
-            .distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = null)
-    val matchedArtist by remember(viewModel, item.artist) {
-        viewModel.libraryProjection.artists
-            .map { list ->
-                item.artist.takeIf { it.isNotBlank() }?.let { artistName ->
-                    list.firstOrNull { it.name.equals(artistName, ignoreCase = true) }
-                }
-            }.flowOn(Dispatchers.Default)
-            .distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = null)
+    val matchedAlbum by remember(viewModel, item.album, item.artist, actionsMenuExpanded) {
+        if (!actionsMenuExpanded) {
+            flowOf(null)
+        } else {
+            viewModel.libraryProjection.albums
+                .map { list ->
+                    item.album.takeIf { it.isNotBlank() }?.let { albumName ->
+                        findMatchingAlbum(list, albumName, item.artist)
+                    }
+                }.flowOn(Dispatchers.Default)
+                .distinctUntilChanged()
+        }
+    }.collectAsStateWithLifecycle(
+        initialValue = if (actionsMenuExpanded) viewModel.findMatchingLocalAlbum(item.album, item.artist) else null,
+    )
+    val matchedArtist by remember(viewModel, item.artist, actionsMenuExpanded) {
+        if (!actionsMenuExpanded) {
+            flowOf(null)
+        } else {
+            viewModel.libraryProjection.artists
+                .map { list ->
+                    item.artist.takeIf { it.isNotBlank() }?.let { artistName ->
+                        list.firstOrNull { it.name.equals(artistName, ignoreCase = true) }
+                    }
+                }.flowOn(Dispatchers.Default)
+                .distinctUntilChanged()
+        }
+    }.collectAsStateWithLifecycle(
+        initialValue = if (actionsMenuExpanded) viewModel.findMatchingLocalArtist(item.artist) else null,
+    )
 
-    LaunchedEffect(localSong?.id, playlists) {
+    LaunchedEffect(actionsMenuExpanded, localSong?.id, playlists) {
+        if (!actionsMenuExpanded) {
+            containingPlaylists = emptyList()
+            return@LaunchedEffect
+        }
         val songId = localSong?.id
         containingPlaylists =
             if (songId != null) {
@@ -265,7 +282,7 @@ fun NowPlayingScreen(
     }
 
     val navigateToArtist: (String) -> Unit = { name ->
-        val local = matchedArtist
+        val local = matchedArtist ?: viewModel.findMatchingLocalArtist(name)
         if (local != null) {
             goToLibrary { viewModel.openLibraryArtist(local.name) }
         } else {

@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -52,42 +51,12 @@ class LyricsCoordinator(
     val settings: StateFlow<LyricsSettings> =
         lyricsPreferences.settingsFlow.stateIn(
             scope = scope,
-            started = SharingStarted.Eagerly,
+            started = SharingStarted.WhileSubscribed(5000),
             initialValue = LyricsSettings(),
         )
 
     private val _translationState = MutableStateFlow(LyricsTranslationState())
     val translationState: StateFlow<LyricsTranslationState> = _translationState.asStateFlow()
-
-    val isTranslationActive: StateFlow<Boolean> =
-        _translationState
-            .map { it.isTranslationActive }
-            .stateIn(scope, SharingStarted.Eagerly, false)
-
-    val isFetchingTranslation: StateFlow<Boolean> =
-        _translationState
-            .map { it.isFetchingTranslation }
-            .stateIn(scope, SharingStarted.Eagerly, false)
-
-    val translationSource: StateFlow<LyricsTranslationSource?> =
-        _translationState
-            .map { it.translationSource }
-            .stateIn(scope, SharingStarted.Eagerly, null)
-
-    val pendingGoogleTranslatePrompt: StateFlow<Boolean> =
-        _translationState
-            .map { it.pendingGoogleTranslatePrompt }
-            .stateIn(scope, SharingStarted.Eagerly, false)
-
-    val romanizationVersion: StateFlow<Int> =
-        _translationState
-            .map { it.romanizationVersion }
-            .stateIn(scope, SharingStarted.Eagerly, 0)
-
-    val translationVersion: StateFlow<Int> =
-        _translationState
-            .map { it.translationVersion }
-            .stateIn(scope, SharingStarted.Eagerly, 0)
 
     private val _isFetching = MutableStateFlow(false)
     val isFetching: StateFlow<Boolean> = _isFetching.asStateFlow()

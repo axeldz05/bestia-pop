@@ -323,6 +323,83 @@ class MetadataFetcherIntegrationTest {
             }
         }
 
+    @Test
+    fun fetchAlbumTrackCandidates_cachesInMemoryAndReusesOnSecondCall() =
+        runBlocking {
+            enqueueJson("""{"data":[{"id":555,"name":"Cached Artist"}]}""")
+            enqueueJson(
+                """
+            {
+              "id": 999,
+              "title": "Cached Album",
+              "tracks": {
+                "data": [{
+                  "id": 1001,
+                  "title": "Track 1",
+                  "artist": {"name": "Cached Artist"},
+                  "duration": 200,
+                  "track_position": 1
+                }]
+              }
+            }
+            """,
+            )
+
+            val firstCall =
+                MetadataFetcher.fetchAlbumTrackCandidates(
+                    albumId = "999",
+                    albumTitle = "Cached Album",
+                    artistName = "Cached Artist",
+                    albumCoverUrl = "https://fixtures.invalid/cached.jpg",
+                )
+            assertEquals(1, firstCall.size)
+            assertEquals("Track 1", firstCall.first().title)
+            val requestsAfterFirst = server.server.requestCount
+            assertTrue(requestsAfterFirst > 0)
+
+            // Direct cache check
+            val directCacheById = MetadataFetcher.getCachedAlbumTrackCandidates(albumId = "999")
+            assertEquals(1, directCacheById?.size)
+            assertEquals("Track 1", directCacheById?.first()?.title)
+
+            val directCacheByName =
+                MetadataFetcher.getCachedAlbumTrackCandidates(
+                    albumTitle = "Cached Album",
+                    artistName = "Cached Artist",
+                )
+            assertEquals(1, directCacheByName?.size)
+            assertEquals("Track 1", directCacheByName?.first()?.title)
+
+            // Second call with same albumId or title/artist should return cached without network request
+            val secondCall =
+                MetadataFetcher.fetchAlbumTrackCandidates(
+                    albumId = "999",
+                    albumTitle = "Cached Album",
+                    artistName = "Cached Artist",
+                    albumCoverUrl = "https://fixtures.invalid/cached.jpg",
+                )
+            assertEquals(1, secondCall.size)
+            assertEquals("Track 1", secondCall.first().title)
+            assertEquals(requestsAfterFirst, server.server.requestCount)
+
+            // Querying by name should also hit the same cache without making requests
+            val nameCall =
+                MetadataFetcher.fetchAlbumTrackCandidates(
+                    albumId = "",
+                    albumTitle = "Cached Album",
+                    artistName = "Cached Artist",
+                    albumCoverUrl = null,
+                )
+            assertEquals(1, nameCall.size)
+            assertEquals("Track 1", nameCall.first().title)
+            assertEquals(requestsAfterFirst, server.server.requestCount)
+
+            // clearCaches should flush the cache
+            MetadataFetcher.clearCaches()
+            val afterClear = MetadataFetcher.getCachedAlbumTrackCandidates(albumId = "999")
+            assertEquals(null, afterClear)
+        }
+
     private fun enqueueJson(body: String) {
         server.enqueue(
             MockResponse()

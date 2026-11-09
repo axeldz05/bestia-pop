@@ -363,11 +363,32 @@ object PlaybackHydration {
         library: List<Song>,
     ): HydratedQueue? {
         if (snapshot == null || snapshot.items.isEmpty()) return null
+        val byId = if (library.isNotEmpty()) library.filter { it.id > 0L }.associateBy { it.id } else emptyMap()
+        val byUri = if (library.isNotEmpty()) library.associateBy { it.uriString } else emptyMap()
+        val byCanon =
+            if (library.isNotEmpty()) {
+                library.associateBy { AudioPersistRef.canonicalize(it.uriString, it.folderPath).uriString }
+            } else {
+                emptyMap()
+            }
+
+        fun matchLocal(persisted: PersistedQueueItem.Local): Song? {
+            if (persisted.songId > 0L) {
+                byId[persisted.songId]?.let { return it }
+            }
+            byUri[persisted.uriString]?.let { return it }
+            val canon = AudioPersistRef.canonicalize(persisted.uriString).uriString
+            if (canon.isNotBlank()) {
+                byCanon[canon]?.let { return it }
+            }
+            return matchPersistedLocal(persisted, library)
+        }
+
         val resolved = ArrayList<Pair<Int, PlayableItem>>(snapshot.items.size)
         snapshot.items.forEachIndexed { origIdx, persisted ->
             when (persisted) {
                 is PersistedQueueItem.Local -> {
-                    matchPersistedLocal(persisted, library)
+                    matchLocal(persisted)
                         ?.let { resolved.add(origIdx to it.toPlayableItem()) }
                 }
 

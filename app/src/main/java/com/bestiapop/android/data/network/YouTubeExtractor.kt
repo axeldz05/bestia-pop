@@ -1663,17 +1663,17 @@ object YouTubeExtractor {
                     val html = resp.body?.string() ?: ""
                     val match = VISITOR_DATA_REGEX.find(html)
                     val vData = match?.groupValues?.get(1)
-                    cachedVisitorData = vData ?: ""
+                    if (!vData.isNullOrEmpty()) {
+                        cachedVisitorData = vData
+                    }
                     vData
                 } else {
-                    cachedVisitorData = ""
                     null
                 }
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             e.printStackTrace()
-            cachedVisitorData = ""
             null
         }
     }

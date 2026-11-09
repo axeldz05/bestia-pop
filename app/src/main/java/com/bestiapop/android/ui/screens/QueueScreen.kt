@@ -555,7 +555,7 @@ fun QueueScreen(
                     } else {
                         items(
                             items = suggestedTracks,
-                            key = { "suggested_${it.queueEntryId}" },
+                            key = { "suggested_${it.mediaId}" },
                         ) { track ->
                             val duration = remember(track.durationMs) { formatDuration(track.durationMs) }
                             Surface(

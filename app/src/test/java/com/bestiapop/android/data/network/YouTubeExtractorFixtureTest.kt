@@ -131,6 +131,41 @@ class YouTubeExtractorFixtureTest {
             assertEquals("https://media.invalid/fixture-audio.m4a", stream.audioUrl)
         }
 
+    @Test
+    fun fetchVisitorData_doesNotCacheNegativeFailurePermanently() =
+        runBlocking {
+            server.enqueue(MockResponse().setResponseCode(500))
+            enqueueJson(PLAYER_FIXTURE)
+            val result1 = YouTubeExtractor.extractAudioStreamDetailed(VIDEO_ID)
+            assertTrue(result1 is YouTubeExtractResult.Success)
+
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""<html>"visitorData":"recovered-visitor"</html>"""),
+            )
+            enqueueJson(PLAYER_FIXTURE)
+
+            val result2 = YouTubeExtractor.extractAudioStreamDetailed(VIDEO_ID)
+            assertTrue(result2 is YouTubeExtractResult.Success)
+
+            val firstWatch = server.takeRequest()
+            assertEquals("GET", firstWatch.method)
+            assertEquals("/watch", firstWatch.requestUrl?.encodedPath)
+
+            val firstPlayer = server.takeRequest()
+            assertEquals("POST", firstPlayer.method)
+            assertEquals("/youtubei/v1/player", firstPlayer.requestUrl?.encodedPath)
+
+            val secondWatch = server.takeRequest()
+            assertEquals("GET", secondWatch.method)
+            assertEquals("/watch", secondWatch.requestUrl?.encodedPath)
+
+            val secondPlayer = server.takeRequest()
+            assertEquals("POST", secondPlayer.method)
+            assertEquals("/youtubei/v1/player", secondPlayer.requestUrl?.encodedPath)
+        }
+
     private fun enqueueJson(body: String) {
         server.enqueue(
             MockResponse()

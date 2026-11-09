@@ -357,9 +357,6 @@ class MusicService : MediaLibraryService() {
                 .setMediaSourceFactory(UserAgentMediaSourceFactory(this))
                 .build()
 
-        newPlayer.setPreloadConfiguration(
-            ExoPlayer.PreloadConfiguration(PRELOAD_TARGET_DURATION_US),
-        )
         return newPlayer
     }
 
@@ -1176,8 +1173,6 @@ class MusicService : MediaLibraryService() {
         const val BUFFERING_WAKE_LOCK_TIMEOUT_MS = 30_000L
         const val BUFFERING_WATCHDOG_TIMEOUT_MS = 25_000L
 
-        /** Head start buffered for upcoming queue items (10s). */
-        private const val PRELOAD_TARGET_DURATION_US = 10_000_000L
         private val FOREGROUND_RETRY_DELAYS_MS = longArrayOf(750L, 2_000L, 5_000L)
         private const val PLAYBACK_LIFETIME_PREFS = "playback_lifetime"
         private const val KEY_PLAYBACK_ENGAGED = "engaged"

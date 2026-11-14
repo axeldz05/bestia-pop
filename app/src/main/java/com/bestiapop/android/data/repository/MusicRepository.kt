@@ -802,6 +802,8 @@ class MusicRepository private constructor(
         }
 
     // Migrations
+    suspend fun reconcileDuplicateRemoteSongs() = legacyDatabaseMigrationOperator.reconcileDuplicateRemoteSongs()
+
     suspend fun migrateCanonicalAudioUris() = legacyDatabaseMigrationOperator.migrateCanonicalAudioUris()
 
     suspend fun migrateLegacyYouTubeMusicSongs() = legacyDatabaseMigrationOperator.migrateLegacyYouTubeMusicSongs()

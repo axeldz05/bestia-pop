@@ -199,7 +199,12 @@ class BestiaPopApplication :
         return ImageLoader
             .Builder(this)
             .okHttpClient { com.bestiapop.android.data.network.HttpClients.api }
-            .memoryCache {
+            .components {
+                add(
+                    com.bestiapop.android.data.network
+                        .YouTubeThumbnailInterceptor(),
+                )
+            }.memoryCache {
                 MemoryCache
                     .Builder(this)
                     .maxSizePercent(maxMemoryPercent)

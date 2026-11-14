@@ -2574,6 +2574,47 @@ class PlaybackRuntimeContinuityTest {
         }
 
     @Test
+    fun upgradeMatchingRemoteQueueEntries_currentlyPlaying_defersTimelineReplacementUntilTransition() =
+        runBlocking {
+            val controller = FakeController()
+            val fixture = fixture(controller = controller, attachController = true)
+            try {
+                val remote1 =
+                    PlayableItem.remoteFrom(
+                        identity = TrackIdentity(title = "Streaming Track", artist = "Artist A"),
+                        youtubeQueryOrId = "vid12345678",
+                    )
+                val song2 = song(2, "Song 2")
+                fixture.runtime.addPlayableBatch(listOf(remote1, PlayableItem.Local(song2)))
+                fixture.runtime.skipToQueueIndex(0)
+                controller.operations.clear()
+
+                val downloadedSong = song(101, "Streaming Track").copy(artist = "Artist A")
+                fixture.runtime.upgradeMatchingRemoteQueueEntries(downloadedSong)
+
+                // The queue and current item in runtime are updated immediately to local
+                assertTrue(fixture.runtime.queue.value[0] is PlayableItem.Local)
+                assertTrue(fixture.runtime.currentItem.value is PlayableItem.Local)
+
+                // BUT controller.replaceMediaItem was NOT called for index 0 to avoid restarting playback mid-song
+                assertFalse(controller.operations.contains("replaceMediaItem"))
+
+                // When transitioning to next track, the deferred replacement is applied
+                controller.operations.clear()
+                controller.transitionTo(
+                    1,
+                    Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                )
+
+                // Deferred replacement for index 0 is now applied
+                assertTrue(controller.operations.contains("replaceMediaItem"))
+                assertTrue(controller.items()[0] is PlayableItem.Local)
+            } finally {
+                fixture.close()
+            }
+        }
+
+    @Test
     fun skipToQueueIndex_offline_skipsUnresolvedRemoteWithoutResolving() =
         runBlocking {
             var resolveCalled = false

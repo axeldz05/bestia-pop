@@ -41,16 +41,18 @@ sealed class PlayableItem : TrackMeta {
         override val queueEntryId: String = newQueueEntryId(),
     ) : PlayableItem(),
         TrackMeta by identity {
+        val videoId: String?
+            get() =
+                resolved?.videoId?.takeIf { it.isNotBlank() }
+                    ?: youtubeQueryOrId?.trim()?.takeIf { it.length == 11 && !it.contains(' ') }
+
         override val artworkUri: String?
             get() {
                 val direct = identity.artworkUri?.takeIf { it.isNotBlank() }
                 if (direct != null) return direct
                 val res = resolved?.artworkUri?.takeIf { it.isNotBlank() }
                 if (res != null) return res
-                val vid =
-                    resolved?.videoId?.takeIf { it.isNotBlank() }
-                        ?: youtubeQueryOrId?.trim()?.takeIf { it.length == 11 && !it.contains(' ') }
-                return vid?.let(YouTubeExtractor::videoThumbnailUrl)
+                return videoId?.let(YouTubeExtractor::videoThumbnailUrl)
             }
 
         override val mediaId: String
@@ -64,7 +66,7 @@ sealed class PlayableItem : TrackMeta {
         /** L2: map ephemeral remote to catalog download input (no CDN URL persisted). */
         fun toOnlineCatalogTrack(provider: String = "YouTube"): OnlineCatalogTrack =
             identity.toCatalogTrack(
-                id = youtubeQueryOrId?.takeIf { it.isNotBlank() },
+                id = videoId?.takeIf { it.isNotBlank() } ?: youtubeQueryOrId?.takeIf { it.isNotBlank() },
                 provider = provider,
             )
 

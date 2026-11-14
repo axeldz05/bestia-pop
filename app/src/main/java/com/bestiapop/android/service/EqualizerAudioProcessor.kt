@@ -6,8 +6,11 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import kotlin.math.cos
+import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tanh
 
 /**
  * Multi-band parametric/peaking IIR equalizer audio processor for Media3 ExoPlayer.
@@ -17,7 +20,7 @@ import kotlin.math.sin
 @UnstableApi
 class EqualizerAudioProcessor : BaseAudioProcessor() {
     companion object {
-        private const val SOFT_SATURATION_THRESHOLD = 32_000f
+        private const val SOFT_SATURATION_THRESHOLD = 30_000f
         private const val SOFT_SATURATION_CAPACITY = 32_767f - SOFT_SATURATION_THRESHOLD
         private const val DENORMAL_THRESHOLD = 1e-15f
         const val MAX_SUPPORTED_BANDS = 12
@@ -41,6 +44,7 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
         val a2: FloatArray,
         val stateIndices: IntArray,
         val hasActiveFilters: Boolean,
+        val autoPreampGain: Float,
     )
 
     @Volatile
@@ -52,6 +56,9 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
                 clearFilterStates()
             }
         }
+
+    val autoPreampGain: Float
+        get() = compiledBank?.autoPreampGain ?: 1f
 
     @Volatile
     private var compiledBank: CompiledBiquadBank? = null
@@ -149,6 +156,23 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
             if (activeCount == 0) {
                 null
             } else {
+                val peakGainDb =
+                    calculateCascadePeakGainDb(
+                        activeCount = activeCount,
+                        b0 = tempB0,
+                        b1 = tempB1,
+                        b2 = tempB2,
+                        a1 = tempA1,
+                        a2 = tempA2,
+                        frequencies = frequencies.take(count),
+                        sampleRate = rate,
+                    )
+                val autoPreampGain =
+                    if (peakGainDb > 0.05f) {
+                        10f.pow(-peakGainDb / 20f)
+                    } else {
+                        1f
+                    }
                 CompiledBiquadBank(
                     activeCount = activeCount,
                     b0 = tempB0.copyOf(activeCount),
@@ -158,8 +182,60 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
                     a2 = tempA2.copyOf(activeCount),
                     stateIndices = tempIndices.copyOf(activeCount),
                     hasActiveFilters = true,
+                    autoPreampGain = autoPreampGain,
                 )
             }
+    }
+
+    private fun calculateCascadePeakGainDb(
+        activeCount: Int,
+        b0: FloatArray,
+        b1: FloatArray,
+        b2: FloatArray,
+        a1: FloatArray,
+        a2: FloatArray,
+        frequencies: List<Int>,
+        sampleRate: Float,
+    ): Float {
+        if (activeCount == 0) return 0f
+
+        val testFreqs = ArrayList<Float>(frequencies.size * 2 + 2)
+        testFreqs.add(20f)
+        for (i in frequencies.indices) {
+            val f = frequencies[i].toFloat()
+            testFreqs.add(f)
+            if (i < frequencies.size - 1) {
+                val nextF = frequencies[i + 1].toFloat()
+                testFreqs.add(sqrt(f * nextF))
+            }
+        }
+        testFreqs.add(sampleRate * 0.45f)
+
+        var maxGainSq = 1f
+        for (f in testFreqs) {
+            val clampedF = f.coerceIn(20f, sampleRate * 0.45f)
+            val w = 2.0 * Math.PI * clampedF / sampleRate
+            val c1 = cos(w).toFloat()
+            val s1 = (-sin(w)).toFloat()
+            val c2 = cos(2.0 * w).toFloat()
+            val s2 = (-sin(2.0 * w)).toFloat()
+
+            var totalMagSq = 1f
+            for (b in 0 until activeCount) {
+                val nr = b0[b] + b1[b] * c1 + b2[b] * c2
+                val ni = b1[b] * s1 + b2[b] * s2
+                val dr = 1f + a1[b] * c1 + a2[b] * c2
+                val di = a1[b] * s1 + a2[b] * s2
+                val denMagSq = (dr * dr + di * di).coerceAtLeast(1e-12f)
+                val magSq = (nr * nr + ni * ni) / denMagSq
+                totalMagSq *= magSq
+            }
+            if (totalMagSq > maxGainSq) {
+                maxGainSq = totalMagSq
+            }
+        }
+
+        return if (maxGainSq > 1f) (10f * log10(maxGainSq)) else 0f
     }
 
     private fun calculatePeakingBiquad(
@@ -213,6 +289,7 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
         val output = replaceOutputBuffer(size)
         val channels = inputAudioFormat.channelCount
         val activeCount = bank.activeCount
+        val autoPreamp = bank.autoPreampGain
         val b0 = bank.b0
         val b1 = bank.b1
         val b2 = bank.b2
@@ -224,7 +301,7 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
             when (channels) {
                 1 -> {
                     while (inputBuffer.hasRemaining()) {
-                        var sample = inputBuffer.short.toFloat()
+                        var sample = inputBuffer.short.toFloat() * autoPreamp
                         for (b in 0 until activeCount) {
                             val idx = stateIndices[b]
                             val out = b0[b] * sample + stateL1[idx]
@@ -242,8 +319,8 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
 
                 2 -> {
                     while (inputBuffer.hasRemaining()) {
-                        var sampleL = inputBuffer.short.toFloat()
-                        var sampleR = inputBuffer.short.toFloat()
+                        var sampleL = inputBuffer.short.toFloat() * autoPreamp
+                        var sampleR = inputBuffer.short.toFloat() * autoPreamp
 
                         for (b in 0 until activeCount) {
                             val idx = stateIndices[b]
@@ -286,7 +363,7 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
                         val outSample =
                             when (channel % channels) {
                                 0 -> {
-                                    var sample = rawSample
+                                    var sample = rawSample * autoPreamp
                                     for (b in 0 until activeCount) {
                                         val idx = stateIndices[b]
                                         val out = b0[b] * sample + stateL1[idx]
@@ -302,7 +379,7 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
                                 }
 
                                 1 -> {
-                                    var sample = rawSample
+                                    var sample = rawSample * autoPreamp
                                     for (b in 0 until activeCount) {
                                         val idx = stateIndices[b]
                                         val out = b0[b] * sample + stateR1[idx]
@@ -359,7 +436,7 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
         val excess = absVal - SOFT_SATURATION_THRESHOLD
         val compressed =
             SOFT_SATURATION_THRESHOLD +
-                (SOFT_SATURATION_CAPACITY * excess) / (SOFT_SATURATION_CAPACITY + excess)
+                SOFT_SATURATION_CAPACITY * tanh((excess / SOFT_SATURATION_CAPACITY).toDouble()).toFloat()
         val result = if (value < 0f) -compressed else compressed
         return result.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
     }

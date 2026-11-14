@@ -694,6 +694,9 @@ object TrackMatchKeys {
     ): List<T> =
         com.bestiapop.android.domain.util
             .filterMissingAlbumCandidates(candidates, localSongs)
+
+    /** Level 2: Deduplicates songs by giving strict priority to local tracks over remote tracks. */
+    fun deduplicateLocalOverRemote(songs: List<Song>): List<Song> = songs.deduplicateLocalOverRemote()
 }
 
 fun TrackMeta.matchKey(): String = TrackMatchKeys.matchKey(artist, title)
@@ -852,3 +855,41 @@ fun <T : TrackMeta> filterMissingAlbumCandidates(
 
 /** Level 2: Candidate match keys set across an iterable of [TrackMeta] without unpacking. */
 fun Iterable<TrackMeta>.candidateMatchKeys(): Set<String> = TrackMatchKeys.candidateMatchKeys(this)
+
+/**
+ * Level 2: Deduplicates songs by giving strict priority to local downloaded tracks over remote streaming tracks.
+ * If a local track matches a remote track (by canonical key, alias, or secondary match), the remote track is omitted.
+ * Duplicate remote tracks among themselves are also deduplicated.
+ */
+fun List<Song>.deduplicateLocalOverRemote(): List<Song> {
+    if (isEmpty() || none { it.isRemote }) return this
+
+    val localSongs = filter { !it.isRemote }
+    if (localSongs.isEmpty()) {
+        val seenKeys = HashSet<String>(size * 2)
+        return filter { remote ->
+            val key = TrackMatchKeys.matchKey(remote.artist, remote.title)
+            key.isEmpty() || seenKeys.add(key)
+        }
+    }
+
+    val localIndex = TrackMatchKeys.buildLibraryIndex(localSongs)
+    val seenRemoteKeys = HashSet<String>(size * 2)
+    val result = ArrayList<Song>(size)
+
+    for (song in this) {
+        if (!song.isRemote) {
+            result.add(song)
+        } else {
+            if (TrackMatchKeys.lookupLocalSong(localIndex, song) != null) {
+                continue
+            }
+            val key = TrackMatchKeys.matchKey(song.artist, song.title)
+            if (key.isNotEmpty() && !seenRemoteKeys.add(key)) {
+                continue
+            }
+            result.add(song)
+        }
+    }
+    return result
+}

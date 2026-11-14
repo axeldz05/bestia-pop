@@ -611,6 +611,9 @@ class PlaybackRuntime internal constructor(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 _isBuffering.value =
                     playbackState == Player.STATE_BUFFERING && (playWhenReadyIntent || _isPlaying.value)
+                if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+                    timelineSynchronizer.applyDeferredTimelineReplacements(-1)
+                }
                 if (playbackState != Player.STATE_ENDED) return
                 creditItemPlayback(_currentItem.value, completed = true)
                 (_currentItem.value as? PlayableItem.Remote)?.let {
@@ -1307,6 +1310,7 @@ class PlaybackRuntime internal constructor(
     ) {
         val player = controller
         val newIndex = player?.currentMediaItemIndex ?: -1
+        timelineSynchronizer.applyDeferredTimelineReplacements(newIndex)
         if (suppressPlaylistMutationCallbacks) {
             lastMediaItemIndex = newIndex
             return

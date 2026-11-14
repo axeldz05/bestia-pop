@@ -98,6 +98,36 @@ class EqualizerAudioProcessorTest {
         assertTrue("Negative extreme should be negative and >= Short.MIN_VALUE", negativeExtreme >= -32768 && negativeExtreme < 0)
     }
 
+    @Test
+    fun positiveGain_appliesAutoPreamp_toPreventClipping() {
+        val processor = configuredProcessor(channels = 2, enabled = true)
+        // Bass boost preset-like gains
+        processor.updateBands(listOf(60, 250, 1000, 4000, 16000), listOf(6f, 4f, 0f, 0f, 0f))
+
+        // Auto-preamp should be < 1.0f (approximately 10^(-6/20) ~ 0.5f)
+        assertTrue("Auto-preamp should attenuate when gains > 0", processor.autoPreampGain < 1.0f)
+        assertTrue("Auto-preamp should be greater than 0.3", processor.autoPreampGain > 0.3f)
+
+        // Queue near-full-scale 60 Hz audio samples
+        val inputSamples =
+            List(64) { i ->
+                (30_000.0 * kotlin.math.sin(2.0 * Math.PI * 60.0 * i / 48000.0)).toInt().toShort()
+            }
+        val output = queue(processor, inputSamples)
+
+        val maxPeak = output.maxOf { kotlin.math.abs(it.toInt()) }
+        assertTrue("Output peak should be <= Short.MAX_VALUE", maxPeak <= Short.MAX_VALUE)
+    }
+
+    @Test
+    fun flatOrCutGain_keepsAutoPreampAtUnity() {
+        val processor = configuredProcessor(channels = 2, enabled = true)
+        // Cut only
+        processor.updateBands(listOf(60, 250, 1000, 4000, 16000), listOf(-3f, -2f, 0f, -4f, -6f))
+
+        assertEquals(1.0f, processor.autoPreampGain, 0.001f)
+    }
+
     private fun configuredProcessor(
         channels: Int,
         enabled: Boolean,

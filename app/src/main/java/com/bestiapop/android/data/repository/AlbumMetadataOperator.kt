@@ -10,6 +10,7 @@ import com.bestiapop.android.data.model.CatalogAlbum
 import com.bestiapop.android.data.model.CatalogTrackCandidate
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.firstArtworkUri
+import com.bestiapop.android.data.model.isRemote
 import com.bestiapop.android.domain.util.IdentifyRanking
 import com.bestiapop.android.domain.util.libraryAlbumKeysInBucket
 import com.bestiapop.android.domain.util.normalizeAlbumName
@@ -268,6 +269,12 @@ internal class AlbumMetadataOperator(
 
                 val existing = musicDao.getSongByUri(uri)
                 if (existing == null) {
+                    val localMatch =
+                        identityCache.findSong(candidate.identity)
+                            ?: identityCache.findSongByArtistTitle(trackArtist, titleClean)
+                    if (localMatch != null && !localMatch.isRemote) {
+                        return@forEachIndexed
+                    }
                     songsToInsert.add(
                         Song(
                             uriString = uri,
@@ -287,6 +294,7 @@ internal class AlbumMetadataOperator(
 
             if (songsToInsert.isNotEmpty()) {
                 musicDao.insertSongs(songsToInsert)
+                identityCache.invalidate()
                 val inserted = musicDao.getSavedRemoteAlbumSongs(albumClean, artistClean)
                 syncSongsRelations(database, musicDao, inserted)
                 return@withContext inserted

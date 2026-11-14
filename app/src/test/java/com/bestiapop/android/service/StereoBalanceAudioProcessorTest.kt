@@ -52,14 +52,14 @@ class StereoBalanceAudioProcessorTest {
 
         val output = queue(processor, 10_000, 20_000, -10_000, 30_000)
 
-        // 10_000 * 1.5 = 15_000 (linear region <= 21_400)
+        // 10_000 * 1.5 = 15_000 (linear region <= 24_000)
         assertEquals(15_000.toShort(), output[0])
         // -10_000 * 1.5 = -15_000 (linear region)
         assertEquals((-15_000).toShort(), output[2])
-        // 20_000 * 1.5 = 30_000 (> 21_400, smoothly compressed to 26_295 without clipping)
-        assertEquals(26_295.toShort(), output[1])
-        // 30_000 * 1.5 = 45_000 (extreme peak, smoothly compressed to 29_071 <= 32_767)
-        assertEquals(29_071.toShort(), output[3])
+        // 20_000 * 1.5 = 30_000 (> 24_000, smoothly compressed with C1 continuity)
+        assertEquals(29_210.toShort(), output[1])
+        // 30_000 * 1.5 = 45_000 (extreme peak, smoothly saturated towards 32_767 without clipping or reduction)
+        assertEquals(32_622.toShort(), output[3])
     }
 
     private fun configuredProcessor(

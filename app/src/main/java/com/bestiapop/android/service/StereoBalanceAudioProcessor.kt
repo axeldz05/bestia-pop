@@ -5,6 +5,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
+import kotlin.math.tanh
 
 /**
  * Scales left/right PCM channels independently and provides warm soft-knee saturation
@@ -15,13 +16,13 @@ import java.nio.ByteBuffer
 class StereoBalanceAudioProcessor : BaseAudioProcessor() {
     companion object {
         /**
-         * Linear threshold for 16-bit PCM boost (~65% of full scale).
+         * Linear threshold for 16-bit PCM boost (~73% of full scale).
          * Amplitudes below this threshold are scaled 100% linearly for pure clarity.
          */
-        private const val SOFT_SATURATION_THRESHOLD = 21_400f
+        private const val SOFT_SATURATION_THRESHOLD = 24_000f
 
         /**
-         * Headroom between threshold and maximum 16-bit short value (32767 - 21400 = 11367).
+         * Headroom between threshold and maximum 16-bit short value (32767 - 24000 = 8767).
          */
         private const val SOFT_SATURATION_CAPACITY = 32_767f - SOFT_SATURATION_THRESHOLD
     }
@@ -117,7 +118,7 @@ class StereoBalanceAudioProcessor : BaseAudioProcessor() {
         // Soft-knee saturation for boost (gain > 1.0f).
         // Amplifies low/medium signals linearly and softly compresses peaks to avoid hard clipping.
         val multiplied = sample * gain
-        val absVal = if (multiplied < 0) -multiplied else multiplied
+        val absVal = if (multiplied < 0f) -multiplied else multiplied
 
         if (absVal <= SOFT_SATURATION_THRESHOLD) {
             return multiplied.toInt().toShort()
@@ -126,8 +127,10 @@ class StereoBalanceAudioProcessor : BaseAudioProcessor() {
         val excess = absVal - SOFT_SATURATION_THRESHOLD
         val compressed =
             SOFT_SATURATION_THRESHOLD +
-                (SOFT_SATURATION_CAPACITY * excess) / (SOFT_SATURATION_CAPACITY + excess)
-        val result = if (multiplied < 0) -compressed else compressed
+                SOFT_SATURATION_CAPACITY * tanh((excess / SOFT_SATURATION_CAPACITY).toDouble()).toFloat()
+        val absSample = if (sample < 0) -sample.toInt() else sample.toInt()
+        val resultMagnitude = maxOf(absSample.toFloat(), compressed)
+        val result = if (multiplied < 0f) -resultMagnitude else resultMagnitude
         return result.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
     }
 }

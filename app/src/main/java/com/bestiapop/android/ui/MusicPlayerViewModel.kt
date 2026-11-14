@@ -1510,6 +1510,10 @@ class MusicPlayerViewModel(
                 repository.migrateCanonicalAudioUris()
                 libraryPreferences.setCanonicalAudioUrisMigrated()
             }
+            if (!libraryPreferences.isDuplicateRemoteSongsReconciled()) {
+                repository.reconcileDuplicateRemoteSongs()
+                libraryPreferences.setDuplicateRemoteSongsReconciled()
+            }
             if (!libraryPreferences.isDeviceDateAddedMigrated()) {
                 repository.migrateDateAddedFromDevice()
                 libraryPreferences.setDeviceDateAddedMigrated()

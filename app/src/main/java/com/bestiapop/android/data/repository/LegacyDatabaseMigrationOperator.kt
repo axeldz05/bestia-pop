@@ -8,11 +8,13 @@ import androidx.room.withTransaction
 import com.bestiapop.android.data.db.AppDatabase
 import com.bestiapop.android.data.db.MusicDao
 import com.bestiapop.android.data.model.Song
+import com.bestiapop.android.data.model.isRemote
 import com.bestiapop.android.data.util.AudioFileMetadata
 import com.bestiapop.android.data.util.AudioPersistRef
 import com.bestiapop.android.data.util.CrashReporter
 import com.bestiapop.android.data.util.SongPathNormalizer
 import com.bestiapop.android.domain.util.IdentifyRanking
+import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.domain.util.fillSongGapsFromFileTags
 import com.bestiapop.android.domain.util.needsGapIdentify
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +102,43 @@ internal class LegacyDatabaseMigrationOperator(
         musicDao.deletePlayStatsForSongs(listOf(dropId))
         musicDao.deleteSong(dropId)
     }
+
+    suspend fun reconcileDuplicateRemoteSongs() =
+        withContext(Dispatchers.IO) {
+            try {
+                val songs = musicDao.getIdentitySongs()
+                if (songs.isEmpty()) return@withContext
+                val remoteSongs = songs.filter { it.isRemote }
+                if (remoteSongs.isEmpty()) return@withContext
+                val localSongs = songs.filter { !it.isRemote }
+                if (localSongs.isEmpty()) return@withContext
+
+                val localIndex = TrackMatchKeys.buildLibraryIndex(localSongs)
+                val drops = mutableListOf<Pair<Song, Song>>()
+
+                for (remote in remoteSongs) {
+                    val matchingLocal = TrackMatchKeys.lookupLocalSong(localIndex, remote)
+                    if (matchingLocal != null && !matchingLocal.isRemote) {
+                        drops.add(remote to matchingLocal)
+                    }
+                }
+
+                if (drops.isNotEmpty()) {
+                    database.withTransaction {
+                        for ((remote, local) in drops) {
+                            remapPlaylistsThenDelete(dropId = remote.id, keepId = local.id)
+                        }
+                    }
+                    identityCache.invalidate()
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                CrashReporter.recordNonFatal(
+                    e,
+                    mapOf("migrate_phase" to "reconcile_duplicate_remote_songs"),
+                )
+            }
+        }
 
     suspend fun migrateLegacyYouTubeMusicSongs() =
         withContext(Dispatchers.IO) {

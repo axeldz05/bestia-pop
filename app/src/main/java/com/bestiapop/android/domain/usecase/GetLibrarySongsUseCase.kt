@@ -16,6 +16,7 @@ import com.bestiapop.android.domain.util.SearchQueryParser
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.domain.util.albumGroupingKey
 import com.bestiapop.android.domain.util.albumIdentityKey
+import com.bestiapop.android.domain.util.deduplicateLocalOverRemote
 import com.bestiapop.android.domain.util.dominantNonBlank
 import com.bestiapop.android.domain.util.preferredAlbumDisplayName
 import com.bestiapop.android.domain.util.songsByAlbumBucket
@@ -533,7 +534,7 @@ class GetLibrarySongsUseCase {
         albumKey: String,
     ): List<Song> =
         sortSongsWithinAlbum(
-            songsMatchingAlbumBucket(songs, albumKey, IdentifyRanking::isGenericAlbum),
+            songsMatchingAlbumBucket(songs, albumKey, IdentifyRanking::isGenericAlbum).deduplicateLocalOverRemote(),
         )
 
     fun extractAlbums(

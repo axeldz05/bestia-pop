@@ -8,6 +8,7 @@ import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.isStreamHistory
 import com.bestiapop.android.data.util.PlaybackDiagnostics
 import com.bestiapop.android.domain.usecase.GetLibrarySongsUseCase
+import com.bestiapop.android.domain.util.deduplicateLocalOverRemote
 import com.bestiapop.android.ui.SortDirection
 import com.bestiapop.android.ui.SortOption
 import kotlinx.coroutines.CoroutineDispatcher
@@ -79,7 +80,7 @@ class LibraryProjectionState internal constructor(
 
     private val catalogSongs: Flow<List<Song>> =
         rawSongs
-            .map { list -> list.filter { !it.isStreamHistory } }
+            .map { list -> list.filter { !it.isStreamHistory }.deduplicateLocalOverRemote() }
             .distinctUntilChanged(::sameLibraryCatalog)
             .conflate()
 

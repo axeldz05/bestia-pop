@@ -105,7 +105,7 @@ object MetadataFetcher {
 
     fun normalizeItunesArtwork(artworkUrl100: String?): String? {
         if (artworkUrl100.isNullOrBlank()) return null
-        return artworkUrl100.replace("100x100bb", "600x600bb")
+        return artworkUrl100.replace("100x100bb", "1200x1200bb")
     }
 
     fun pickCoverUrl(

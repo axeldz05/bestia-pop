@@ -10,6 +10,7 @@ import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ApplicationProvider
 import com.bestiapop.android.data.db.PlaylistSongCrossRef
 import com.bestiapop.android.data.model.AlbumOverride
+import com.bestiapop.android.data.model.CatalogTrackCandidate
 import com.bestiapop.android.data.model.IdentifyApplyRequest
 import com.bestiapop.android.data.model.IdentifyCandidate
 import com.bestiapop.android.data.model.IdentifyResult
@@ -1123,6 +1124,81 @@ class MusicRepositoryRoomIntegrationTest {
 
             val remainingPlaylists = database.musicDao.getPlaylistIdsForSong(songId)
             assertTrue(remainingPlaylists.isEmpty())
+        }
+
+    @Test
+    fun saveAlbumTracksToLibrary_skipsTracksAlreadyPresentLocally() =
+        runTest {
+            val repo = repository()
+            val localSongId =
+                database.musicDao.insertSong(
+                    song("polaris.mp3", "Polaris", artist = "Parannoul", album = "After the Magic"),
+                )
+            assertTrue(localSongId > 0L)
+
+            val candidatePolaris =
+                CatalogTrackCandidate(
+                    identity = TrackIdentity(title = "Polaris", artist = "Parannoul", album = "After the Magic", trackNumber = 1),
+                    candidates = emptyList(),
+                )
+            val candidateInsomnia =
+                CatalogTrackCandidate(
+                    identity = TrackIdentity(title = "Insomnia", artist = "Parannoul", album = "After the Magic", trackNumber = 2),
+                    candidates = emptyList(),
+                )
+
+            val inserted =
+                repo.saveAlbumTracksToLibrary(
+                    albumTitle = "After the Magic",
+                    artistName = "Parannoul",
+                    coverUrl = null,
+                    year = 2023,
+                    genre = "Rock",
+                    tracks = listOf(candidatePolaris, candidateInsomnia),
+                )
+
+            // Polaris was already local, so only Insomnia should be inserted as remote
+            assertEquals(1, inserted.size)
+            assertEquals("Insomnia", inserted.first().title)
+            assertTrue(inserted.first().uriString.startsWith("remote://catalog/"))
+
+            val allSongs = database.musicDao.getAllSongs()
+            assertEquals(2, allSongs.size)
+            val polaris = allSongs.first { it.title == "Polaris" }
+            assertFalse(polaris.uriString.startsWith("remote://"))
+        }
+
+    @Test
+    fun reconcileDuplicateRemoteSongs_remapsPlaylistsAndDeletesDuplicateRemote() =
+        runTest {
+            val repo = repository()
+            val localId =
+                database.musicDao.insertSong(
+                    song("polaris.mp3", "Polaris", artist = "Parannoul", album = "After the Magic"),
+                )
+            val remoteId =
+                database.musicDao.insertSong(
+                    Song(
+                        uriString = "remote://catalog/abc/1/xyz",
+                        title = "Polaris",
+                        artist = "Parannoul",
+                        album = "After the Magic",
+                    ),
+                )
+            assertTrue(localId > 0L)
+            assertTrue(remoteId > 0L)
+
+            val playlistId = repo.createPlaylist("Favorites")!!
+            repo.addSongToPlaylist(playlistId, remoteId)
+            assertEquals(listOf(playlistId), database.musicDao.getPlaylistIdsForSong(remoteId))
+            assertEquals(emptyList<Long>(), database.musicDao.getPlaylistIdsForSong(localId))
+
+            repo.reconcileDuplicateRemoteSongs()
+
+            // Remote song should be deleted
+            assertNull(database.musicDao.getSongById(remoteId))
+            // Playlist should now reference local song
+            assertEquals(listOf(playlistId), database.musicDao.getPlaylistIdsForSong(localId))
         }
 }
 

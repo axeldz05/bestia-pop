@@ -383,7 +383,8 @@ object YouTubeExtractor {
         }
 
         // YouTube Music auto-generated uploads are typically album/single audio only.
-        if (author.endsWith(" - topic") || author.contains(" - topic")) score += 100
+        val isTopic = author.endsWith(" - topic") || author.contains(" - topic")
+        if (isTopic) score += 100
 
         if (AUDIO_ONLY_TITLE.containsMatchIn(title)) score += 80
         // Lyrics bonus only for full non-snippet videos
@@ -429,12 +430,21 @@ object YouTubeExtractor {
         }
 
         // Multi-signal: Expected title & artist similarity
+        val durationMatchesForTopic =
+            expectedDurationMs > 0L && candidateDurationMs > 0L &&
+                kotlin.math.abs(candidateDurationMs - expectedDurationMs) <= 10_000L
+
         if (!expectedTitle.isNullOrBlank()) {
             val qNorm = TrackMatchKeys.normalize(expectedTitle)
             val tNorm = TrackMatchKeys.normalize(rawTitle)
             val titleSim = IdentifyRanking.titleFieldSimilarity(qNorm, tNorm)
-            if (titleSim >= 0.70f) {
-                score += (titleSim * 60).toInt()
+            val isDirectMatch = titleSim >= 0.70f || TrackMatchKeys.matchesQuery(rawTitle, expectedTitle)
+            if (isDirectMatch) {
+                score += if (titleSim >= 0.70f) (titleSim * 60).toInt() else 50
+            } else if (isTopic && durationMatchesForTopic) {
+                // Topic uploads from labels often romanize titles for international distribution (e.g. Japanese Kanji -> Romaji).
+                // Do not penalize official topic tracks when duration matches.
+                score += 40
             } else if (qNorm.isNotBlank() && !tNorm.contains(qNorm)) {
                 val qTokens = qNorm.split(" ").filter { it.length > 2 }
                 if (qTokens.isNotEmpty() && qTokens.none { tNorm.contains(it) }) {
@@ -446,10 +456,16 @@ object YouTubeExtractor {
             val aNorm = TrackMatchKeys.normalize(expectedArtist)
             val authorNorm = TrackMatchKeys.normalize(rawAuthor)
             val tNorm = TrackMatchKeys.normalize(rawTitle)
-            if (authorNorm.contains(aNorm) || tNorm.contains(aNorm) ||
-                IdentifyRanking.fieldSimilarity(aNorm, authorNorm) >= 0.70f
-            ) {
+            val isArtistMatch =
+                authorNorm.contains(aNorm) || tNorm.contains(aNorm) ||
+                    IdentifyRanking.fieldSimilarity(aNorm, authorNorm) >= 0.70f ||
+                    TrackMatchKeys.matchesQuery(rawAuthor, expectedArtist) ||
+                    TrackMatchKeys.matchesQuery(rawTitle, expectedArtist)
+            if (isArtistMatch) {
                 score += 40
+            } else if (isTopic && durationMatchesForTopic) {
+                // Topic channel name is often romanized (e.g. Sheena Ringo - Topic vs 椎名林檎)
+                score += 25
             } else {
                 score -= 80
             }

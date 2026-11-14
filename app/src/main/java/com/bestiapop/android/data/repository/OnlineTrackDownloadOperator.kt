@@ -1,6 +1,7 @@
 package com.bestiapop.android.data.repository
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.bestiapop.android.data.db.AppDatabase
 import com.bestiapop.android.data.db.MusicDao
 import com.bestiapop.android.data.model.DownloadConflictPolicy
@@ -103,6 +104,8 @@ internal class OnlineTrackDownloadOperator(
                     val existing =
                         identityCache.findSong(identity)
                             ?: identityCache.findSongByArtistTitle(identity.artist, identity.title)
+                            ?: identityCache.findSong(track.identity)
+                            ?: identityCache.findSongByArtistTitle(track.artist, track.title)
                     if (existing != null) {
                         if (!existing.isRemote) {
                             throw DuplicateSongException(existing, track.copy(identity = identity))
@@ -396,17 +399,21 @@ internal class OnlineTrackDownloadOperator(
 
             var finalAlbum = track.album
             val hasUsefulAlbum = !IdentifyRanking.isGenericAlbum(finalAlbum)
-            val hasArtwork = !finalArtwork.isNullOrEmpty()
+            val isYouTubeArtwork = finalArtwork?.contains("ytimg.com") == true || finalArtwork?.contains("youtube.com") == true
+            val needsMetadataFetch = !hasUsefulAlbum || finalArtwork.isNullOrEmpty() || isYouTubeArtwork
 
-            if (!hasUsefulAlbum || !hasArtwork) {
+            if (needsMetadataFetch) {
                 val fullMeta = metadataSource.fetchFullTrackMetadata(finalArtist, finalTitle)
                 if (fullMeta != null) {
                     val lookedUpAlbum = fullMeta.album
                     if (lookedUpAlbum.isNotBlank() && !IdentifyRanking.isGenericAlbum(lookedUpAlbum)) {
                         finalAlbum = lookedUpAlbum
                     }
-                    if (finalArtwork.isNullOrEmpty() && !fullMeta.artworkUri.isNullOrEmpty()) {
-                        finalArtwork = fullMeta.artworkUri
+                    val fullArt = fullMeta.artworkUri
+                    if (!fullArt.isNullOrEmpty() && !fullArt.contains("ytimg.com") && !fullArt.contains("youtube.com")) {
+                        finalArtwork = fullArt
+                    } else if (finalArtwork.isNullOrEmpty()) {
+                        finalArtwork = fullArt
                     }
                     if (fullMeta.artist.isNotBlank() && IdentifyRanking.isPlaceholderArtist(finalArtist)) {
                         finalArtist = fullMeta.artist
@@ -498,6 +505,25 @@ internal class OnlineTrackDownloadOperator(
 
             val insertedId = insertOrUpdateSongByUri(database, musicDao, identityCache, song)
             val savedSong = song.copy(id = insertedId)
+            if (insertedId > 0L) {
+                val matchingRemote =
+                    identityCache.findSong(savedSong)
+                        ?: identityCache.findSong(track.identity)
+                        ?: identityCache.findSongByArtistTitle(finalArtist, finalTitle)
+                        ?: identityCache.findSongByArtistTitle(track.artist, track.title)
+                if (matchingRemote != null && matchingRemote.isRemote && matchingRemote.id != insertedId) {
+                    database.withTransaction {
+                        val keepPlaylists = musicDao.getPlaylistIdsForSong(insertedId)
+                        if (keepPlaylists.isNotEmpty()) {
+                            musicDao.deleteSongFromPlaylists(matchingRemote.id, keepPlaylists)
+                        }
+                        musicDao.remapPlaylistSongId(matchingRemote.id, insertedId)
+                        musicDao.deletePlayStatsForSongs(listOf(matchingRemote.id))
+                        musicDao.deleteSong(matchingRemote.id)
+                    }
+                    identityCache.invalidate()
+                }
+            }
             onSongSaved(savedSong)
 
             onProgress?.invoke(DownloadPhase.Completed)

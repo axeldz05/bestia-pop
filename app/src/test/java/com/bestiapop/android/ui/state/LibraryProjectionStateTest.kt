@@ -448,6 +448,50 @@ class LibraryProjectionStateTest {
             collector.cancel()
         }
 
+    @Test
+    fun catalogSongs_deduplicatesLocalOverRemote() =
+        runTest {
+            val rawSongs = MutableStateFlow(emptyList<Song>())
+            val overrides = MutableStateFlow(emptyList<AlbumOverride>())
+            val query = MutableStateFlow("")
+            val sort = MutableStateFlow(SortOption.TITLE)
+            val direction = MutableStateFlow(SortDirection.ASC)
+            val photos = MutableStateFlow(emptyMap<String, String>())
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val state =
+                LibraryProjectionState(
+                    scope = backgroundScope,
+                    rawSongs = rawSongs,
+                    albumOverrides = overrides,
+                    searchQuery = query,
+                    sortOption = sort,
+                    sortDirection = direction,
+                    artistPhotos = photos,
+                    useCase = GetLibrarySongsUseCase(),
+                    projectionDispatcher = dispatcher,
+                )
+            val collector =
+                backgroundScope.launch(dispatcher) {
+                    combine(state.songs, state.albums) { _, _ -> }.collect {}
+                }
+
+            rawSongs.value =
+                listOf(
+                    song(1, "Polaris", "Parannoul", "After the Magic", "Rock").copy(uriString = "file:///polaris.mp3"),
+                    song(2, "Polaris", "Parannoul", "After the Magic", "Rock").copy(uriString = "remote://catalog/abc/1/xyz"),
+                    song(3, "Insomnia", "Parannoul", "After the Magic", "Rock").copy(uriString = "remote://catalog/abc/2/uvw"),
+                )
+            runCurrent()
+
+            // Polaris local takes priority, so Polaris remote is suppressed; Insomnia remote is kept
+            val songIds = state.songs.value.map(Song::id)
+            assertEquals(listOf(3L, 1L), songIds) // sorted by title: Insomnia (3L), Polaris (1L)
+            val polaris = state.songs.value.first { it.title == "Polaris" }
+            assertEquals("file:///polaris.mp3", polaris.uriString)
+
+            collector.cancel()
+        }
+
     private fun song(
         id: Long,
         title: String,

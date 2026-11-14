@@ -115,6 +115,16 @@ class LibraryPreferencesRepository(
         context.libraryDataStore.put(Keys.CANONICAL_AUDIO_URIS_MIGRATED, true)
     }
 
+    suspend fun isDuplicateRemoteSongsReconciled(): Boolean =
+        context.libraryDataStore.data
+            .map { prefs ->
+                prefs[Keys.DUPLICATE_REMOTE_SONGS_RECONCILED] ?: false
+            }.first()
+
+    suspend fun setDuplicateRemoteSongsReconciled() {
+        context.libraryDataStore.put(Keys.DUPLICATE_REMOTE_SONGS_RECONCILED, true)
+    }
+
     suspend fun isEmbeddedFileTagsMigrated(): Boolean =
         context.libraryDataStore.data
             .map { prefs ->
@@ -255,6 +265,7 @@ class LibraryPreferencesRepository(
         val LEGACY_YTM_MIGRATED = booleanPreferencesKey("legacy_ytm_album_migrated")
         val DEVICE_DATE_ADDED_MIGRATED = booleanPreferencesKey("device_date_added_migrated")
         val CANONICAL_AUDIO_URIS_MIGRATED = booleanPreferencesKey("canonical_audio_uris_migrated")
+        val DUPLICATE_REMOTE_SONGS_RECONCILED = booleanPreferencesKey("duplicate_remote_songs_reconciled")
         val EMBEDDED_FILE_TAGS_MIGRATED = booleanPreferencesKey("embedded_file_tags_migrated_v4")
         val HIGHEST_DB_VERSION = intPreferencesKey("highest_db_version_seen")
         val SORT_OPTION = stringPreferencesKey("library_sort_option")

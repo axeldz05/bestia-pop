@@ -417,6 +417,8 @@ class TrackMatchKeysTest {
 
     @Test
     fun matchesQuery_supportsNonLatinQueriesAgainstLatinHaystack() {
+        MetadataSplitter.extractAndRegisterAliases("RADWIMPS (ラッドウィンプス)")
+        MetadataSplitter.extractAndRegisterAliases("t.A.T.u. (Тату)")
         // Cyrillic query matches Latin song
         assertTrue(TrackMatchKeys.matchesQuery("Kino Gruppa Krovi Blood Type", "Группа крови"))
         assertTrue(TrackMatchKeys.matchesQuery("Kino Gruppa Krovi", "Кино"))
@@ -576,5 +578,50 @@ class TrackMatchKeysTest {
         val filtered = catalogAlbums.filterNotMatchingAlbums(localAlbums)
         assertEquals(1, filtered.size)
         assertEquals("Different Album", filtered.first().title)
+    }
+
+    @Test
+    fun deduplicateLocalOverRemote_suppressesRemoteWhenLocalExists() {
+        val list =
+            listOf(
+                song(id = 1L, title = "Polaris", artist = "Parannoul", isRemote = false),
+                song(id = 2L, title = "Polaris", artist = "Parannoul", isRemote = true),
+                song(id = 3L, title = "Insomnia", artist = "Parannoul", isRemote = false),
+            )
+        val deduplicated = list.deduplicateLocalOverRemote()
+        assertEquals(listOf(1L, 3L), deduplicated.map { it.id })
+    }
+
+    @Test
+    fun deduplicateLocalOverRemote_keepsRemoteWhenNoLocalExists() {
+        val list =
+            listOf(
+                song(id = 1L, title = "Polaris", artist = "Parannoul", isRemote = false),
+                song(id = 2L, title = "Insomnia", artist = "Parannoul", isRemote = true),
+            )
+        val deduplicated = list.deduplicateLocalOverRemote()
+        assertEquals(listOf(1L, 2L), deduplicated.map { it.id })
+    }
+
+    @Test
+    fun deduplicateLocalOverRemote_suppressesRemoteAcrossBilingualOrTrackNumber() {
+        val list =
+            listOf(
+                song(id = 10L, title = "북극성 (Polaris)", artist = "Parannoul", isRemote = false),
+                song(id = 20L, title = "Polaris", artist = "Parannoul", isRemote = true),
+            )
+        val deduplicated = list.deduplicateLocalOverRemote()
+        assertEquals(listOf(10L), deduplicated.map { it.id })
+    }
+
+    @Test
+    fun deduplicateLocalOverRemote_deduplicatesRepeatedRemoteSongs() {
+        val list =
+            listOf(
+                song(id = 1L, title = "Polaris", artist = "Parannoul", isRemote = true),
+                song(id = 2L, title = "Polaris", artist = "Parannoul", isRemote = true),
+            )
+        val deduplicated = list.deduplicateLocalOverRemote()
+        assertEquals(listOf(1L), deduplicated.map { it.id })
     }
 }

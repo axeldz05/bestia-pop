@@ -45,6 +45,7 @@ internal class PlaybackTimelineSynchronizer(
     var timelineMaterialized = false
     var suppressPlaylistMutationCallbacks = false
 
+    private val pendingDeferredTimelineItems = mutableMapOf<Int, PlayableItem>()
     private var queueAppendJob: Job? = null
 
     val isQueueAppendActive: Boolean
@@ -78,10 +79,34 @@ internal class PlaybackTimelineSynchronizer(
         oldQueue: List<PlayableItem>,
         newQueue: List<PlayableItem>,
     ) {
-        mutateMaterializedTimeline(syncShuffle = false) { player ->
+        val player = getController()
+        val currentIndex = player?.currentMediaItemIndex ?: -1
+        mutateMaterializedTimeline(syncShuffle = false) { p ->
             newQueue.forEachIndexed { index, item ->
-                if (item !== oldQueue.getOrNull(index)) {
-                    player.replaceMediaItem(index, item)
+                val oldItem = oldQueue.getOrNull(index)
+                if (item !== oldItem) {
+                    val isRemoteToLocalUpgrade = oldItem is PlayableItem.Remote && item is PlayableItem.Local
+                    if (index == currentIndex && isRemoteToLocalUpgrade) {
+                        pendingDeferredTimelineItems[index] = item
+                    } else {
+                        pendingDeferredTimelineItems.remove(index)
+                        p.replaceMediaItem(index, item)
+                    }
+                }
+            }
+        }
+    }
+
+    fun applyDeferredTimelineReplacements(newIndex: Int) {
+        if (pendingDeferredTimelineItems.isEmpty()) return
+        val player = getController() ?: return
+        mutateMaterializedTimeline(syncShuffle = false) { p ->
+            val iterator = pendingDeferredTimelineItems.entries.iterator()
+            while (iterator.hasNext()) {
+                val (index, item) = iterator.next()
+                if (index != newIndex && index in 0 until p.mediaItemCount) {
+                    p.replaceMediaItem(index, item)
+                    iterator.remove()
                 }
             }
         }
@@ -141,6 +166,7 @@ internal class PlaybackTimelineSynchronizer(
         val player = getController() ?: return
         if (items.isEmpty()) return
         val validIndex = startIndex.coerceIn(items.indices)
+        pendingDeferredTimelineItems.clear()
         if (newPlayback) setPendingNewPlaybackQueueEntryId(items[validIndex].queueEntryId)
         setPlayWhenReadyIntent(startPlaying)
         if (!startPlaying || (newPlayback && player.isPlaying)) player.pause()

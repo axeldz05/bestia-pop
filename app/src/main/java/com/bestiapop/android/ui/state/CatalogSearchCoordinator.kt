@@ -93,7 +93,7 @@ class CatalogSearchCoordinator(
     fun searchDebounced(
         query: String = _state.value.searchQueryDraft,
         filters: IdentifySearchFilters = _state.value.searchFilters,
-        debounceMs: Long = 350L,
+        debounceMs: Long = 450L,
     ) {
         catalogDebounceJob?.cancel()
         val cleanQ = query.trim()

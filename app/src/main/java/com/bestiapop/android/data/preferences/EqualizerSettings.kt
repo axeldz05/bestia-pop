@@ -492,6 +492,7 @@ fun createRuleForTarget(
     track: TrackMeta?,
     settings: EqualizerSettings,
     customName: String? = null,
+    sourceRule: DynamicEqualizerRule? = null,
 ): DynamicEqualizerRule? {
     val artist = track?.artist.orEmpty().trim()
     val title = track?.title.orEmpty().trim()
@@ -536,14 +537,18 @@ fun createRuleForTarget(
             }
         }
 
+    val bandCount = sourceRule?.bandCount ?: settings.bandCount
+    val bandGains = sourceRule?.bandGainsDb ?: settings.bandGainsDb
+    val presetName = sourceRule?.presetName ?: settings.presetName
+
     return DynamicEqualizerRule(
         targetType = targetType,
         targetKey = key,
         targetName = name,
         targetArtist = targetArtist,
-        bandCount = settings.bandCount,
-        bandGainsDb = settings.bandGainsDb,
-        presetName = settings.presetName,
+        bandCount = bandCount,
+        bandGainsDb = bandGains,
+        presetName = presetName,
     )
 }
 

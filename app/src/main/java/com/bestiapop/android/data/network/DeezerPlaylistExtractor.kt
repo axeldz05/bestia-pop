@@ -82,9 +82,9 @@ object DeezerPlaylistExtractor {
                     val durationSec = trackObj.optLong("duration", 0L)
                     val trackCover =
                         albumObj
-                            ?.optString("cover_xl")
+                            ?.optString("cover_medium")
                             ?.ifBlank {
-                                albumObj.optString("cover_medium")
+                                albumObj.optString("cover_big")
                             }?.takeIf { it.isNotBlank() } ?: coverUrl
 
                     tracks.add(
@@ -132,9 +132,9 @@ object DeezerPlaylistExtractor {
                             val durationSec = trackObj.optLong("duration", 0L)
                             val trackCover =
                                 albumObj
-                                    ?.optString("cover_xl")
+                                    ?.optString("cover_medium")
                                     ?.ifBlank {
-                                        albumObj.optString("cover_medium")
+                                        albumObj.optString("cover_big")
                                     }?.takeIf { it.isNotBlank() } ?: coverUrl
 
                             tracks.add(

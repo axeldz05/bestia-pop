@@ -49,6 +49,7 @@ internal class OnlineTrackDownloadOperator(
     private val metadataSource: RepositoryMetadataSource,
     private val identityCache: RepositoryIdentityCache,
     private val onSongSaved: suspend (Song) -> Unit,
+    private val saveAlbumCoverImage: ((String?) -> String?)? = null,
 ) {
     suspend fun downloadAndSaveOnlineTrack(
         track: OnlineCatalogTrack,
@@ -454,6 +455,8 @@ internal class OnlineTrackDownloadOperator(
 
             onProgress?.invoke(DownloadPhase.Saving)
 
+            val localArtwork = saveAlbumCoverImage?.invoke(finalArtwork) ?: finalArtwork
+
             if (overwriteTarget != null) {
                 val wasRemote = overwriteTarget.isRemote
                 val oldRef = if (!wasRemote) audioStore.canonicalize(overwriteTarget.uriString, overwriteTarget.folderPath) else null
@@ -464,7 +467,7 @@ internal class OnlineTrackDownloadOperator(
                                 title = finalTitle,
                                 artist = finalArtist.ifBlank { overwriteTarget.artist },
                                 album = finalAlbum,
-                                artworkUri = finalArtwork ?: overwriteTarget.artworkUri,
+                                artworkUri = localArtwork ?: overwriteTarget.artworkUri,
                                 durationMs = if (finalDurationMs > 0) finalDurationMs else overwriteTarget.durationMs,
                                 trackNumber = if (finalTrackNumber > 0) finalTrackNumber else overwriteTarget.trackNumber,
                             ),
@@ -497,7 +500,7 @@ internal class OnlineTrackDownloadOperator(
                     durationMs = if (finalDurationMs > 0) finalDurationMs else 180000L,
                     year = 0,
                     trackNumber = finalTrackNumber,
-                    artworkUri = finalArtwork,
+                    artworkUri = localArtwork,
                     lyrics = lyrics,
                     folderPath = savedRef.folderPath,
                     dateAdded = System.currentTimeMillis(),

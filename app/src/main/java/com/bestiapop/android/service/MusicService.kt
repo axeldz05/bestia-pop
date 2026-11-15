@@ -655,18 +655,25 @@ class MusicService : MediaLibraryService() {
         if (!eq.enabled) return
 
         val activeRule =
-            if (eq.dynamicEnabled && mediaItem != null) {
-                val metadata = mediaItem.mediaMetadata
-                val title = metadata.title?.toString().orEmpty()
-                val artist = metadata.artist?.toString().orEmpty()
-                val album = metadata.albumTitle?.toString().orEmpty()
-                if (title.isNotEmpty() || artist.isNotEmpty() || album.isNotEmpty()) {
-                    val trackMeta =
+            if (eq.dynamicEnabled) {
+                val metadata = mediaItem?.mediaMetadata
+                val title = metadata?.title?.toString().orEmpty()
+                val artist = metadata?.artist?.toString().orEmpty()
+                val album = metadata?.albumTitle?.toString().orEmpty()
+                val trackMeta =
+                    if (title.isNotEmpty() || artist.isNotEmpty() || album.isNotEmpty()) {
                         TrackIdentity(
                             title = title,
                             artist = artist,
                             album = album,
                         )
+                    } else {
+                        (application as? BestiaPopApplication)
+                            ?.playbackRuntime
+                            ?.currentItem
+                            ?.value
+                    }
+                if (trackMeta != null) {
                     resolveActiveRule(trackMeta, eq.dynamicRules)
                 } else {
                     null

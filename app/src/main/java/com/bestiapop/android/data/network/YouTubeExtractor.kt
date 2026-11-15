@@ -87,6 +87,14 @@ object YouTubeExtractor {
     @Volatile
     private var endpoints = YouTubeEndpoints()
 
+    private val searchCache = java.util.concurrent.ConcurrentHashMap<String, List<OnlineCatalogTrack>>()
+    private val playlistSearchCache = java.util.concurrent.ConcurrentHashMap<String, List<CatalogPlaylist>>()
+
+    fun clearSearchCaches() {
+        searchCache.clear()
+        playlistSearchCache.clear()
+    }
+
     internal fun configureForTest(
         http: OkHttpClient,
         endpoints: YouTubeEndpoints,
@@ -94,6 +102,7 @@ object YouTubeExtractor {
         client = http
         this.endpoints = endpoints
         cachedVisitorData = null
+        clearSearchCaches()
     }
 
     internal fun resetTestOverrides() {
@@ -101,6 +110,7 @@ object YouTubeExtractor {
         endpoints = YouTubeEndpoints()
         cachedVisitorData = null
         resetClientCooldowns()
+        clearSearchCaches()
     }
 
     private fun endpoint(
@@ -742,6 +752,10 @@ object YouTubeExtractor {
             val results = mutableListOf<OnlineCatalogTrack>()
             val trimmed = query.trim()
             if (trimmed.isEmpty()) return@withContext results
+            val cacheKey = trimmed.lowercase()
+            if (expected == null) {
+                searchCache[cacheKey]?.let { return@withContext it }
+            }
 
             // 1. InnerTube API Search (/youtubei/v1/search)
             try {
@@ -851,6 +865,10 @@ object YouTubeExtractor {
                 }
             }
 
+            if (results.isNotEmpty() && expected == null) {
+                if (searchCache.size > 200) searchCache.clear()
+                searchCache[cacheKey] = results
+            }
             return@withContext results
         }
 
@@ -898,6 +916,8 @@ object YouTubeExtractor {
             val results = mutableListOf<CatalogPlaylist>()
             val trimmed = query.trim()
             if (trimmed.isEmpty()) return@withContext results
+            val cacheKey = trimmed.lowercase()
+            playlistSearchCache[cacheKey]?.let { return@withContext it }
             val seenIds = mutableSetOf<String>()
 
             // 1. Direct playlist link or ID query check
@@ -929,6 +949,7 @@ object YouTubeExtractor {
                             provider = "YouTube",
                         ),
                     )
+                    playlistSearchCache[cacheKey] = results
                     return@withContext results
                 }
             }
@@ -1038,6 +1059,10 @@ object YouTubeExtractor {
                 }
             }
 
+            if (results.isNotEmpty()) {
+                if (playlistSearchCache.size > 200) playlistSearchCache.clear()
+                playlistSearchCache[cacheKey] = results
+            }
             results
         }
 

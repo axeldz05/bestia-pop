@@ -144,6 +144,7 @@ class MusicRepository private constructor(
             metadataSource = metadataSource,
             identityCache = identityCache,
             onSongSaved = { fileTagSyncOperator.maybeWriteTags(it) },
+            saveAlbumCoverImage = { albumMetadataOperator.saveAlbumCoverImage(it) },
         )
 
     private val albumMetadataOperator =

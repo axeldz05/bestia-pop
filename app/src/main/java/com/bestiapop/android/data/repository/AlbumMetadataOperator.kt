@@ -11,11 +11,13 @@ import com.bestiapop.android.data.model.CatalogTrackCandidate
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.firstArtworkUri
 import com.bestiapop.android.data.model.isRemote
+import com.bestiapop.android.data.network.HttpClients
 import com.bestiapop.android.domain.util.IdentifyRanking
 import com.bestiapop.android.domain.util.libraryAlbumKeysInBucket
 import com.bestiapop.android.domain.util.normalizeAlbumName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Request
 import java.io.File
 
 internal class AlbumMetadataOperator(
@@ -227,6 +229,34 @@ internal class AlbumMetadataOperator(
         }
     }
 
+    private fun downloadRemoteCoverTo(
+        subdir: String,
+        sourceUrl: String,
+    ): File? {
+        return try {
+            val coversDir = File(context.filesDir, subdir)
+            if (!coversDir.exists()) coversDir.mkdirs()
+            val hash = sourceUrl.hashCode().toUInt().toString(16)
+            val destFile = File(coversDir, "cover_$hash.jpg")
+            if (destFile.exists() && destFile.length() > 0) return destFile
+
+            val req = Request.Builder().url(sourceUrl).build()
+            HttpClients.api.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body ?: return null
+                val tempFile = File(coversDir, "cover_${hash}_temp.jpg")
+                tempFile.outputStream().use { out -> body.byteStream().copyTo(out) }
+                if (!tempFile.renameTo(destFile)) {
+                    tempFile.copyTo(destFile, overwrite = true)
+                    tempFile.delete()
+                }
+                destFile
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun persistUserCover(
         sourceUriStr: String?,
         subdir: String,
@@ -234,6 +264,11 @@ internal class AlbumMetadataOperator(
     ): String? {
         if (sourceUriStr.isNullOrBlank()) return null
         if (alreadyOwned(sourceUriStr)) return sourceUriStr
+        if (sourceUriStr.startsWith("http://") || sourceUriStr.startsWith("https://")) {
+            val downloaded = downloadRemoteCoverTo(subdir, sourceUriStr)
+            if (downloaded != null) return downloaded.toURI().toString()
+            return sourceUriStr
+        }
         val dest = copyUserImageTo(subdir, sourceUriStr)
         if (dest != null) return dest.toURI().toString()
         return if (sourceUriStr.startsWith("http")) sourceUriStr else null

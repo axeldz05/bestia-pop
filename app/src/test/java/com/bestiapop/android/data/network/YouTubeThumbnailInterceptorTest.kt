@@ -105,4 +105,68 @@ class YouTubeThumbnailInterceptorTest {
                 attempts,
             )
         }
+
+    @Test
+    fun intercept_servesHqDirectlyForSmallThumbnailsWithoutProbingMaxRes() =
+        runBlocking {
+            val interceptor = YouTubeThumbnailInterceptor()
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val smallRequest =
+                ImageRequest
+                    .Builder(context)
+                    .data("https://i.ytimg.com/vi/IB_gOayHumI/hqdefault.jpg")
+                    .size(144, 144)
+                    .build()
+
+            val attempts = mutableListOf<String>()
+            val fakeChain =
+                FakeChain(
+                    request = smallRequest,
+                    size = Size(coil.size.Dimension.Pixels(144), coil.size.Dimension.Pixels(144)),
+                ) { req ->
+                    val data = req.data as String
+                    attempts.add(data)
+                    SuccessResult(ColorDrawable(Color.GREEN), req, coil.decode.DataSource.NETWORK)
+                }
+
+            val result = interceptor.intercept(fakeChain)
+            assertTrue(result is SuccessResult)
+            assertEquals(listOf("https://i.ytimg.com/vi/IB_gOayHumI/hqdefault.jpg"), attempts)
+        }
+
+    @Test
+    fun intercept_remembersMissingMaxResToAvoidRepeated404s() =
+        runBlocking {
+            val interceptor = YouTubeThumbnailInterceptor()
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val request =
+                ImageRequest
+                    .Builder(context)
+                    .data("https://i.ytimg.com/vi/XYZ12345678/hqdefault.jpg")
+                    .build()
+
+            val attempts = mutableListOf<String>()
+            val fakeChain =
+                FakeChain(request) { req ->
+                    val data = req.data as String
+                    attempts.add(data)
+                    if (data.contains("hqdefault.jpg")) {
+                        SuccessResult(ColorDrawable(Color.YELLOW), req, coil.decode.DataSource.NETWORK)
+                    } else {
+                        ErrorResult(null, req, IllegalStateException("404"))
+                    }
+                }
+
+            // First call: probes maxres, sd, falls back to hq
+            val res1 = interceptor.intercept(fakeChain)
+            assertTrue(res1 is SuccessResult)
+            assertTrue(attempts.contains("https://i.ytimg.com/vi/XYZ12345678/maxresdefault.jpg"))
+
+            // Clear attempts and run again with the same request
+            attempts.clear()
+            val res2 = interceptor.intercept(fakeChain)
+            assertTrue(res2 is SuccessResult)
+            // Second call should skip maxresdefault because it was recorded as 404
+            assertTrue(!attempts.contains("https://i.ytimg.com/vi/XYZ12345678/maxresdefault.jpg"))
+        }
 }

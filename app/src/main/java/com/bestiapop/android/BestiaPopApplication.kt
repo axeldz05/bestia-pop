@@ -228,8 +228,8 @@ class BestiaPopApplication :
         PlaybackDiagnostics.log(PlaybackDiagnostics.TAG_LIFECYCLE, "BestiaPopApplication.onTrimMemory(level=$level)")
         com.bestiapop.android.data.system.SystemStabilityMonitor
             .recordMemoryTrim(this, level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            trimCaches()
+        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            DynamicThemeEngine.clearCache()
         }
     }
 

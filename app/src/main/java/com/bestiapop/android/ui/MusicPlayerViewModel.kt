@@ -112,6 +112,7 @@ import com.bestiapop.android.data.preferences.adaptGainsForNewBandCount
 import com.bestiapop.android.data.preferences.centerFrequenciesForBandCount
 import com.bestiapop.android.data.preferences.createRuleForTarget
 import com.bestiapop.android.data.preferences.evaluatePresetGains
+import com.bestiapop.android.data.preferences.resolveActiveRule
 import com.bestiapop.android.data.system.BACKGROUND_RESTRICTION_CONFIRM_MS
 import com.bestiapop.android.data.system.BackgroundExecutionProbe
 import com.bestiapop.android.data.system.BackgroundExecutionStatus
@@ -1191,12 +1192,27 @@ class MusicPlayerViewModel(
         }
     }
 
+    private val currentEqualizerSettings: EqualizerSettings
+        get() = playbackPreferences.getCurrentEqualizerSettings() ?: playbackSettings.value.equalizerSettings
+
+    private fun findTargetRule(
+        activeRule: DynamicEqualizerRule?,
+        currentSettings: EqualizerSettings,
+    ): DynamicEqualizerRule? {
+        if (!currentSettings.dynamicEnabled) return null
+        if (activeRule != null) {
+            return currentSettings.dynamicRules.firstOrNull { it.id == activeRule.id } ?: activeRule
+        }
+        val track = playbackRuntime.currentItem.value
+        return resolveActiveRule(track, currentSettings.dynamicRules)
+    }
+
     fun setEqualizerSettings(settings: EqualizerSettings) {
         persistEqualizerSettings(settings, debounceMs = 0L)
     }
 
     fun setEqualizerEnabled(enabled: Boolean) {
-        val current = playbackSettings.value.equalizerSettings
+        val current = currentEqualizerSettings
         setEqualizerSettings(current.copy(enabled = enabled))
     }
 
@@ -1204,19 +1220,20 @@ class MusicPlayerViewModel(
         count: Int,
         activeRule: DynamicEqualizerRule? = null,
     ) {
-        val current = playbackSettings.value.equalizerSettings
+        val current = currentEqualizerSettings
         val clamped = count.coerceIn(MIN_EQUALIZER_BANDS, MAX_EQUALIZER_BANDS)
-        if (activeRule != null && current.dynamicEnabled) {
-            if (clamped == activeRule.bandCount) return
+        val targetRule = findTargetRule(activeRule, current)
+        if (targetRule != null && current.dynamicEnabled) {
+            if (clamped == targetRule.bandCount) return
             val newGains =
                 adaptGainsForNewBandCount(
-                    currentGains = activeRule.bandGainsDb,
-                    currentCount = activeRule.bandCount,
+                    currentGains = targetRule.bandGainsDb,
+                    currentCount = targetRule.bandCount,
                     newCount = clamped,
-                    presetName = activeRule.presetName,
+                    presetName = targetRule.presetName,
                 )
             val updatedRule =
-                activeRule.copy(
+                targetRule.copy(
                     bandCount = clamped,
                     bandGainsDb = newGains,
                 )
@@ -1248,15 +1265,16 @@ class MusicPlayerViewModel(
         gainDb: Float,
         activeRule: DynamicEqualizerRule? = null,
     ) {
-        val current = playbackSettings.value.equalizerSettings
+        val current = currentEqualizerSettings
         val clampedGain = gainDb.coerceIn(MIN_EQUALIZER_GAIN_DB, MAX_EQUALIZER_GAIN_DB)
-        if (activeRule != null && current.dynamicEnabled) {
-            val gains = activeRule.bandGainsDb.toMutableList()
+        val targetRule = findTargetRule(activeRule, current)
+        if (targetRule != null && current.dynamicEnabled) {
+            val gains = targetRule.bandGainsDb.toMutableList()
             if (bandIndex !in gains.indices) return
             if (gains[bandIndex] == clampedGain) return
             gains[bandIndex] = clampedGain
             val updatedRule =
-                activeRule.copy(
+                targetRule.copy(
                     bandGainsDb = gains,
                     presetName = EQUALIZER_PRESET_CUSTOM,
                 )
@@ -1287,18 +1305,19 @@ class MusicPlayerViewModel(
         presetName: String,
         activeRule: DynamicEqualizerRule? = null,
     ) {
-        val current = playbackSettings.value.equalizerSettings
+        val current = currentEqualizerSettings
         val preset = EQUALIZER_PRESETS.firstOrNull { it.name == presetName }
-        if (activeRule != null && current.dynamicEnabled) {
+        val targetRule = findTargetRule(activeRule, current)
+        if (targetRule != null && current.dynamicEnabled) {
             val newGains =
                 if (preset != null) {
-                    val freqs = centerFrequenciesForBandCount(activeRule.bandCount)
+                    val freqs = centerFrequenciesForBandCount(targetRule.bandCount)
                     evaluatePresetGains(preset, freqs)
                 } else {
-                    activeRule.bandGainsDb
+                    targetRule.bandGainsDb
                 }
             val updatedRule =
-                activeRule.copy(
+                targetRule.copy(
                     bandGainsDb = newGains,
                     presetName = presetName,
                 )
@@ -1320,11 +1339,12 @@ class MusicPlayerViewModel(
     }
 
     fun resetEqualizer(activeRule: DynamicEqualizerRule? = null) {
-        val current = playbackSettings.value.equalizerSettings
-        if (activeRule != null && current.dynamicEnabled) {
-            val zeros = List(activeRule.bandCount) { 0f }
+        val current = currentEqualizerSettings
+        val targetRule = findTargetRule(activeRule, current)
+        if (targetRule != null && current.dynamicEnabled) {
+            val zeros = List(targetRule.bandCount) { 0f }
             val updatedRule =
-                activeRule.copy(
+                targetRule.copy(
                     bandGainsDb = zeros,
                     presetName = EQUALIZER_PRESET_FLAT,
                 )
@@ -1340,7 +1360,7 @@ class MusicPlayerViewModel(
     }
 
     fun setDynamicEqualizerEnabled(enabled: Boolean) {
-        val current = playbackSettings.value.equalizerSettings
+        val current = currentEqualizerSettings
         setEqualizerSettings(current.copy(dynamicEnabled = enabled))
     }
 
@@ -1348,9 +1368,18 @@ class MusicPlayerViewModel(
         targetType: EqualizerTargetType,
         track: TrackMeta?,
         customName: String? = null,
+        sourceRule: DynamicEqualizerRule? = null,
     ): Boolean {
-        val currentEq = playbackSettings.value.equalizerSettings
-        val rule = createRuleForTarget(targetType, track, currentEq, customName) ?: return false
+        val currentEq = currentEqualizerSettings
+        val effectiveSourceRule = sourceRule ?: findTargetRule(null, currentEq)
+        val rule =
+            createRuleForTarget(
+                targetType = targetType,
+                track = track,
+                settings = currentEq,
+                customName = customName,
+                sourceRule = effectiveSourceRule,
+            ) ?: return false
         val currentRules = currentEq.dynamicRules.toMutableList()
         val index =
             currentRules.indexOfFirst {
@@ -1367,13 +1396,13 @@ class MusicPlayerViewModel(
     }
 
     fun removeEqualizerRule(ruleId: String) {
-        val current = playbackSettings.value.equalizerSettings
+        val current = currentEqualizerSettings
         val updatedRules = current.dynamicRules.filterNot { it.id == ruleId }
         setEqualizerSettings(current.copy(dynamicRules = updatedRules))
     }
 
     fun loadRuleIntoEqualizer(rule: DynamicEqualizerRule) {
-        val current = playbackSettings.value.equalizerSettings
+        val current = currentEqualizerSettings
         setEqualizerSettings(
             current.copy(
                 bandCount = rule.bandCount,

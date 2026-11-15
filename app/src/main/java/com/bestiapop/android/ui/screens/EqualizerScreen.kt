@@ -2,7 +2,9 @@ package com.bestiapop.android.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -67,10 +69,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -514,7 +518,11 @@ fun EqualizerScreen(
                                     if (songAssigned) {
                                         activeRule?.let { viewModel.removeEqualizerRule(it.id) }
                                     } else if (playable != null) {
-                                        viewModel.applyEqualizerRule(EqualizerTargetType.SONG, playable)
+                                        viewModel.applyEqualizerRule(
+                                            targetType = EqualizerTargetType.SONG,
+                                            track = playable,
+                                            sourceRule = activeRule,
+                                        )
                                     }
                                 },
                                 label = { Text("Canción", maxLines = 1) },
@@ -535,7 +543,11 @@ fun EqualizerScreen(
                                     if (albumAssigned) {
                                         activeRule?.let { viewModel.removeEqualizerRule(it.id) }
                                     } else if (playable != null) {
-                                        viewModel.applyEqualizerRule(EqualizerTargetType.ALBUM, playable)
+                                        viewModel.applyEqualizerRule(
+                                            targetType = EqualizerTargetType.ALBUM,
+                                            track = playable,
+                                            sourceRule = activeRule,
+                                        )
                                     }
                                 },
                                 label = { Text("Álbum", maxLines = 1) },
@@ -556,7 +568,11 @@ fun EqualizerScreen(
                                     if (artistAssigned) {
                                         activeRule?.let { viewModel.removeEqualizerRule(it.id) }
                                     } else if (playable != null) {
-                                        viewModel.applyEqualizerRule(EqualizerTargetType.ARTIST, playable)
+                                        viewModel.applyEqualizerRule(
+                                            targetType = EqualizerTargetType.ARTIST,
+                                            track = playable,
+                                            sourceRule = activeRule,
+                                        )
                                     }
                                 },
                                 label = { Text("Artista", maxLines = 1) },
@@ -916,6 +932,7 @@ fun EqualizerScreen(
                     targetType = EqualizerTargetType.CUSTOM_PRESET,
                     track = null,
                     customName = presetName,
+                    sourceRule = activeRule,
                 )
                 showCustomPresetDialog = false
             },
@@ -1126,17 +1143,19 @@ private fun EqualizerFadersRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 bands.forEach { band ->
-                    EqualizerVerticalFader(
-                        band = band,
-                        enabled = enabled,
-                        onGainChange = { gain -> onGainChange(band.index, gain) },
-                        modifier =
-                            if (isScrollable) {
-                                Modifier.width(62.dp)
-                            } else {
-                                Modifier.weight(1f)
-                            },
-                    )
+                    key(band.index) {
+                        EqualizerVerticalFader(
+                            band = band,
+                            enabled = enabled,
+                            onGainChange = { gain -> onGainChange(band.index, gain) },
+                            modifier =
+                                if (isScrollable) {
+                                    Modifier.width(62.dp)
+                                } else {
+                                    Modifier.weight(1f)
+                                },
+                        )
+                    }
                 }
             }
 
@@ -1197,11 +1216,17 @@ private fun EqualizerVerticalFader(
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
     var isDraggingVertical by remember { mutableStateOf(false) }
 
-    val gainAnimated by animateFloatAsState(
-        targetValue = band.gainDb,
-        label = "gainAnimated",
-    )
-    val displayGain = if (isDraggingVertical) band.gainDb else gainAnimated
+    val currentOnGainChange by rememberUpdatedState(onGainChange)
+
+    val animatableGain = remember { Animatable(band.gainDb) }
+    LaunchedEffect(band.gainDb, isDraggingVertical) {
+        if (isDraggingVertical) {
+            animatableGain.snapTo(band.gainDb)
+        } else {
+            animatableGain.animateTo(band.gainDb, tween(durationMillis = 200))
+        }
+    }
+    val displayGain = if (isDraggingVertical) band.gainDb else animatableGain.value
 
     Column(
         modifier =
@@ -1264,11 +1289,11 @@ private fun EqualizerVerticalFader(
                                         if (now - downTime < 500L) {
                                             if (now - lastTapTimeMs < 300L) {
                                                 // Double-tap resets this band to 0 dB
-                                                onGainChange(0f)
+                                                currentOnGainChange(0f)
                                                 lastTapTimeMs = 0L
                                             } else {
                                                 lastTapTimeMs = now
-                                                updateGainFromY(change.position.y, trackHeightPx, paddingPx, onGainChange)
+                                                updateGainFromY(change.position.y, trackHeightPx, paddingPx, currentOnGainChange)
                                             }
                                             change.consume()
                                         }
@@ -1289,11 +1314,11 @@ private fun EqualizerVerticalFader(
                                         // Vertical adjustment: this fader takes control!
                                         isVerticalDrag = true
                                         isDraggingVertical = true
-                                        updateGainFromY(change.position.y, trackHeightPx, paddingPx, onGainChange)
+                                        updateGainFromY(change.position.y, trackHeightPx, paddingPx, currentOnGainChange)
                                         change.consume()
                                     }
                                 } else if (isVerticalDrag) {
-                                    updateGainFromY(change.position.y, trackHeightPx, paddingPx, onGainChange)
+                                    updateGainFromY(change.position.y, trackHeightPx, paddingPx, currentOnGainChange)
                                     change.consume()
                                 }
                             }

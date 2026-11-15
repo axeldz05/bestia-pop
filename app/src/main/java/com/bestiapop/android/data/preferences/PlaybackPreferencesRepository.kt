@@ -229,9 +229,19 @@ class PlaybackPreferencesRepository internal constructor(
                     clampCrossfadeDurationSeconds(
                         prefs[Keys.CROSSFADE_DURATION_SECONDS] ?: DEFAULT_CROSSFADE_DURATION_SECONDS,
                     ),
-                equalizerSettings = overlay ?: persistedEq,
+                equalizerSettings =
+                    if (overlay != null) {
+                        if (persistedEq == overlay) {
+                            inMemoryEqualizerOverlay.compareAndSet(overlay, null)
+                        }
+                        overlay
+                    } else {
+                        persistedEq
+                    },
             )
         }.distinctUntilChanged()
+
+    fun getCurrentEqualizerSettings(): EqualizerSettings? = inMemoryEqualizerOverlay.value
 
     fun setEqualizerSettingsLive(settings: EqualizerSettings) {
         inMemoryEqualizerOverlay.value = settings
@@ -336,9 +346,6 @@ class PlaybackPreferencesRepository internal constructor(
             prefs[Keys.EQUALIZER_BAND_GAINS] = encodeBandGains(settings.bandGainsDb)
             prefs[Keys.EQUALIZER_PRESET_NAME] = settings.presetName
             prefs[Keys.EQUALIZER_DYNAMIC_RULES] = encodeDynamicRules(settings.dynamicRules)
-        }
-        if (inMemoryEqualizerOverlay.value == settings) {
-            inMemoryEqualizerOverlay.value = null
         }
     }
 

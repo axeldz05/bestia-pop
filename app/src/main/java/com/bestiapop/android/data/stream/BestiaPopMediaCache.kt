@@ -22,7 +22,7 @@ import java.io.FileOutputStream
  */
 @OptIn(UnstableApi::class)
 object BestiaPopMediaCache {
-    private const val MAX_CACHE_BYTES = 150 * 1024 * 1024L // 150 MB
+    private const val MAX_CACHE_BYTES = 300 * 1024 * 1024L // 300 MB
     private const val CACHE_DIR_NAME = "bestiapop_media_cache"
 
     @Volatile
@@ -68,6 +68,19 @@ object BestiaPopMediaCache {
      * Formats the cache key for a given YouTube video ID or stream query.
      */
     fun cacheKey(videoId: String): String = "yt:$videoId"
+
+    /**
+     * Returns total cached bytes for [videoId] in [SimpleCache].
+     */
+    fun getCachedBytes(
+        context: Context,
+        videoId: String,
+    ): Long {
+        if (videoId.isBlank()) return 0L
+        val cache = getCache(context)
+        val key = cacheKey(videoId)
+        return cache.getCachedSpans(key).sumOf { it.length }
+    }
 
     /**
      * Inspects the cache for [videoId] starting from offset 0. If contiguous cached bytes

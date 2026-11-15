@@ -362,7 +362,7 @@ class StreamResolver internal constructor(
         )
 
     companion object {
-        const val DEFAULT_TTL_MS = 4 * 60 * 1000L
+        const val DEFAULT_TTL_MS = 2 * 60 * 60 * 1000L // 2 hours (within 6h YouTube signed URL expiration)
 
         /** Two keys per resolution (`q:` + `id:`), so this holds a few hundred distinct tracks. */
         private const val MAX_CACHE_ENTRIES = 256

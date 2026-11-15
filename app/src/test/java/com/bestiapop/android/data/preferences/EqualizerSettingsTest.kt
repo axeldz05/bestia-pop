@@ -126,6 +126,28 @@ class EqualizerSettingsTest {
         assertNotNull(artistRule)
         assertEquals("Queen", artistRule?.targetName)
         assertEquals(EqualizerTargetType.ARTIST, artistRule?.targetType)
+
+        // Test with sourceRule to inherit active custom settings
+        val activeCustomRule =
+            DynamicEqualizerRule(
+                targetType = EqualizerTargetType.ARTIST,
+                targetKey = "queen",
+                targetName = "Queen",
+                bandCount = 6,
+                bandGainsDb = listOf(5f, 3f, 1f, -1f, 2f, 4f),
+                presetName = "CustomProfile",
+            )
+        val songRuleWithSource =
+            createRuleForTarget(
+                targetType = EqualizerTargetType.SONG,
+                track = track,
+                settings = settings,
+                sourceRule = activeCustomRule,
+            )
+        assertNotNull(songRuleWithSource)
+        assertEquals(6, songRuleWithSource?.bandCount)
+        assertEquals(listOf(5f, 3f, 1f, -1f, 2f, 4f), songRuleWithSource?.bandGainsDb)
+        assertEquals("CustomProfile", songRuleWithSource?.presetName)
     }
 
     @Test

@@ -103,15 +103,27 @@ object MetadataFetcher {
 
     // --- L1: artwork / JSON primitives (kept accessible) ---
 
-    fun normalizeItunesArtwork(artworkUrl100: String?): String? {
+    fun normalizeItunesArtwork(
+        artworkUrl100: String?,
+        dimension: Int = 600,
+    ): String? {
         if (artworkUrl100.isNullOrBlank()) return null
-        return artworkUrl100.replace("100x100bb", "1200x1200bb")
+        return artworkUrl100.replace("100x100bb", "${dimension}x${dimension}bb")
     }
 
     fun pickCoverUrl(
         coverXl: String?,
         coverBig: String?,
     ): String? = coverXl?.ifBlank { null } ?: coverBig?.ifBlank { null }
+
+    fun pickTrackCoverUrl(
+        coverMedium: String?,
+        coverBig: String?,
+        coverXl: String?,
+    ): String? =
+        coverMedium?.ifBlank { null }
+            ?: coverBig?.ifBlank { null }
+            ?: coverXl?.ifBlank { null }
 
     fun getJson(
         url: String,
@@ -178,9 +190,10 @@ object MetadataFetcher {
             albumObj?.optString("title")?.ifBlank { null }
                 ?: if (requireTitleArtist) "" else defaultAlbum
         val cover =
-            pickCoverUrl(
-                albumObj?.optString("cover_xl"),
+            pickTrackCoverUrl(
+                albumObj?.optString("cover_medium"),
                 albumObj?.optString("cover_big"),
+                albumObj?.optString("cover_xl"),
             )
         val durationSec = optLong("duration", defaultDurationSec)
         return TrackIdentity(
@@ -202,7 +215,7 @@ object MetadataFetcher {
             title = optString("trackName", defaultTitle),
             artist = optString("artistName", defaultArtist),
             album = optString("collectionName", defaultAlbum),
-            artworkUri = normalizeItunesArtwork(optString("artworkUrl100")),
+            artworkUri = normalizeItunesArtwork(optString("artworkUrl100"), dimension = 300),
             durationMs = optLong("trackTimeMillis", 180000L),
             trackNumber = encodeAlbumTrack(optInt("trackNumber", 0), optInt("discNumber", 0)),
         )

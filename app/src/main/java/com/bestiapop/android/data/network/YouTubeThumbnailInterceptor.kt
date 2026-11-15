@@ -1,18 +1,25 @@
 package com.bestiapop.android.data.network
 
 import coil.intercept.Interceptor
+import coil.request.ErrorResult
 import coil.request.ImageResult
 import coil.request.SuccessResult
+import coil.size.Dimension
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Coil interceptor that automatically upgrades YouTube thumbnail URLs to the highest available resolution
- * (maxresdefault.jpg 1920x1080 -> sddefault.jpg 640x480 -> hqdefault.jpg 480x360).
+ * Coil interceptor that automatically manages YouTube thumbnail resolutions.
  *
- * Confirmed highest available resolutions are cached per videoId to eliminate repeated 404 round trips.
+ * For small list/grid items (dimensions <= 480px), requests `hqdefault.jpg` (480x360) directly.
+ * This eliminates wasteful 1080p downloads (~1MB) and repeated 404 round trips for list icons.
+ *
+ * For large views (heroes, full-screen player), probes higher resolutions
+ * (maxresdefault.jpg 1920x1080 -> sddefault.jpg 640x480 -> hqdefault.jpg 480x360)
+ * and caches missing resolutions to prevent redundant 404 calls.
  */
 class YouTubeThumbnailInterceptor : Interceptor {
     private val bestUrlCache = ConcurrentHashMap<String, String>()
+    private val missingMaxResVideoIds = ConcurrentHashMap.newKeySet<String>()
 
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
         val request = chain.request
@@ -30,13 +37,34 @@ class YouTubeThumbnailInterceptor : Interceptor {
             bestUrlCache.remove(videoId)
         }
 
-        // Try maxresdefault first (1920x1080)
-        val maxResUrl = "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg"
-        val maxResRequest = request.newBuilder().data(maxResUrl).build()
-        val maxResResult = chain.proceed(maxResRequest)
-        if (maxResResult is SuccessResult) {
-            bestUrlCache[videoId] = maxResUrl
-            return maxResResult
+        val size = chain.size
+        val widthPx = (size.width as? Dimension.Pixels)?.px
+        val heightPx = (size.height as? Dimension.Pixels)?.px
+        val isSmallThumbnail = widthPx != null && heightPx != null && widthPx <= 480 && heightPx <= 480
+
+        if (isSmallThumbnail) {
+            val hqUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            bestUrlCache[videoId] = hqUrl
+            if (url == hqUrl) {
+                return chain.proceed(request)
+            }
+            val hqRequest = request.newBuilder().data(hqUrl).build()
+            val hqResult = chain.proceed(hqRequest)
+            return if (hqResult is SuccessResult) hqResult else chain.proceed(request)
+        }
+
+        // For large displays / hero views: try maxresdefault first if not previously 404'd
+        if (!missingMaxResVideoIds.contains(videoId)) {
+            val maxResUrl = "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg"
+            val maxResRequest = request.newBuilder().data(maxResUrl).build()
+            val maxResResult = chain.proceed(maxResRequest)
+            if (maxResResult is SuccessResult) {
+                bestUrlCache[videoId] = maxResUrl
+                return maxResResult
+            }
+            if (maxResResult is ErrorResult) {
+                missingMaxResVideoIds.add(videoId)
+            }
         }
 
         // Try sddefault next (640x480)

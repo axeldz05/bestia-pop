@@ -63,6 +63,39 @@ class TrackMatchKeysTest {
     }
 
     @Test
+    fun ensureCapacity_scalesCacheForLargeLibrariesAndClamps() {
+        TrackMatchKeys.clearCaches()
+        assertEquals(TrackMatchKeys.DEFAULT_CACHE_CAPACITY, TrackMatchKeys.currentNormalizeCacheCapacity)
+        assertEquals(TrackMatchKeys.DEFAULT_CACHE_CAPACITY, TrackMatchKeys.currentCandidateKeysCacheCapacity)
+
+        TrackMatchKeys.ensureCapacity(3_000)
+        assertEquals(9_000, TrackMatchKeys.currentNormalizeCacheCapacity)
+        assertEquals(9_000, TrackMatchKeys.currentCandidateKeysCacheCapacity)
+
+        // Beyond ceiling: clamped to MAX_CACHE_CEILING
+        TrackMatchKeys.ensureCapacity(60_000)
+        assertEquals(TrackMatchKeys.MAX_CACHE_CEILING, TrackMatchKeys.currentNormalizeCacheCapacity)
+        assertEquals(TrackMatchKeys.MAX_CACHE_CEILING, TrackMatchKeys.currentCandidateKeysCacheCapacity)
+
+        // clearCaches resets to default capacity
+        TrackMatchKeys.clearCaches()
+        assertEquals(TrackMatchKeys.DEFAULT_CACHE_CAPACITY, TrackMatchKeys.currentNormalizeCacheCapacity)
+        assertEquals(TrackMatchKeys.DEFAULT_CACHE_CAPACITY, TrackMatchKeys.currentCandidateKeysCacheCapacity)
+    }
+
+    @Test
+    fun buildLibraryIndex_automaticallyScalesCacheForLargeLibraries() {
+        TrackMatchKeys.clearCaches()
+        val songs = (1..1500).map { i -> song(i.toLong(), "Song $i", "Artist $i") }
+        TrackMatchKeys.buildLibraryIndex(songs)
+
+        assertTrue(TrackMatchKeys.currentNormalizeCacheCapacity >= 4500)
+        assertTrue(TrackMatchKeys.currentCandidateKeysCacheCapacity >= 4500)
+        assertTrue(TrackMatchKeys.candidateKeysCacheSize >= 1500)
+        TrackMatchKeys.clearCaches()
+    }
+
+    @Test
     fun lookupLocalSong_matchesWithoutTildes() {
         val library = listOf(song(2, "La Canción", "José"))
         val found =

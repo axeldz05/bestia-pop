@@ -59,4 +59,20 @@ class PhoneticMatchHelperTest {
         org.junit.Assert.assertFalse(PhoneticMatchHelper.matchesPhonetically("hello", ""))
         org.junit.Assert.assertFalse(PhoneticMatchHelper.matchesPhonetically("completely unrelated", "Guns N' Roses"))
     }
+
+    @Test
+    fun matchesFuzzyToken_prefixAndDistanceRules() {
+        // Target starts with query prefix (length >= 3)
+        assertTrue(PhoneticMatchHelper.matchesFuzzyToken("beatl", "beatles"))
+        assertTrue(PhoneticMatchHelper.matchesFuzzyToken("ther", "therapy"))
+
+        // Query starting with a short word should NOT match that short word
+        org.junit.Assert.assertFalse(PhoneticMatchHelper.matchesFuzzyToken("therapy", "the"))
+        org.junit.Assert.assertFalse(PhoneticMatchHelper.matchesFuzzyToken("consequence", "con"))
+
+        // Typo tolerance
+        assertTrue(PhoneticMatchHelper.matchesFuzzyToken("nirvaa", "nirvana"))
+        assertTrue(PhoneticMatchHelper.matchesFuzzyToken("piggy", "peggy"))
+        assertTrue(PhoneticMatchHelper.matchesFuzzyToken("dane", "dance"))
+    }
 }

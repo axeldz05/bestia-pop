@@ -438,6 +438,7 @@ class MusicPlayerViewModel(
     private val libraryLookupIndex: StateFlow<LibraryLookupIndex> =
         rawSongs
             .map { songs ->
+                TrackMatchKeys.ensureCapacity(songs.size)
                 val byId = HashMap<Long, Song>(songs.size)
                 val allByMatchKey = HashMap<String, Song>(songs.size)
                 val localByMatchKey = HashMap<String, Song>(songs.size)
@@ -532,6 +533,7 @@ class MusicPlayerViewModel(
             onResetHomeExternal = {
                 catalogInspectionCoordinator.clearSelectedCollection()
                 catalogSearchCoordinator.setDraft("")
+                catalogSearchCoordinator.cancelSearch()
             },
             onOpenListenBrainzPlaylist = { listenBrainzIntegrationCoordinator.openListenBrainzPlaylist(it) },
             onOpenCfRecommendations = { openCfRecommendations() },
@@ -609,11 +611,9 @@ class MusicPlayerViewModel(
         if (query.isBlank()) {
             emptyList()
         } else {
-            getLibrarySongsUseCase.execute(
+            getLibrarySongsUseCase.filterSongsWithRelevance(
                 songs = songs,
                 query = query,
-                sortOption = SortOption.TITLE,
-                sortDirection = SortDirection.ASC,
                 haystackById = haystackById,
             )
         }
@@ -1529,6 +1529,14 @@ class MusicPlayerViewModel(
                 if (songs.isNotEmpty()) {
                     val genres = songs.map { it.genre }.filter { it.isNotBlank() && it != Song.UNKNOWN_GENRE }
                     genreTaxonomyRepository.resolveUnknownGenres(genres)
+                }
+            }
+        }
+
+        viewModelScope.launch(Dispatchers.Default) {
+            rawSongs.collectLatest { songs ->
+                if (songs.isNotEmpty()) {
+                    getLibrarySongsUseCase.getOrBuildHaystack(songs)
                 }
             }
         }
@@ -3172,6 +3180,10 @@ class MusicPlayerViewModel(
         catalogSearchCoordinator.search(query, filters, saveToRecent)
     }
 
+    fun cancelCatalogSearch(clearResults: Boolean = true) {
+        catalogSearchCoordinator.cancelSearch(clearResults)
+    }
+
     fun searchOnlineCatalog(query: String) {
         searchCatalog(query)
     }
@@ -3222,6 +3234,7 @@ class MusicPlayerViewModel(
         coverUrl: String? = null,
         albumId: String = "",
         fromNestedParent: Boolean = false,
+        sourceTrack: TrackMeta? = null,
     ) {
         commitActiveSearchToHistory()
         val localAlbum = findMatchingLocalAlbum(title, artist)
@@ -3232,6 +3245,7 @@ class MusicPlayerViewModel(
             artist = effectiveArtist,
             coverUrl = effectiveCover,
             albumId = albumId,
+            sourceTrack = sourceTrack,
         )
         if (localAlbum != null) {
             openLibraryAlbum(localAlbum.name, fromNestedParent = fromNestedParent)

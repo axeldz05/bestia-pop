@@ -38,7 +38,11 @@ class ReorderDragModifiers(
     val rowModifier: Modifier,
     val handleModifier: Modifier?,
     val isDragging: Boolean = false,
-)
+) {
+    companion object {
+        val NONE = ReorderDragModifiers(rowModifier = Modifier, handleModifier = null, isDragging = false)
+    }
+}
 
 /**
  * State holding container bounds and the associated [LazyListState] for auto-scrolling
@@ -114,6 +118,10 @@ fun rememberVerticalReorderDrag(
     onDragStateChanged: ((Boolean) -> Unit)? = null,
     onReorder: ((from: Int, to: Int) -> Unit)?,
 ): ReorderDragModifiers {
+    if (!enabled || onReorder == null || reorderCount <= 1) {
+        return ReorderDragModifiers.NONE
+    }
+
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var isDragging by remember { mutableStateOf(false) }
     var rowHeightPx by remember { mutableIntStateOf(0) }
@@ -121,7 +129,6 @@ fun rememberVerticalReorderDrag(
     var handleCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     val measured = Modifier.onSizeChanged { rowHeightPx = it.height }
-    val isDragActive = enabled && onReorder != null && reorderCount > 1
 
     val currentOnReorder by rememberUpdatedState(onReorder)
     val currentIndex by rememberUpdatedState(index)
@@ -167,74 +174,66 @@ fun rememberVerticalReorderDrag(
     }
 
     val rowModifier =
-        if (isDragActive) {
-            measured
-                .zIndex(if (isDragging) 10f else 0f)
-                .graphicsLayer {
-                    shadowElevation = if (isDragging) elevationPx else 0f
-                }.offset { IntOffset(0, dragOffsetY.roundToInt()) }
-        } else {
-            measured
-        }
+        measured
+            .zIndex(if (isDragging) 10f else 0f)
+            .graphicsLayer {
+                shadowElevation = if (isDragging) elevationPx else 0f
+            }.offset { IntOffset(0, dragOffsetY.roundToInt()) }
 
     val handleModifier =
-        if (isDragActive) {
-            Modifier
-                .onGloballyPositioned { handleCoordinates = it }
-                .pointerInput(isDragActive) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        down.consume()
-                        val pinHandle = pinnableContainer?.pin()
-                        isDragging = true
-                        currentOnDragStateChanged?.invoke(true)
-                        dragOffsetY = 0f
-                        currentScrollSpeedPxPerSecond = 0f
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) {
-                                    val rowPx = rowHeightPx.takeIf { it > 0 }?.toFloat() ?: fallbackRowPx
-                                    val deltaSlots = (dragOffsetY / rowPx).roundToInt()
-                                    val to = (currentIndex + deltaSlots).coerceIn(0, currentReorderCount - 1)
-                                    if (to != currentIndex) {
-                                        currentOnReorder?.invoke(currentIndex, to)
-                                    }
-                                    change.consume()
-                                    break
+        Modifier
+            .onGloballyPositioned { handleCoordinates = it }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    down.consume()
+                    val pinHandle = pinnableContainer?.pin()
+                    isDragging = true
+                    currentOnDragStateChanged?.invoke(true)
+                    dragOffsetY = 0f
+                    currentScrollSpeedPxPerSecond = 0f
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                val rowPx = rowHeightPx.takeIf { it > 0 }?.toFloat() ?: fallbackRowPx
+                                val deltaSlots = (dragOffsetY / rowPx).roundToInt()
+                                val to = (currentIndex + deltaSlots).coerceIn(0, currentReorderCount - 1)
+                                if (to != currentIndex) {
+                                    currentOnReorder?.invoke(currentIndex, to)
                                 }
-                                val deltaY = change.positionChange().y
-                                dragOffsetY += deltaY
                                 change.consume()
-
-                                val container = reorderListState?.containerCoordinates
-                                val handle = handleCoordinates
-                                if (container != null && container.isAttached && handle != null && handle.isAttached) {
-                                    val pointerInContainer = container.localPositionOf(handle, change.position)
-                                    currentScrollSpeedPxPerSecond =
-                                        calculateAutoScrollSpeedPxPerSecond(
-                                            pointerY = pointerInContainer.y,
-                                            containerHeight = container.size.height.toFloat(),
-                                            edgeZonePx = edgeZonePx,
-                                            maxSpeedPxPerSecond = maxSpeedPxPerSecond,
-                                        )
-                                } else {
-                                    currentScrollSpeedPxPerSecond = 0f
-                                }
+                                break
                             }
-                        } finally {
-                            currentScrollSpeedPxPerSecond = 0f
-                            dragOffsetY = 0f
-                            isDragging = false
-                            currentOnDragStateChanged?.invoke(false)
-                            pinHandle?.release()
+                            val deltaY = change.positionChange().y
+                            dragOffsetY += deltaY
+                            change.consume()
+
+                            val container = reorderListState?.containerCoordinates
+                            val handle = handleCoordinates
+                            if (container != null && container.isAttached && handle != null && handle.isAttached) {
+                                val pointerInContainer = container.localPositionOf(handle, change.position)
+                                currentScrollSpeedPxPerSecond =
+                                    calculateAutoScrollSpeedPxPerSecond(
+                                        pointerY = pointerInContainer.y,
+                                        containerHeight = container.size.height.toFloat(),
+                                        edgeZonePx = edgeZonePx,
+                                        maxSpeedPxPerSecond = maxSpeedPxPerSecond,
+                                    )
+                            } else {
+                                currentScrollSpeedPxPerSecond = 0f
+                            }
                         }
+                    } finally {
+                        currentScrollSpeedPxPerSecond = 0f
+                        dragOffsetY = 0f
+                        isDragging = false
+                        currentOnDragStateChanged?.invoke(false)
+                        pinHandle?.release()
                     }
                 }
-        } else {
-            null
-        }
+            }
 
     return ReorderDragModifiers(rowModifier, handleModifier, isDragging)
 }

@@ -58,12 +58,16 @@ object SearchQueryParser {
             RegexOption.IGNORE_CASE,
         )
 
-    // Single decade pattern: "los 80", "80s", "70's", "años 70", "del 80", "2000s", "los 2000"
-    private val SINGLE_DECADE_REGEX =
+    // Single decade with prefix or suffix: "los 80", "80s", "70's", "años 70", "del 80"
+    private val PREFIXED_OR_SUFFIXED_DECADE_REGEX =
         Regex(
-            """\b(?:(?:de\s+los|los|del|anos|años)\s+)?(50|60|70|80|90|00|10|20)(?:'s|s)?\b""",
+            """\b(?:(?:de\s+los|los|del|anos|años)\s+(50|60|70|80|90|00|10|20)(?:'s|s)?|(50|60|70|80|90|00|10|20)(?:'s|s))\b""",
             RegexOption.IGNORE_CASE,
         )
+
+    // Standalone decade number when the entire query is just 2 digits: "70", "80"
+    private val STANDALONE_DECADE_REGEX =
+        Regex("""^(50|60|70|80|90|00|10|20)$""")
 
     // 2000 decade expressions: "2000", "2000s", "los 2000", "anos 2000", "años 2000", "dos mil"
     private val YEAR_2000_DECADE_REGEX =
@@ -129,14 +133,23 @@ object SearchQueryParser {
             }
         }
 
-        // 5. Check single decades: "70s", "los 80", "90", "del 70"
-        SINGLE_DECADE_REGEX.findAll(working).forEach { match ->
-            val digits = match.groupValues[1]
+        // 5. Check single decades: "70s", "los 80", "del 70", or standalone "70"
+        PREFIXED_OR_SUFFIXED_DECADE_REGEX.findAll(working).forEach { match ->
+            val digits = match.groupValues[1].ifEmpty { match.groupValues[2] }
             val decadeRange = parse2DigitDecade(digits)
             if (decadeRange != null) {
-                // If isolated or preceded by decade markers, treat as decade
                 ranges.add(decadeRange)
                 working = working.replaceRange(match.range, " ")
+            }
+        }
+        if (ranges.isEmpty()) {
+            STANDALONE_DECADE_REGEX.matchEntire(working.trim())?.let { match ->
+                val digits = match.groupValues[1]
+                val decadeRange = parse2DigitDecade(digits)
+                if (decadeRange != null) {
+                    ranges.add(decadeRange)
+                    working = ""
+                }
             }
         }
 

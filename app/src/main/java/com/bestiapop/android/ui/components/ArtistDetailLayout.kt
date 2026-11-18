@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +106,8 @@ fun ArtistDetailLayout(
             }
             return
         }
+
+        val downloadIndex = remember(activeDownloads) { activeDownloads.buildUiIndex() }
 
         LazyColumn(
             state = listState,
@@ -313,7 +316,7 @@ fun ArtistDetailLayout(
                     items = onlineTopTracks,
                     key = { index, it -> "online-top-${it.trackNumber}-${it.identity.artist}-${it.identity.title}-$index" },
                 ) { _, candidate ->
-                    val activeDownload = activeDownloads.findUiDownloadByTrack(candidate.artist, candidate.title)
+                    val activeDownload = downloadIndex[candidate]
                     val isPlaying = isCurrentPlaying(currentItem, candidate.identity.artist, candidate.identity.title)
                     val trackStatus = actions.getTrackStatus(candidate)
                     Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {

@@ -29,7 +29,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 
-internal const val LIBRARY_SEARCH_DEBOUNCE_MS = 75L
+internal const val LIBRARY_SEARCH_DEBOUNCE_MS = 25L
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryProjectionState internal constructor(
@@ -197,6 +197,26 @@ class LibraryProjectionState internal constructor(
             sortCriteria,
         ) { songList, sort ->
             useCase.execute(songList, query = "", sortOption = sort.option, sortDirection = sort.direction)
+        }.flowOn(projectionDispatcher)
+            .stateInUi(scope, emptyList())
+
+    val unfilteredAlbums: StateFlow<List<Album>> =
+        combine(
+            unfilteredSongs,
+            overridesByAlbum,
+            sortCriteria,
+        ) { songList, overrides, sort ->
+            useCase.extractAlbums(songList, overrides, sort.option, sort.direction)
+        }.flowOn(projectionDispatcher)
+            .stateInUi(scope, emptyList())
+
+    val unfilteredArtists: StateFlow<List<Artist>> =
+        combine(
+            unfilteredSongs,
+            artistPhotos,
+            sortCriteria,
+        ) { songList, photos, sort ->
+            useCase.extractArtists(songList, photos, sort.option, sort.direction)
         }.flowOn(projectionDispatcher)
             .stateInUi(scope, emptyList())
 

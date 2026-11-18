@@ -188,24 +188,105 @@ fun PreviewPlayPauseButton(
     }
 }
 
+/**
+ * O(1) indexed lookup structure for active downloads across visible track lists.
+ * Eliminates O(N*M) list iterations and repeated match hash computations on every download progress tick.
+ */
+class ActiveDownloadsUiIndex internal constructor(
+    private val keyMap: Map<String, ActiveDownload>,
+) {
+    val isEmpty: Boolean get() = keyMap.isEmpty()
+
+    /** Level 2: O(1) download lookup using unified [TrackMeta] container without decompression. */
+    operator fun get(meta: TrackMeta): ActiveDownload? {
+        if (keyMap.isEmpty()) return null
+        val primaryKey = TrackMatchKeys.downloadIdFor(meta)
+        if (primaryKey.isEmpty()) return null
+        keyMap[primaryKey]?.let { return it }
+        val variants = TrackMatchKeys.downloadIdVariantsFor(meta)
+        for (v in variants) {
+            keyMap[v]?.let { return it }
+        }
+        return null
+    }
+
+    /** Level 1: O(1) download lookup using primitive artist and title strings. */
+    operator fun get(
+        artist: String,
+        title: String,
+    ): ActiveDownload? {
+        if (keyMap.isEmpty()) return null
+        val primaryKey = TrackMatchKeys.downloadIdFor(artist, title)
+        if (primaryKey.isEmpty()) return null
+        keyMap[primaryKey]?.let { return it }
+        val variants = TrackMatchKeys.downloadIdVariantsFor(artist, title)
+        for (v in variants) {
+            keyMap[v]?.let { return it }
+        }
+        return null
+    }
+
+    companion object {
+        val EMPTY = ActiveDownloadsUiIndex(emptyMap())
+    }
+}
+
+/** Level 1/2: Pre-indexes an active downloads list into an O(1) lookup structure. */
+fun List<ActiveDownload>.buildUiIndex(): ActiveDownloadsUiIndex {
+    if (isEmpty()) return ActiveDownloadsUiIndex.EMPTY
+    val map = HashMap<String, ActiveDownload>(size * 6)
+    for (download in this) {
+        if (download.id.isNotBlank()) {
+            map.putIfAbsent(download.id, download)
+        }
+        val canonKey = TrackMatchKeys.downloadIdFor(download)
+        if (canonKey.isNotBlank()) {
+            map.putIfAbsent(canonKey, download)
+            val variants = TrackMatchKeys.downloadIdVariantsFor(download)
+            for (v in variants) {
+                map.putIfAbsent(v, download)
+            }
+        }
+        val displayTitle = download.titleOverride?.takeIf { it.isNotBlank() }
+        if (displayTitle != null) {
+            val displayKey = TrackMatchKeys.downloadIdFor(download.artist, displayTitle)
+            if (displayKey.isNotBlank()) {
+                map.putIfAbsent(displayKey, download)
+                val displayVariants = TrackMatchKeys.downloadIdVariantsFor(download.artist, displayTitle)
+                for (v in displayVariants) {
+                    map.putIfAbsent(v, download)
+                }
+            }
+        }
+        val lookup = download.lookupIdentity
+        if (lookup != null) {
+            val lookupKey = TrackMatchKeys.downloadIdFor(lookup)
+            if (lookupKey.isNotBlank()) {
+                map.putIfAbsent(lookupKey, download)
+                val lookupVariants = TrackMatchKeys.downloadIdVariantsFor(lookup)
+                for (v in lookupVariants) {
+                    map.putIfAbsent(v, download)
+                }
+            }
+        }
+    }
+    return ActiveDownloadsUiIndex(map)
+}
+
 /** L1 UI lookup by artist+title (claim ownership remains in ProcessDownloadCoordinator). */
 fun List<ActiveDownload>.findUiDownloadByTrack(
     artist: String,
     title: String,
 ): ActiveDownload? {
-    val key = TrackMatchKeys.downloadIdFor(artist, title)
-    if (key.isEmpty()) return null
-    val variants = TrackMatchKeys.downloadIdVariantsFor(artist, title)
-    find { it.id in variants }?.let { return it }
-    return find { download ->
-        val displayTitle = download.titleOverride?.takeIf { it.isNotBlank() } ?: download.title
-        TrackMatchKeys.downloadIdFor(download.artist, displayTitle) == key ||
-            TrackMatchKeys.downloadIdFor(download.artist, download.title) == key
-    }
+    if (isEmpty()) return null
+    return buildUiIndex()[artist, title]
 }
 
 /** Level 2: UI lookup directly using [TrackMeta] without unpacking artist and title primitives. */
-fun List<ActiveDownload>.findUiDownloadByTrack(meta: TrackMeta): ActiveDownload? = findUiDownloadByTrack(meta.artist, meta.title)
+fun List<ActiveDownload>.findUiDownloadByTrack(meta: TrackMeta): ActiveDownload? {
+    if (isEmpty()) return null
+    return buildUiIndex()[meta]
+}
 
 /** Level 1: Aggregate download state and progress for album collections. */
 data class ActiveAlbumDownloadProgress(

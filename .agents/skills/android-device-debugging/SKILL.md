@@ -1,24 +1,97 @@
 ---
 name: android-device-debugging
 description: >-
-  Guía y catálogo de comandos para depurar en dispositivos Android físicos conectados por USB.
-  Incluye consideraciones de energía (Doze/USB), diagnóstico de memoria (PSS/LMK/exit-info),
-  inspección de servicios/notificaciones, y simulación de interacción (input/recents/swipe).
+  Guía y catálogo de comandos para depurar en dispositivos Android físicos (USB y Wi-Fi inalámbrico).
+  Incluye configuración con .env, consideraciones de energía (Doze/USB vs Wi-Fi), diagnóstico de memoria
+  (PSS/LMK/exit-info), inspección de servicios/notificaciones, y simulación de interacción (input/recents/swipe).
 ---
 
-# BestiaPop — Depuración en Dispositivo Físico Conectado por USB
+# BestiaPop — Depuración en Dispositivo Físico (USB y Wi-Fi Inalámbrico)
 
-Guía práctica y comandos probados para investigar rendimiento, consumo de memoria, ciclo de vida de servicios y comportamiento en segundo plano directamente en un dispositivo Android real.
+Guía práctica y comandos probados para investigar rendimiento, consumo de memoria, ciclo de vida de servicios y comportamiento en segundo plano directamente en un dispositivo Android real, ya sea conectado por cable USB o por Wi-Fi (Depuración Inalámbrica de Android 11+ o modo TCP/IP clásico).
 
 ---
 
-## 1. Consideraciones de Dispositivo Conectado por USB
+## 1. Conexión y Depuración por Wi-Fi (Sin Cables)
+
+Tanto el script canónico `./install.sh` como las herramientas de soporte (`scripts/adb-wifi-discover.py`) integran soporte para depuración inalámbrica con auto-detección y lectura de credenciales desde `.env`.
+
+### A. Configuración en `.env` (en la raíz del repositorio)
+El archivo `.env` está en `.gitignore` y permite fijar o actualizar los datos del dispositivo para evitar escribirlos en cada comando:
+
+```env
+ANDROID IP: 192.168.0.12
+ANDROID PORT: 46635
+WIFI DEBUGGING CODE: 497605
+```
+*(También se admiten formatos estándar `ANDROID_IP=192.168.0.12`, `ANDROID_PORT=46635` y `WIFI_DEBUGGING_CODE=497605`).*
+
+### B. Comandos rápidos de conexión y despliegue por Wi-Fi
+- **Conectar solo para depurar (sin compilar ni instalar):**
+  ```bash
+  ./install.sh --connect-only
+  ```
+  Lee la IP y el puerto desde `.env` automáticamente. Si el puerto cambió, auto-descubre el nuevo puerto activo en el dispositivo.
+
+- **Conectar a una IP específica manualmente:**
+  ```bash
+  ./install.sh --connect-only 192.168.0.12
+  ```
+
+- **Desplegar e instalar directamente por Wi-Fi:**
+  ```bash
+  ./install.sh --wifi
+  # o para release:
+  ./install.sh --release --wifi
+  ```
+
+- **Vincular por primera vez (Android 11+):**
+  1. En el teléfono: *Ajustes > Opciones de desarrollador > Depuración inalámbrica > Vincular dispositivo con código*.
+  2. Con el modal abierto en pantalla, si `.env` tiene el puerto de vinculación y el código:
+     ```bash
+     ./install.sh --pair
+     ```
+  3. O pasando los parámetros manualmente:
+     ```bash
+     ./install.sh --pair 192.168.0.12:45063 497605
+     ```
+  *(Nota: La vinculación se hace una sola vez por PC. Después de vincular, se usa el puerto de conexión principal).*
+
+- **Conexión directa vía ADB (sin `./install.sh`):**
+  ```bash
+  adb connect 192.168.0.12:46635
+  ```
+
+### C. Por qué se desconecta el Wi-Fi y por qué cambia el puerto
+1. **Puertos efímeros dinámicos en Android 11+:**
+   - Cada vez que se desactiva y vuelve a activar la "Depuración inalámbrica", se reinicia el teléfono o se reconecta a la red Wi-Fi, Android asigna un nuevo puerto aleatorio (rango 30000–50000).
+   - El puerto que muestra la ventana de vinculación (código de 6 dígitos) es **exclusivo para emparejar** y solo dura mientras el diálogo esté abierto en el teléfono. El puerto para conectar y depurar es el que figura en la pantalla principal de *Depuración inalámbrica*.
+   - Si el puerto cambia, actualizar `ANDROID PORT: <nuevo_puerto>` en `.env` o correr `./install.sh --connect-only` para que `adb-wifi-discover.py` resuelva el puerto abierto.
+2. **Suspensión de radio Wi-Fi y pantalla bloqueada:**
+   - En Wi-Fi (sin cable de carga), Android puede reducir la energía de la antena Wi-Fi tras unos minutos de pantalla apagada si no hay transferencia activa, provocando que ADB se desconecte (`connection reset` o `offline`).
+   - Si necesitás depurar sesiones prolongadas con pantalla apagada, podés mantener el teléfono enchufado a un cargador de pared común (sin USB de PC) o activar *Pantalla activa durante la carga* en Opciones de desarrollador.
+3. **Múltiples conexiones / dispositivos fantasma (`more than one device/emulator`):**
+   - Si ADB se desconectó y reconectó, pueden quedar registros mDNS duplicados (`adb-xxx._adb-tls-connect._tcp`).
+   - Para limpiar todas las sesiones colgadas:
+     ```bash
+     adb disconnect
+     ./install.sh --connect-only
+     ```
+   - O seleccionar explícitamente el dispositivo destino:
+     ```bash
+     export ANDROID_SERIAL="192.168.0.12:46635"
+     ```
+
+---
+
+## 2. Consideraciones de Energía: USB vs Wi-Fi (Doze y Standby)
 
 > [!WARNING]
-> **Android no suspende igual cuando está conectado a USB:**
-> Al recibir alimentación por USB (`BATTERY_STATUS_CHARGING`), Android **desactiva el modo Doze profundo y relaja las restricciones de ahorro de energía**. Una tarea en segundo plano puede parecer funcionar sin problemas mientras el cable está conectado, pero ser terminada por el sistema minutos después de desconectarlo.
+> **Diferencia crítica entre USB y Wi-Fi en reposo:**
+> - **Conectado por USB:** El dispositivo recibe alimentación (`BATTERY_STATUS_CHARGING`), lo que **desactiva el modo Doze profundo y relaja las restricciones de ahorro de energía**.
+> - **Conectado por Wi-Fi (en batería):** El dispositivo entra a Doze profundo y suspende tareas en segundo plano de manera natural cuando la pantalla se apaga. Esto lo convierte en el mejor entorno para probar la estabilidad real de `MusicService`.
 
-### Simular estado de batería desconectada sin desenchufar el cable:
+### Simular Doze forzado (útil tanto en USB como en Wi-Fi):
 ```bash
 # 1. Simular que el dispositivo está desconectado de la corriente
 adb shell dumpsys battery unplug
@@ -38,7 +111,9 @@ adb shell dumpsys battery reset
 
 ---
 
-## 2. Diagnóstico de Memoria y Rendimiento
+## 3. Diagnóstico de Memoria y Rendimiento
+
+*(Funciona idéntico vía USB o Wi-Fi)*
 
 ### A. Inspección en vivo de memoria (PSS / RSS / Dalvik / Native)
 ```bash
@@ -63,7 +138,7 @@ adb shell dumpsys activity exit-info com.bestiapop.android
 
 ---
 
-## 3. Inspección de Servicios, Foreground y Notificaciones
+## 4. Inspección de Servicios, Foreground y Notificaciones
 
 ### A. Verificar si quedan servicios activos en segundo plano
 ```bash
@@ -84,7 +159,7 @@ adb shell dumpsys activity recents | grep -E "Recent #|bestiapop" -A 1 -B 1
 
 ---
 
-## 4. Simulación de Interacción y Gestor de Tareas (Input / UI)
+## 5. Simulación de Interacción y Gestor de Tareas (Input / UI)
 
 ### A. Botones físicos y multimedia
 ```bash
@@ -130,7 +205,7 @@ adb shell cat /sdcard/screen.xml | grep -o 'content-desc="[^"]*"'
 
 ---
 
-## 5. Logcat Filtrado y Efectivo
+## 6. Logcat Filtrado y Efectivo
 
 ```bash
 # Logs canónicos de BestiaPop (reproducción, ciclo de vida, runtime y caídas)
@@ -145,7 +220,17 @@ adb logcat -c
 
 ---
 
-## 6. Reglas Obligatorias al Operar con Dispositivo
+## 7. Transición Rápida USB → Wi-Fi (Modo TCP/IP clásico)
+
+Si en algún momento conectás el teléfono por cable USB y querés pasarlo a Wi-Fi en el puerto estándar 5555:
+```bash
+./install.sh --tcpip
+```
+Esto activa el modo TCP/IP (puerto 5555), auto-detecta la IP Wi-Fi del celular y se conecta automáticamente. Luego podés desconectar el cable y operar por Wi-Fi sin puertos dinámicos.
+
+---
+
+## 8. Reglas Obligatorias al Operar con Dispositivo
 
 1. **Instalación:** Desplegar siempre con `./install.sh` (o `./install.sh --release`).
 2. **Preservación de datos:** Nunca ejecutar `adb uninstall`, `pm clear` ni borrar las bases de datos de Room o preferencias del usuario.

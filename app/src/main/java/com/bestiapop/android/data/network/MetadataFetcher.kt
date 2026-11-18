@@ -1459,58 +1459,160 @@ object MetadataFetcher {
         return titleMatch
     }
 
+    internal fun <T> selectBestMatchingAlbum(
+        candidates: List<T>,
+        targetTitle: String,
+        targetArtist: String,
+        artistAlias: String? = null,
+        sourceTrack: TrackMeta? = null,
+        titleExtractor: (T) -> String,
+        artistExtractor: (T) -> String,
+    ): T? {
+        if (candidates.isEmpty()) return null
+
+        val matching =
+            candidates.filter { candidate ->
+                isAlbumMatching(
+                    candidateTitle = titleExtractor(candidate),
+                    candidateArtist = artistExtractor(candidate),
+                    targetTitle = targetTitle,
+                    targetArtist = targetArtist,
+                    artistAlias = artistAlias,
+                )
+            }
+
+        if (matching.isEmpty()) return null
+        if (matching.size == 1) return matching[0]
+
+        // Multiple candidates match: disambiguate based on markers in target vs candidates
+        val normTarget = normalizeTextForComparison(targetTitle)
+        val normTrack = sourceTrack?.title?.let { normalizeTextForComparison(it) }.orEmpty()
+        val targetHasInstrumental =
+            normTarget.contains("instrumental") ||
+                normTarget.contains("karaoke") ||
+                normTarget.contains("acapella") ||
+                normTrack.contains("instrumental") ||
+                normTrack.contains("karaoke") ||
+                normTrack.contains("acapella")
+        val targetHasDeluxe =
+            normTarget.contains("deluxe") ||
+                normTarget.contains("expanded") ||
+                normTrack.contains("deluxe") ||
+                normTrack.contains("expanded")
+
+        var filtered = matching
+
+        // 1. Disambiguate Instrumental / Karaoke / Acapella
+        if (!targetHasInstrumental) {
+            val nonInstrumental =
+                filtered.filterNot {
+                    val t = normalizeTextForComparison(titleExtractor(it))
+                    t.contains("instrumental") || t.contains("karaoke") || t.contains("acapella")
+                }
+            if (nonInstrumental.isNotEmpty()) {
+                filtered = nonInstrumental
+            }
+        } else {
+            val instrumentalOnly =
+                filtered.filter {
+                    val t = normalizeTextForComparison(titleExtractor(it))
+                    t.contains("instrumental") || t.contains("karaoke") || t.contains("acapella")
+                }
+            if (instrumentalOnly.isNotEmpty()) {
+                filtered = instrumentalOnly
+            }
+        }
+
+        if (filtered.size == 1) return filtered[0]
+
+        // 2. Disambiguate Deluxe / Expanded
+        if (!targetHasDeluxe) {
+            val nonDeluxe =
+                filtered.filterNot {
+                    val t = normalizeTextForComparison(titleExtractor(it))
+                    t.contains("deluxe") || t.contains("expanded")
+                }
+            if (nonDeluxe.isNotEmpty()) {
+                filtered = nonDeluxe
+            }
+        } else {
+            val deluxeOnly =
+                filtered.filter {
+                    val t = normalizeTextForComparison(titleExtractor(it))
+                    t.contains("deluxe") || t.contains("expanded")
+                }
+            if (deluxeOnly.isNotEmpty()) {
+                filtered = deluxeOnly
+            }
+        }
+
+        if (filtered.size == 1) return filtered[0]
+
+        // 3. Prefer exact normalized match (cTitle == tTitle)
+        val exactMatch =
+            filtered.firstOrNull {
+                normalizeTextForComparison(titleExtractor(it)) == normTarget
+            }
+        if (exactMatch != null) return exactMatch
+
+        return filtered[0]
+    }
+
     private fun searchDeezerAlbum(
         cleanArtist: String,
         cleanAlbum: String,
         artistAlias: String? = null,
+        sourceTrack: TrackMeta? = null,
     ): Pair<String, String?>? {
         val artistQuery = cleanArtist.trimEnd('.', ' ', '-', ':')
         val query = if (artistQuery.isNotBlank()) "artist:\"$artistQuery\" album:\"$cleanAlbum\"" else "album:\"$cleanAlbum\""
-        var url = endpoint(endpoints.deezerBaseUrl, "search/album?q=${encodeQuery(query)}&limit=5")
+        var url = endpoint(endpoints.deezerBaseUrl, "search/album?q=${encodeQuery(query)}&limit=10")
         var data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
         if ((data == null || data.length() == 0) && !artistAlias.isNullOrBlank()) {
             val aliasQuery = artistAlias.trimEnd('.', ' ', '-', ':')
             val aliasSearchQuery = "artist:\"$aliasQuery\" album:\"$cleanAlbum\""
-            url = endpoint(endpoints.deezerBaseUrl, "search/album?q=${encodeQuery(aliasSearchQuery)}&limit=5")
+            url = endpoint(endpoints.deezerBaseUrl, "search/album?q=${encodeQuery(aliasSearchQuery)}&limit=10")
             data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
         }
         if (data == null || data.length() == 0) {
             val fallbackQuery = if (artistQuery.isNotBlank()) "$artistQuery $cleanAlbum" else cleanAlbum
-            url = endpoint(endpoints.deezerBaseUrl, "search/album?q=${encodeQuery(fallbackQuery)}&limit=5")
+            url = endpoint(endpoints.deezerBaseUrl, "search/album?q=${encodeQuery(fallbackQuery)}&limit=10")
             data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
         }
         if ((data == null || data.length() == 0) && !artistAlias.isNullOrBlank()) {
             val aliasFallbackQuery = "${artistAlias.trim()} $cleanAlbum"
-            url = endpoint(endpoints.deezerBaseUrl, "search/album?q=${encodeQuery(aliasFallbackQuery)}&limit=5")
+            url = endpoint(endpoints.deezerBaseUrl, "search/album?q=${encodeQuery(aliasFallbackQuery)}&limit=10")
             data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
         }
         val transAlbum = NaturalTextOrder.transliterateToLatin(cleanAlbum)
         if ((data == null || data.length() == 0) && transAlbum.isNotBlank() && transAlbum != cleanAlbum) {
             val latinQuery = if (artistQuery.isNotBlank()) "$artistQuery $transAlbum" else transAlbum
-            url = endpoint(endpoints.deezerBaseUrl, "search/album?q=${encodeQuery(latinQuery)}&limit=5")
+            url = endpoint(endpoints.deezerBaseUrl, "search/album?q=${encodeQuery(latinQuery)}&limit=10")
             data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
         }
         if (data == null || data.length() == 0) return null
 
-        for (i in 0 until data.length()) {
-            val obj = data.getJSONObject(i)
-            val title = obj.optString("title").trim()
-            val artistObj = obj.optJSONObject("artist")
-            val artist = artistObj?.optString("name").orEmpty().trim()
-            if (isAlbumMatching(
-                    candidateTitle = title,
-                    candidateArtist = artist,
-                    targetTitle = cleanAlbum,
-                    targetArtist = cleanArtist,
-                    artistAlias = artistAlias,
-                )
-            ) {
-                val id = obj.optLong("id").takeIf { it > 0 }?.toString() ?: continue
-                val cover = pickCoverUrl(obj.optString("cover_xl"), obj.optString("cover_big"))
-                return Pair(id, cover)
-            }
-        }
-        return null
+        val candidatesList = (0 until data.length()).map { data.getJSONObject(it) }
+        val best =
+            selectBestMatchingAlbum(
+                candidates = candidatesList,
+                targetTitle = cleanAlbum,
+                targetArtist = cleanArtist,
+                artistAlias = artistAlias,
+                sourceTrack = sourceTrack,
+                titleExtractor = { it.optString("title").trim() },
+                artistExtractor = {
+                    it
+                        .optJSONObject("artist")
+                        ?.optString("name")
+                        .orEmpty()
+                        .trim()
+                },
+            ) ?: return null
+
+        val id = best.optLong("id").takeIf { it > 0 }?.toString() ?: return null
+        val cover = pickCoverUrl(best.optString("cover_xl"), best.optString("cover_big"))
+        return Pair(id, cover)
     }
 
     private fun findMatchingItunesCollection(
@@ -1518,27 +1620,24 @@ object MetadataFetcher {
         cleanArtist: String,
         cleanAlbum: String,
         artistAlias: String? = null,
+        sourceTrack: TrackMeta? = null,
     ): Pair<Long, String?>? {
         if (results == null || results.length() == 0) return null
-        for (i in 0 until results.length()) {
-            val obj = results.getJSONObject(i)
-            val collectionName = obj.optString("collectionName").trim()
-            val artistName = obj.optString("artistName").trim()
-            val collectionId = obj.optLong("collectionId")
-            if (collectionId > 0 &&
-                isAlbumMatching(
-                    candidateTitle = collectionName,
-                    candidateArtist = artistName,
-                    targetTitle = cleanAlbum,
-                    targetArtist = cleanArtist,
-                    artistAlias = artistAlias,
-                )
-            ) {
-                val artwork = normalizeItunesArtwork(obj.optString("artworkUrl100"))
-                return Pair(collectionId, artwork)
-            }
-        }
-        return null
+        val candidatesList = (0 until results.length()).map { results.getJSONObject(it) }
+        val best =
+            selectBestMatchingAlbum(
+                candidates = candidatesList,
+                targetTitle = cleanAlbum,
+                targetArtist = cleanArtist,
+                artistAlias = artistAlias,
+                sourceTrack = sourceTrack,
+                titleExtractor = { it.optString("collectionName").trim() },
+                artistExtractor = { it.optString("artistName").trim() },
+            ) ?: return null
+
+        val collectionId = best.optLong("collectionId").takeIf { it > 0 } ?: return null
+        val artwork = normalizeItunesArtwork(best.optString("artworkUrl100"))
+        return Pair(collectionId, artwork)
     }
 
     fun parseDeezerAlbumTracks(
@@ -1680,6 +1779,7 @@ object MetadataFetcher {
         albumTitle: String,
         artistName: String,
         albumCoverUrl: String?,
+        sourceTrack: TrackMeta? = null,
     ): List<CatalogTrackCandidate> =
         withContext(Dispatchers.IO) {
             val cleanArtist = cleanArtist(artistName)
@@ -1696,8 +1796,9 @@ object MetadataFetcher {
                 return@withContext cached
             }
 
-            var effectiveCoverUrl = albumCoverUrl
+            var effectiveCoverUrl = albumCoverUrl?.takeIf { it.isNotBlank() }
             var effectiveAlbumId = albumId
+            var canonicalAlbumTitle = cleanAlbum
 
             val artistHit = if (cleanArtist.isNotBlank()) searchDeezerArtist(cleanArtist) else null
             val artistAlias = artistHit?.name?.takeIf { !it.equals(cleanArtist, ignoreCase = true) }
@@ -1713,19 +1814,20 @@ object MetadataFetcher {
                     val data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
                     val artistAlbums = parseDeezerAlbums(data, defaultArtist = preferredArtist)
                     val match =
-                        artistAlbums.firstOrNull { album ->
-                            isAlbumMatching(
-                                candidateTitle = album.title,
-                                candidateArtist = album.artist,
-                                targetTitle = cleanAlbum,
-                                targetArtist = cleanArtist,
-                                artistAlias = artistAlias,
-                            )
-                        }
+                        selectBestMatchingAlbum(
+                            candidates = artistAlbums,
+                            targetTitle = cleanAlbum,
+                            targetArtist = cleanArtist,
+                            artistAlias = artistAlias,
+                            sourceTrack = sourceTrack,
+                            titleExtractor = { it.title },
+                            artistExtractor = { it.artist },
+                        )
                     if (match != null && match.id.isNotBlank()) {
                         effectiveAlbumId = match.id
+                        canonicalAlbumTitle = match.title.takeIf { it.isNotBlank() } ?: cleanAlbum
                         if (effectiveCoverUrl == null) {
-                            effectiveCoverUrl = match.coverUrl
+                            effectiveCoverUrl = match.coverUrl?.takeIf { it.isNotBlank() }
                         }
                     }
                 } catch (e: Exception) {
@@ -1742,8 +1844,12 @@ object MetadataFetcher {
                             "album/$effectiveAlbumId",
                         )
                     val albumData = getJson(url, userAgent = "Mozilla/5.0")
+                    if (albumData != null) {
+                        albumData.optString("title").takeIf { it.isNotBlank() }?.let { canonicalAlbumTitle = it }
+                    }
                     if (effectiveCoverUrl == null && albumData != null) {
-                        effectiveCoverUrl = pickCoverUrl(albumData.optString("cover_xl"), albumData.optString("cover_big"))
+                        effectiveCoverUrl =
+                            pickCoverUrl(albumData.optString("cover_xl"), albumData.optString("cover_big"))?.takeIf { it.isNotBlank() }
                     }
                     val tracksData =
                         albumData?.optJSONObject("tracks")?.optJSONArray("data")
@@ -1751,7 +1857,7 @@ object MetadataFetcher {
                                 endpoint(endpoints.deezerBaseUrl, "album/$effectiveAlbumId/tracks?limit=100"),
                                 userAgent = "Mozilla/5.0",
                             )?.optJSONArray("data")
-                    deezerTracks = parseDeezerAlbumTracks(tracksData, cleanAlbum, preferredArtist, effectiveCoverUrl)
+                    deezerTracks = parseDeezerAlbumTracks(tracksData, canonicalAlbumTitle, preferredArtist, effectiveCoverUrl)
                 } catch (e: Exception) {
                     e.printStackTrace()
                 }
@@ -1759,20 +1865,36 @@ object MetadataFetcher {
 
             if (deezerTracks.isEmpty() && cleanAlbum.isNotBlank()) {
                 try {
-                    val deezerMatch = searchDeezerAlbum(cleanArtist, cleanAlbum, artistAlias = artistAlias)
+                    val deezerMatch = searchDeezerAlbum(cleanArtist, cleanAlbum, artistAlias = artistAlias, sourceTrack = sourceTrack)
                     if (deezerMatch != null) {
                         val deezerAlbumId = deezerMatch.first
                         if (effectiveCoverUrl == null) {
-                            effectiveCoverUrl = deezerMatch.second
+                            effectiveCoverUrl = deezerMatch.second?.takeIf { it.isNotBlank() }
                         }
                         if (deezerAlbumId != effectiveAlbumId) {
                             val url =
                                 endpoint(
                                     endpoints.deezerBaseUrl,
-                                    "album/$deezerAlbumId/tracks?limit=100",
+                                    "album/$deezerAlbumId",
                                 )
-                            val data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
-                            deezerTracks = parseDeezerAlbumTracks(data, cleanAlbum, preferredArtist, effectiveCoverUrl)
+                            val albumData = getJson(url, userAgent = "Mozilla/5.0")
+                            if (albumData != null) {
+                                albumData.optString("title").takeIf { it.isNotBlank() }?.let { canonicalAlbumTitle = it }
+                            }
+                            if (effectiveCoverUrl == null && albumData != null) {
+                                effectiveCoverUrl =
+                                    pickCoverUrl(
+                                        albumData.optString("cover_xl"),
+                                        albumData.optString("cover_big"),
+                                    )?.takeIf { it.isNotBlank() }
+                            }
+                            val data =
+                                albumData?.optJSONObject("tracks")?.optJSONArray("data")
+                                    ?: getJson(
+                                        endpoint(endpoints.deezerBaseUrl, "album/$deezerAlbumId/tracks?limit=100"),
+                                        userAgent = "Mozilla/5.0",
+                                    )?.optJSONArray("data")
+                            deezerTracks = parseDeezerAlbumTracks(data, canonicalAlbumTitle, preferredArtist, effectiveCoverUrl)
                         }
                     }
                 } catch (e: Exception) {
@@ -1789,11 +1911,15 @@ object MetadataFetcher {
                             "lookup?id=$albumId&entity=song&limit=100",
                         )
                     val results = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("results")
-                    val itunesCover = normalizeItunesArtwork(results?.optJSONObject(0)?.optString("artworkUrl100"))
+                    val itunesAlbumObj = results?.optJSONObject(0)
+                    if (itunesAlbumObj != null) {
+                        itunesAlbumObj.optString("collectionName").takeIf { it.isNotBlank() }?.let { canonicalAlbumTitle = it }
+                    }
+                    val itunesCover = normalizeItunesArtwork(itunesAlbumObj?.optString("artworkUrl100"))?.takeIf { it.isNotBlank() }
                     if (effectiveCoverUrl == null && itunesCover != null) {
                         effectiveCoverUrl = itunesCover
                     }
-                    itunesTracks = parseItunesAlbumLookupTracks(results, cleanAlbum, preferredArtist, effectiveCoverUrl)
+                    itunesTracks = parseItunesAlbumLookupTracks(results, canonicalAlbumTitle, preferredArtist, effectiveCoverUrl)
                 } catch (e: Exception) {
                     e.printStackTrace()
                 }
@@ -1806,10 +1932,11 @@ object MetadataFetcher {
                     val url =
                         endpoint(
                             endpoints.itunesBaseUrl,
-                            "search?term=${encodeQuery(queryTerm)}&entity=album&limit=5",
+                            "search?term=${encodeQuery(queryTerm)}&entity=album&limit=10",
                         )
                     val results = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("results")
-                    var itunesMatch = findMatchingItunesCollection(results, cleanArtist, cleanAlbum, artistAlias = artistAlias)
+                    var itunesMatch =
+                        findMatchingItunesCollection(results, cleanArtist, cleanAlbum, artistAlias = artistAlias, sourceTrack = sourceTrack)
 
                     if (itunesMatch == null && !artistAlias.isNullOrBlank()) {
                         val aliasQuery = artistAlias.trimEnd('.', ' ', '-', ':')
@@ -1817,10 +1944,17 @@ object MetadataFetcher {
                         val aliasUrl =
                             endpoint(
                                 endpoints.itunesBaseUrl,
-                                "search?term=${encodeQuery(aliasTerm)}&entity=album&limit=5",
+                                "search?term=${encodeQuery(aliasTerm)}&entity=album&limit=10",
                             )
                         val aliasResults = getJson(aliasUrl, userAgent = "Mozilla/5.0")?.optJSONArray("results")
-                        itunesMatch = findMatchingItunesCollection(aliasResults, cleanArtist, cleanAlbum, artistAlias = artistAlias)
+                        itunesMatch =
+                            findMatchingItunesCollection(
+                                aliasResults,
+                                cleanArtist,
+                                cleanAlbum,
+                                artistAlias = artistAlias,
+                                sourceTrack = sourceTrack,
+                            )
                     }
 
                     val transAlbum = NaturalTextOrder.transliterateToLatin(cleanAlbum)
@@ -1829,26 +1963,40 @@ object MetadataFetcher {
                         val transUrl =
                             endpoint(
                                 endpoints.itunesBaseUrl,
-                                "search?term=${encodeQuery(transQuery)}&entity=album&limit=5",
+                                "search?term=${encodeQuery(transQuery)}&entity=album&limit=10",
                             )
                         val transResults = getJson(transUrl, userAgent = "Mozilla/5.0")?.optJSONArray("results")
-                        itunesMatch = findMatchingItunesCollection(transResults, cleanArtist, cleanAlbum, artistAlias = artistAlias)
+                        itunesMatch =
+                            findMatchingItunesCollection(
+                                transResults,
+                                cleanArtist,
+                                cleanAlbum,
+                                artistAlias = artistAlias,
+                                sourceTrack = sourceTrack,
+                            )
                     }
 
                     if (itunesMatch == null) {
                         val jpUrl =
                             endpoint(
                                 endpoints.itunesBaseUrl,
-                                "search?term=${encodeQuery(queryTerm)}&entity=album&country=JP&limit=5",
+                                "search?term=${encodeQuery(queryTerm)}&entity=album&country=JP&limit=10",
                             )
                         val jpResults = getJson(jpUrl, userAgent = "Mozilla/5.0")?.optJSONArray("results")
-                        itunesMatch = findMatchingItunesCollection(jpResults, cleanArtist, cleanAlbum, artistAlias = artistAlias)
+                        itunesMatch =
+                            findMatchingItunesCollection(
+                                jpResults,
+                                cleanArtist,
+                                cleanAlbum,
+                                artistAlias = artistAlias,
+                                sourceTrack = sourceTrack,
+                            )
                     }
 
                     if (itunesMatch != null) {
                         val itunesCollectionId = itunesMatch.first
                         if (effectiveCoverUrl == null) {
-                            effectiveCoverUrl = itunesMatch.second
+                            effectiveCoverUrl = itunesMatch.second?.takeIf { it.isNotBlank() }
                         }
                         if (itunesCollectionId.toString() != albumId) {
                             val lookupUrl =
@@ -1857,7 +2005,16 @@ object MetadataFetcher {
                                     "lookup?id=$itunesCollectionId&entity=song&limit=100",
                                 )
                             val lookupResults = getJson(lookupUrl, userAgent = "Mozilla/5.0")?.optJSONArray("results")
-                            itunesTracks = parseItunesAlbumLookupTracks(lookupResults, cleanAlbum, preferredArtist, effectiveCoverUrl)
+                            val itunesAlbumObj = lookupResults?.optJSONObject(0)
+                            if (itunesAlbumObj != null) {
+                                itunesAlbumObj.optString("collectionName").takeIf { it.isNotBlank() }?.let { canonicalAlbumTitle = it }
+                            }
+                            if (effectiveCoverUrl == null) {
+                                effectiveCoverUrl =
+                                    normalizeItunesArtwork(itunesAlbumObj?.optString("artworkUrl100"))?.takeIf { it.isNotBlank() }
+                            }
+                            itunesTracks =
+                                parseItunesAlbumLookupTracks(lookupResults, canonicalAlbumTitle, preferredArtist, effectiveCoverUrl)
                         }
                     }
                 } catch (e: Exception) {
@@ -1866,27 +2023,28 @@ object MetadataFetcher {
             }
 
             val merged = mergeAlbumTrackCandidates(primary = deezerTracks, fallback = itunesTracks)
-            val cover = effectiveCoverUrl
+            val cover = effectiveCoverUrl?.takeIf { it.isNotBlank() }
             val result =
                 if (cover != null) {
                     merged.map { candidate ->
-                        if (candidate.artworkUri.isNullOrBlank()) {
-                            val updatedIdentity = candidate.identity.copy(artworkUri = cover)
-                            val updatedCandidates =
-                                candidate.candidates.map { track ->
-                                    if (track.artworkUri.isNullOrBlank()) {
-                                        track.copy(identity = track.identity.copy(artworkUri = cover))
-                                    } else {
-                                        track
-                                    }
+                        val updatedIdentity =
+                            if (candidate.artworkUri.isNullOrBlank()) {
+                                candidate.identity.copy(artworkUri = cover)
+                            } else {
+                                candidate.identity
+                            }
+                        val updatedCandidates =
+                            candidate.candidates.map { track ->
+                                if (track.artworkUri.isNullOrBlank()) {
+                                    track.copy(identity = track.identity.copy(artworkUri = cover))
+                                } else {
+                                    track
                                 }
-                            candidate.copy(
-                                identity = updatedIdentity,
-                                candidates = updatedCandidates,
-                            )
-                        } else {
-                            candidate
-                        }
+                            }
+                        candidate.copy(
+                            identity = updatedIdentity,
+                            candidates = updatedCandidates,
+                        )
                     }
                 } else {
                     merged

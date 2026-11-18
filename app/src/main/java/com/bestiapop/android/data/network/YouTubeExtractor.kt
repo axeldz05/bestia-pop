@@ -19,6 +19,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.Reader
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 
@@ -71,6 +73,433 @@ internal data class YouTubeEndpoints(
     val webBaseUrl: String = "https://www.youtube.com",
     val googleApiBaseUrl: String = "https://youtubei.googleapis.com",
 )
+
+internal class JsonStreamReader(
+    reader: Reader,
+) : AutoCloseable {
+    private val reader = if (reader is BufferedReader) reader else BufferedReader(reader, 8192)
+    private val buffer = CharArray(8192)
+    private var pos = 0
+    private var limit = 0
+    private var eof = false
+
+    private fun fillBuffer(): Boolean {
+        if (eof) return false
+        limit = reader.read(buffer)
+        pos = 0
+        if (limit <= 0) {
+            eof = true
+            return false
+        }
+        return true
+    }
+
+    fun nextChar(): Int {
+        if (pos >= limit && !fillBuffer()) return -1
+        return buffer[pos++].code
+    }
+
+    fun peekChar(): Int {
+        if (pos >= limit && !fillBuffer()) return -1
+        return buffer[pos].code
+    }
+
+    fun skipWhitespace(): Int {
+        while (true) {
+            val c = peekChar()
+            if (c == -1) return -1
+            if (c != ' '.code && c != '\t'.code && c != '\r'.code && c != '\n'.code) {
+                return c
+            }
+            pos++
+        }
+    }
+
+    fun hasNext(): Boolean {
+        var c = skipWhitespace()
+        if (c == ','.code) {
+            nextChar()
+            c = skipWhitespace()
+        }
+        return c != -1 && c != '}'.code && c != ']'.code
+    }
+
+    fun readString(): String {
+        skipWhitespace()
+        val quote = nextChar()
+        if (quote != '"'.code) return ""
+        val sb = StringBuilder()
+        while (true) {
+            val c = nextChar()
+            if (c == -1 || c == '"'.code) break
+            if (c == '\\'.code) {
+                when (val esc = nextChar()) {
+                    '"'.code -> {
+                        sb.append('"')
+                    }
+
+                    '\\'.code -> {
+                        sb.append('\\')
+                    }
+
+                    '/'.code -> {
+                        sb.append('/')
+                    }
+
+                    'b'.code -> {
+                        sb.append('\b')
+                    }
+
+                    'f'.code -> {
+                        sb.append('\u000C')
+                    }
+
+                    'n'.code -> {
+                        sb.append('\n')
+                    }
+
+                    'r'.code -> {
+                        sb.append('\r')
+                    }
+
+                    't'.code -> {
+                        sb.append('\t')
+                    }
+
+                    'u'.code -> {
+                        var u = 0
+                        for (i in 0 until 4) {
+                            val hex = nextChar()
+                            u = (u shl 4) or Character.digit(hex, 16)
+                        }
+                        sb.append(u.toChar())
+                    }
+
+                    else -> {
+                        if (esc != -1) sb.append(esc.toChar())
+                    }
+                }
+            } else {
+                sb.append(c.toChar())
+            }
+        }
+        return sb.toString()
+    }
+
+    fun skipValue() {
+        val c = skipWhitespace()
+        if (c == -1) return
+        when (c) {
+            '{'.code -> {
+                skipComposite('{'.code, '}'.code)
+            }
+
+            '['.code -> {
+                skipComposite('['.code, ']'.code)
+            }
+
+            '"'.code -> {
+                readString()
+            }
+
+            else -> {
+                while (true) {
+                    val p = peekChar()
+                    if (p == -1 || p == ','.code || p == '}'.code || p == ']'.code ||
+                        p == ' '.code || p == '\t'.code || p == '\r'.code || p == '\n'.code
+                    ) {
+                        break
+                    }
+                    pos++
+                }
+            }
+        }
+    }
+
+    private fun skipComposite(
+        openChar: Int,
+        closeChar: Int,
+    ) {
+        nextChar() // consume opening
+        var depth = 1
+        var inString = false
+        var escaped = false
+        while (depth > 0) {
+            val c = nextChar()
+            if (c == -1) break
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\'.code) {
+                    escaped = true
+                } else if (c == '"'.code) {
+                    inString = false
+                }
+            } else {
+                when (c) {
+                    '"'.code -> inString = true
+                    openChar -> depth++
+                    closeChar -> depth--
+                }
+            }
+        }
+    }
+
+    fun readSubtreeJson(): String {
+        val c = skipWhitespace()
+        if (c != '{'.code && c != '['.code) {
+            skipValue()
+            return ""
+        }
+        val openChar = c
+        val closeChar = if (c == '{'.code) '}'.code else ']'.code
+        val sb = StringBuilder()
+        sb.append(nextChar().toChar()) // consume opening
+        var depth = 1
+        var inString = false
+        var escaped = false
+        while (depth > 0) {
+            val ch = nextChar()
+            if (ch == -1) break
+            sb.append(ch.toChar())
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\'.code) {
+                    escaped = true
+                } else if (ch == '"'.code) {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"'.code -> inString = true
+                    openChar -> depth++
+                    closeChar -> depth--
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    override fun close() {
+        reader.close()
+    }
+}
+
+internal fun extractSearchItemObjects(
+    reader: Reader,
+    maxItems: Int = 25,
+    stopAfterFirstNonEmptySection: Boolean = false,
+    onEachItem: (JSONObject) -> Unit,
+) {
+    JsonStreamReader(reader).use { json ->
+        if (json.skipWhitespace() != '{'.code) return
+        json.nextChar() // consume {
+        var count = 0
+        while (json.hasNext()) {
+            val key = json.readString()
+            json.skipWhitespace()
+            if (json.peekChar() == ':'.code) json.nextChar()
+            if (key == "contents") {
+                count += parseStreamingContents(json, maxItems - count, stopAfterFirstNonEmptySection, onEachItem)
+                if (count >= maxItems) break
+            } else {
+                json.skipValue()
+            }
+        }
+    }
+}
+
+private fun parseStreamingContents(
+    json: JsonStreamReader,
+    remainingLimit: Int,
+    stopAfterFirstNonEmptySection: Boolean,
+    onEachItem: (JSONObject) -> Unit,
+): Int {
+    if (json.skipWhitespace() != '{'.code) {
+        json.skipValue()
+        return 0
+    }
+    json.nextChar() // consume {
+    var emitted = 0
+    while (json.hasNext()) {
+        val key = json.readString()
+        json.skipWhitespace()
+        if (json.peekChar() == ':'.code) json.nextChar()
+        when (key) {
+            "sectionListRenderer" -> {
+                emitted += parseStreamingSectionList(json, remainingLimit - emitted, stopAfterFirstNonEmptySection, onEachItem)
+                if (emitted >= remainingLimit) break
+            }
+
+            "twoColumnSearchResultsRenderer" -> {
+                emitted += parseStreamingTwoColumn(json, remainingLimit - emitted, stopAfterFirstNonEmptySection, onEachItem)
+                if (emitted >= remainingLimit) break
+            }
+
+            else -> {
+                json.skipValue()
+            }
+        }
+    }
+    if (json.skipWhitespace() == '}'.code) json.nextChar()
+    return emitted
+}
+
+private fun parseStreamingTwoColumn(
+    json: JsonStreamReader,
+    remainingLimit: Int,
+    stopAfterFirstNonEmptySection: Boolean,
+    onEachItem: (JSONObject) -> Unit,
+): Int {
+    if (json.skipWhitespace() != '{'.code) {
+        json.skipValue()
+        return 0
+    }
+    json.nextChar()
+    var emitted = 0
+    while (json.hasNext()) {
+        val key = json.readString()
+        json.skipWhitespace()
+        if (json.peekChar() == ':'.code) json.nextChar()
+        if (key == "primaryContents" && json.skipWhitespace() == '{'.code) {
+            emitted += parseStreamingPrimaryContents(json, remainingLimit - emitted, stopAfterFirstNonEmptySection, onEachItem)
+            if (emitted >= remainingLimit) break
+        } else {
+            json.skipValue()
+        }
+    }
+    if (json.skipWhitespace() == '}'.code) json.nextChar()
+    return emitted
+}
+
+private fun parseStreamingPrimaryContents(
+    json: JsonStreamReader,
+    remainingLimit: Int,
+    stopAfterFirstNonEmptySection: Boolean,
+    onEachItem: (JSONObject) -> Unit,
+): Int {
+    json.nextChar()
+    var emitted = 0
+    while (json.hasNext()) {
+        val key = json.readString()
+        json.skipWhitespace()
+        if (json.peekChar() == ':'.code) json.nextChar()
+        if (key == "sectionListRenderer") {
+            emitted += parseStreamingSectionList(json, remainingLimit - emitted, stopAfterFirstNonEmptySection, onEachItem)
+            if (emitted >= remainingLimit) break
+        } else {
+            json.skipValue()
+        }
+    }
+    if (json.skipWhitespace() == '}'.code) json.nextChar()
+    return emitted
+}
+
+private fun parseStreamingSectionList(
+    json: JsonStreamReader,
+    remainingLimit: Int,
+    stopAfterFirstNonEmptySection: Boolean,
+    onEachItem: (JSONObject) -> Unit,
+): Int {
+    if (json.skipWhitespace() != '{'.code) {
+        json.skipValue()
+        return 0
+    }
+    json.nextChar()
+    var emitted = 0
+    while (json.hasNext()) {
+        val key = json.readString()
+        json.skipWhitespace()
+        if (json.peekChar() == ':'.code) json.nextChar()
+        if (key == "contents" && json.skipWhitespace() == '['.code) {
+            json.nextChar() // consume [
+            while (json.hasNext()) {
+                val before = emitted
+                emitted += parseStreamingSection(json, remainingLimit - emitted, onEachItem)
+                if (stopAfterFirstNonEmptySection && emitted > before) {
+                    while (json.hasNext()) {
+                        json.skipValue()
+                    }
+                    break
+                }
+                if (emitted >= remainingLimit) {
+                    while (json.hasNext()) {
+                        json.skipValue()
+                    }
+                    break
+                }
+            }
+            if (json.skipWhitespace() == ']'.code) json.nextChar()
+        } else {
+            json.skipValue()
+        }
+    }
+    if (json.skipWhitespace() == '}'.code) json.nextChar()
+    return emitted
+}
+
+private fun parseStreamingSection(
+    json: JsonStreamReader,
+    remainingLimit: Int,
+    onEachItem: (JSONObject) -> Unit,
+): Int {
+    if (json.skipWhitespace() != '{'.code) {
+        json.skipValue()
+        return 0
+    }
+    json.nextChar()
+    var emitted = 0
+    while (json.hasNext()) {
+        val key = json.readString()
+        json.skipWhitespace()
+        if (json.peekChar() == ':'.code) json.nextChar()
+        if (key == "itemSectionRenderer" && json.skipWhitespace() == '{'.code) {
+            emitted += parseStreamingItemSection(json, remainingLimit - emitted, onEachItem)
+            if (emitted >= remainingLimit) break
+        } else {
+            json.skipValue()
+        }
+    }
+    if (json.skipWhitespace() == '}'.code) json.nextChar()
+    return emitted
+}
+
+private fun parseStreamingItemSection(
+    json: JsonStreamReader,
+    remainingLimit: Int,
+    onEachItem: (JSONObject) -> Unit,
+): Int {
+    json.nextChar() // consume {
+    var emitted = 0
+    while (json.hasNext()) {
+        val key = json.readString()
+        json.skipWhitespace()
+        if (json.peekChar() == ':'.code) json.nextChar()
+        if (key == "contents" && json.skipWhitespace() == '['.code) {
+            json.nextChar() // consume [
+            while (json.hasNext()) {
+                if (emitted >= remainingLimit) {
+                    json.skipValue()
+                    continue
+                }
+                val itemJson = json.readSubtreeJson()
+                if (itemJson.isNotBlank()) {
+                    try {
+                        onEachItem(JSONObject(itemJson))
+                        emitted++
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            if (json.skipWhitespace() == ']'.code) json.nextChar()
+        } else {
+            json.skipValue()
+        }
+    }
+    if (json.skipWhitespace() == '}'.code) json.nextChar()
+    return emitted
+}
 
 object YouTubeExtractor {
     fun videoThumbnailUrl(videoId: String): String = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
@@ -605,143 +1034,149 @@ object YouTubeExtractor {
         return track.youtubeSearchQuery().ifBlank { track.id }
     }
 
+    private data class ParsedHit(
+        val rawTitle: String,
+        val rawAuthor: String,
+        val isLive: Boolean,
+        val track: OnlineCatalogTrack,
+    )
+
+    private fun parseVideoItem(itemObj: JSONObject): ParsedHit? {
+        val video =
+            itemObj.optJSONObject("compactVideoRenderer")
+                ?: itemObj.optJSONObject("videoRenderer")
+                ?: return null
+        val videoId = video.optString("videoId")
+        if (videoId.isEmpty()) return null
+
+        val rawTitle =
+            video
+                .optJSONObject("title")
+                ?.optJSONArray("runs")
+                ?.optJSONObject(0)
+                ?.optString("text")
+                ?: video.optJSONObject("title")?.optString("simpleText", "YouTube Video")
+                ?: "YouTube Video"
+        val rawAuthor =
+            video
+                .optJSONObject("ownerText")
+                ?.optJSONArray("runs")
+                ?.optJSONObject(0)
+                ?.optString("text")
+                ?: video
+                    .optJSONObject("longBylineText")
+                    ?.optJSONArray("runs")
+                    ?.optJSONObject(0)
+                    ?.optString("text")
+                ?: "YouTube Artist"
+        val (title, artist) = formatTitleAndArtist(rawTitle, rawAuthor)
+        val thumbnails = video.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        val artworkUrl =
+            thumbnails
+                ?.let {
+                    if (it.length() > 0) {
+                        it.optJSONObject(it.length() - 1)?.optString("url")
+                    } else {
+                        null
+                    }
+                }?.takeIf(String::isNotBlank) ?: videoThumbnailUrl(videoId)
+
+        val lengthTextObj = video.optJSONObject("lengthText")
+        var rawDurationText =
+            lengthTextObj?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
+                ?: lengthTextObj?.optString("simpleText", "").orEmpty()
+        if (rawDurationText.isBlank()) {
+            rawDurationText = video.optString("lengthText", "")
+        }
+
+        var isLiveVideo = false
+        val overlays = video.optJSONArray("thumbnailOverlays")
+        if (overlays != null) {
+            for (k in 0 until overlays.length()) {
+                val timeStatus =
+                    overlays
+                        .optJSONObject(k)
+                        ?.optJSONObject("thumbnailOverlayTimeStatusRenderer") ?: continue
+                val style = timeStatus.optString("style", "")
+                if (style.equals("LIVE", ignoreCase = true)) {
+                    isLiveVideo = true
+                }
+                if (rawDurationText.isBlank()) {
+                    rawDurationText =
+                        timeStatus
+                            .optJSONObject("text")
+                            ?.let { textObj ->
+                                textObj.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
+                                    ?: textObj.optString("simpleText", "")
+                            }.orEmpty()
+                }
+            }
+        }
+        val badges = video.optJSONArray("badges")
+        if (badges != null) {
+            for (k in 0 until badges.length()) {
+                val badgeLabel = badges.optJSONObject(k)?.optJSONObject("metadataBadgeRenderer")?.optString("label", "")
+                if (badgeLabel?.contains("LIVE", ignoreCase = true) == true ||
+                    badgeLabel?.contains("DIRECTO", ignoreCase = true) == true
+                ) {
+                    isLiveVideo = true
+                }
+            }
+        }
+
+        val durationMs = if (isLiveVideo) 0L else parseDurationTextToMs(rawDurationText)
+
+        return ParsedHit(
+            rawTitle = rawTitle,
+            rawAuthor = rawAuthor,
+            isLive = isLiveVideo,
+            track =
+                OnlineCatalogTrack(
+                    id = videoId,
+                    title = title,
+                    artist = artist,
+                    album = "YouTube",
+                    artworkUri = artworkUrl,
+                    durationMs = durationMs,
+                    audioUrl = "https://www.youtube.com/watch?v=$videoId",
+                    provider = "YouTube",
+                ),
+        )
+    }
+
+    private fun rankSearchHits(
+        hits: List<ParsedHit>,
+        expected: TrackMeta? = null,
+    ): List<OnlineCatalogTrack> =
+        rankByAudioPreference(
+            items = hits,
+            rawTitle = { it.rawTitle },
+            rawAuthor = { it.rawAuthor },
+            isLiveOf = { it.isLive },
+            durationMsOf = { it.track.durationMs },
+            expected = expected,
+        ).map { it.track }
+
     internal fun parseSearchContents(
         contents: JSONArray,
         expected: TrackMeta? = null,
     ): List<OnlineCatalogTrack> {
-        data class ParsedHit(
-            val rawTitle: String,
-            val rawAuthor: String,
-            val isLive: Boolean,
-            val track: OnlineCatalogTrack,
-        )
-
-        fun rank(hits: List<ParsedHit>): List<OnlineCatalogTrack> =
-            rankByAudioPreference(
-                items = hits,
-                rawTitle = { it.rawTitle },
-                rawAuthor = { it.rawAuthor },
-                isLiveOf = { it.isLive },
-                durationMsOf = { it.track.durationMs },
-                expected = expected,
-            ).map { it.track }
-
         val hits = mutableListOf<ParsedHit>()
         for (i in 0 until contents.length()) {
             val section = contents.optJSONObject(i)?.optJSONObject("itemSectionRenderer") ?: continue
             val items = section.optJSONArray("contents") ?: continue
             for (j in 0 until items.length()) {
-                val video =
-                    items.optJSONObject(j)?.optJSONObject("compactVideoRenderer")
-                        ?: items.optJSONObject(j)?.optJSONObject("videoRenderer")
-                        ?: continue
-                val videoId = video.optString("videoId")
-                if (videoId.isEmpty()) continue
-
-                val rawTitle =
-                    video
-                        .optJSONObject("title")
-                        ?.optJSONArray("runs")
-                        ?.optJSONObject(0)
-                        ?.optString("text")
-                        ?: video.optJSONObject("title")?.optString("simpleText", "YouTube Video")
-                        ?: "YouTube Video"
-                val rawAuthor =
-                    video
-                        .optJSONObject("ownerText")
-                        ?.optJSONArray("runs")
-                        ?.optJSONObject(0)
-                        ?.optString("text")
-                        ?: video
-                            .optJSONObject("longBylineText")
-                            ?.optJSONArray("runs")
-                            ?.optJSONObject(0)
-                            ?.optString("text")
-                        ?: "YouTube Artist"
-                val (title, artist) = formatTitleAndArtist(rawTitle, rawAuthor)
-                val thumbnails = video.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                val artworkUrl =
-                    thumbnails
-                        ?.let {
-                            if (it.length() > 0) {
-                                it.optJSONObject(it.length() - 1)?.optString("url")
-                            } else {
-                                null
-                            }
-                        }?.takeIf(String::isNotBlank) ?: videoThumbnailUrl(videoId)
-
-                val lengthTextObj = video.optJSONObject("lengthText")
-                var rawDurationText =
-                    lengthTextObj?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
-                        ?: lengthTextObj?.optString("simpleText", "").orEmpty()
-                if (rawDurationText.isBlank()) {
-                    rawDurationText = video.optString("lengthText", "")
-                }
-
-                var isLiveVideo = false
-                val overlays = video.optJSONArray("thumbnailOverlays")
-                if (overlays != null) {
-                    for (k in 0 until overlays.length()) {
-                        val timeStatus =
-                            overlays
-                                .optJSONObject(k)
-                                ?.optJSONObject("thumbnailOverlayTimeStatusRenderer") ?: continue
-                        val style = timeStatus.optString("style", "")
-                        if (style.equals("LIVE", ignoreCase = true)) {
-                            isLiveVideo = true
-                        }
-                        if (rawDurationText.isBlank()) {
-                            rawDurationText =
-                                timeStatus
-                                    .optJSONObject("text")
-                                    ?.let { textObj ->
-                                        textObj.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
-                                            ?: textObj.optString("simpleText", "")
-                                    }.orEmpty()
-                        }
-                    }
-                }
-                val badges = video.optJSONArray("badges")
-                if (badges != null) {
-                    for (k in 0 until badges.length()) {
-                        val badgeLabel = badges.optJSONObject(k)?.optJSONObject("metadataBadgeRenderer")?.optString("label", "")
-                        if (badgeLabel?.contains("LIVE", ignoreCase = true) == true ||
-                            badgeLabel?.contains("DIRECTO", ignoreCase = true) == true
-                        ) {
-                            isLiveVideo = true
-                        }
-                    }
-                }
-
-                val durationMs = if (isLiveVideo) 0L else parseDurationTextToMs(rawDurationText)
-
-                hits.add(
-                    ParsedHit(
-                        rawTitle = rawTitle,
-                        rawAuthor = rawAuthor,
-                        isLive = isLiveVideo,
-                        track =
-                            OnlineCatalogTrack(
-                                id = videoId,
-                                title = title,
-                                artist = artist,
-                                album = "YouTube",
-                                artworkUri = artworkUrl,
-                                durationMs = durationMs,
-                                audioUrl = "https://www.youtube.com/watch?v=$videoId",
-                                provider = "YouTube",
-                            ),
-                    ),
-                )
+                val itemObj = items.optJSONObject(j) ?: continue
+                parseVideoItem(itemObj)?.let { hits.add(it) }
                 if (hits.size >= 25) {
-                    return rank(hits)
+                    return rankSearchHits(hits, expected)
                 }
             }
             if (hits.isNotEmpty()) {
-                return rank(hits)
+                return rankSearchHits(hits, expected)
             }
         }
-        return rank(hits)
+        return rankSearchHits(hits, expected)
     }
 
     suspend fun searchYouTube(
@@ -789,28 +1224,19 @@ object YouTubeExtractor {
 
                 client.newCall(request).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        val bodyStr = resp.body?.string() ?: ""
-                        val json = JSONObject(bodyStr)
-
-                        val contents =
-                            json
-                                .optJSONObject("contents")
-                                ?.optJSONObject("sectionListRenderer")
-                                ?.optJSONArray("contents")
-                                ?: json
-                                    .optJSONObject("contents")
-                                    ?.optJSONObject("twoColumnSearchResultsRenderer")
-                                    ?.optJSONObject("primaryContents")
-                                    ?.optJSONObject("sectionListRenderer")
-                                    ?.optJSONArray("contents")
-
-                        if (contents != null) {
-                            results.addAll(
-                                parseSearchContents(
-                                    contents,
-                                    expected = expected,
-                                ),
-                            )
+                        val body = resp.body
+                        if (body != null) {
+                            val hits = mutableListOf<ParsedHit>()
+                            extractSearchItemObjects(
+                                reader = body.charStream(),
+                                maxItems = 25,
+                                stopAfterFirstNonEmptySection = true,
+                            ) { itemObj ->
+                                parseVideoItem(itemObj)?.let { hits.add(it) }
+                            }
+                            if (hits.isNotEmpty()) {
+                                results.addAll(rankSearchHits(hits, expected))
+                            }
                         }
                     }
                 }
@@ -988,31 +1414,17 @@ object YouTubeExtractor {
 
                 client.newCall(request).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        val bodyStr = resp.body?.string() ?: ""
-                        val json = JSONObject(bodyStr)
-
-                        val contents =
-                            json
-                                .optJSONObject("contents")
-                                ?.optJSONObject("sectionListRenderer")
-                                ?.optJSONArray("contents")
-                                ?: json
-                                    .optJSONObject("contents")
-                                    ?.optJSONObject("twoColumnSearchResultsRenderer")
-                                    ?.optJSONObject("primaryContents")
-                                    ?.optJSONObject("sectionListRenderer")
-                                    ?.optJSONArray("contents")
-
-                        if (contents != null) {
-                            for (i in 0 until contents.length()) {
-                                val section = contents.optJSONObject(i)?.optJSONObject("itemSectionRenderer") ?: continue
-                                val items = section.optJSONArray("contents") ?: continue
-                                for (j in 0 until items.length()) {
-                                    val itemObj = items.optJSONObject(j) ?: continue
-                                    val plObj =
-                                        itemObj.optJSONObject("compactPlaylistRenderer")
-                                            ?: itemObj.optJSONObject("playlistRenderer")
-                                            ?: continue
+                        val body = resp.body
+                        if (body != null) {
+                            extractSearchItemObjects(
+                                reader = body.charStream(),
+                                maxItems = 25,
+                                stopAfterFirstNonEmptySection = false,
+                            ) { itemObj ->
+                                val plObj =
+                                    itemObj.optJSONObject("compactPlaylistRenderer")
+                                        ?: itemObj.optJSONObject("playlistRenderer")
+                                if (plObj != null) {
                                     parsePlaylistFromRenderer(plObj)?.let { pl ->
                                         if (seenIds.add(pl.id)) {
                                             results.add(pl)

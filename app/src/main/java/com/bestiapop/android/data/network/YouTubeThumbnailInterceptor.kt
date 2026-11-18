@@ -18,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
  * and caches missing resolutions to prevent redundant 404 calls.
  */
 class YouTubeThumbnailInterceptor : Interceptor {
-    private val bestUrlCache = ConcurrentHashMap<String, String>()
+    private val highResUrlCache = ConcurrentHashMap<String, String>()
     private val missingMaxResVideoIds = ConcurrentHashMap.newKeySet<String>()
 
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
@@ -29,13 +29,6 @@ class YouTubeThumbnailInterceptor : Interceptor {
         }
 
         val videoId = extractVideoId(url) ?: return chain.proceed(request)
-        val cachedBest = bestUrlCache[videoId]
-        if (cachedBest != null) {
-            val upgradedRequest = request.newBuilder().data(cachedBest).build()
-            val result = chain.proceed(upgradedRequest)
-            if (result is SuccessResult) return result
-            bestUrlCache.remove(videoId)
-        }
 
         val size = chain.size
         val widthPx = (size.width as? Dimension.Pixels)?.px
@@ -44,7 +37,6 @@ class YouTubeThumbnailInterceptor : Interceptor {
 
         if (isSmallThumbnail) {
             val hqUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-            bestUrlCache[videoId] = hqUrl
             if (url == hqUrl) {
                 return chain.proceed(request)
             }
@@ -53,13 +45,22 @@ class YouTubeThumbnailInterceptor : Interceptor {
             return if (hqResult is SuccessResult) hqResult else chain.proceed(request)
         }
 
-        // For large displays / hero views: try maxresdefault first if not previously 404'd
+        // For large displays / hero views: use cached confirmed high-res URL if present
+        val cachedHighRes = highResUrlCache[videoId]
+        if (cachedHighRes != null) {
+            val upgradedRequest = request.newBuilder().data(cachedHighRes).build()
+            val result = chain.proceed(upgradedRequest)
+            if (result is SuccessResult) return result
+            highResUrlCache.remove(videoId)
+        }
+
+        // Try maxresdefault first if not previously 404'd
         if (!missingMaxResVideoIds.contains(videoId)) {
             val maxResUrl = "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg"
             val maxResRequest = request.newBuilder().data(maxResUrl).build()
             val maxResResult = chain.proceed(maxResRequest)
             if (maxResResult is SuccessResult) {
-                bestUrlCache[videoId] = maxResUrl
+                highResUrlCache[videoId] = maxResUrl
                 return maxResResult
             }
             if (maxResResult is ErrorResult) {
@@ -72,13 +73,12 @@ class YouTubeThumbnailInterceptor : Interceptor {
         val sdRequest = request.newBuilder().data(sdUrl).build()
         val sdResult = chain.proceed(sdRequest)
         if (sdResult is SuccessResult) {
-            bestUrlCache[videoId] = sdUrl
+            highResUrlCache[videoId] = sdUrl
             return sdResult
         }
 
         // Fall back to hqdefault (480x360, guaranteed by YouTube CDN)
         val hqUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-        bestUrlCache[videoId] = hqUrl
         if (url == hqUrl) {
             return chain.proceed(request)
         }

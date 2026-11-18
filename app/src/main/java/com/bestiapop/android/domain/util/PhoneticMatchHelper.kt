@@ -161,4 +161,54 @@ object PhoneticMatchHelper {
         }
         return list
     }
+
+    fun levenshtein(
+        a: String,
+        b: String,
+    ): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        val prev = IntArray(b.length + 1) { it }
+        val cur = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            cur[0] = i
+            val ca = a[i - 1]
+            for (j in 1..b.length) {
+                val cost = if (ca == b[j - 1]) 0 else 1
+                cur[j] = minOf(cur[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost)
+            }
+            for (j in prev.indices) prev[j] = cur[j]
+        }
+        return prev[b.length]
+    }
+
+    /**
+     * Checks if a single query token fuzzily matches a target token allowing
+     * an edit distance proportional to word length:
+     * - length 1..2: exact match only
+     * - length >= 3: prefix match (target token starts with query token)
+     * - length 4..5: max edit distance 1 (e.g. "piggy" <-> "peggy", "dane" <-> "dance")
+     * - length >= 6: max edit distance 2 (e.g. "kinikotekoku" <-> "kinokoteikoku", "nirvaa" <-> "nirvana")
+     */
+    fun matchesFuzzyToken(
+        queryToken: String,
+        targetToken: String,
+    ): Boolean {
+        if (queryToken == targetToken) return true
+        if (queryToken.isEmpty() || targetToken.isEmpty()) return false
+        val q = queryToken.replace('3', 'e').replace('0', 'o').replace('1', 'i')
+        val t = targetToken.replace('3', 'e').replace('0', 'o').replace('1', 'i')
+        if (q == t) return true
+        if (q.length >= 3 && t.length >= 3 && t.startsWith(q)) return true
+        val maxDist =
+            when {
+                q.length <= 3 -> 0
+                q.length <= 5 -> 1
+                else -> 2
+            }
+        if (maxDist == 0) return false
+        if (kotlin.math.abs(q.length - t.length) > maxDist) return false
+        return levenshtein(q, t) <= maxDist
+    }
 }

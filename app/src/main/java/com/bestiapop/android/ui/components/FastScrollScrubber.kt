@@ -323,15 +323,7 @@ fun FastScrollScrubber(
     var railHeightPx by remember { mutableFloatStateOf(0f) }
 
     val density = LocalDensity.current
-    val bubbleOffsetY =
-        remember(touchY, railHeightPx) {
-            if (railHeightPx <= 0f) {
-                0
-            } else {
-                val clampedY = touchY.coerceIn(0f, railHeightPx)
-                with(density) { (clampedY - 24.dp.toPx()).roundToInt() }
-            }
-        }
+    val bubbleOffsetYPx = with(density) { 24.dp.toPx() }
 
     Box(
         modifier =
@@ -352,8 +344,11 @@ fun FastScrollScrubber(
             modifier =
                 Modifier
                     .align(if (isLeft) Alignment.TopStart else Alignment.TopEnd)
-                    .offset { IntOffset(x = 0, y = bubbleOffsetY) }
-                    .padding(start = if (isLeft) 44.dp else 0.dp, end = if (isLeft) 0.dp else 44.dp),
+                    .offset {
+                        val clampedY = if (railHeightPx <= 0f) 0f else touchY.coerceIn(0f, railHeightPx)
+                        val bubbleOffset = (clampedY - bubbleOffsetYPx).roundToInt()
+                        IntOffset(x = 0, y = bubbleOffset)
+                    }.padding(start = if (isLeft) 44.dp else 0.dp, end = if (isLeft) 0.dp else 44.dp),
         ) {
             FastScrollIndicatorBubble(section = currentSection)
         }
@@ -373,25 +368,26 @@ fun FastScrollScrubber(
             }
         }
 
-        val scrollFraction by remember(listState) {
-            derivedStateOf {
-                val layoutInfo = listState.layoutInfo
-                val totalItems = layoutInfo.totalItemsCount
-                if (totalItems <= 1) {
-                    0f
-                } else {
-                    val first = listState.firstVisibleItemIndex
-                    (first.toFloat() / (totalItems - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+        val scrollFractionProvider =
+            remember(listState) {
+                {
+                    val layoutInfo = listState.layoutInfo
+                    val totalItems = layoutInfo.totalItemsCount
+                    if (totalItems <= 1) {
+                        0f
+                    } else {
+                        val first = listState.firstVisibleItemIndex
+                        (first.toFloat() / (totalItems - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+                    }
                 }
             }
-        }
 
         // Vertical touch rail (Level 1 primitive)
         FastScrollRail(
             sections = sections,
             activeIndex = if (isDragging) safeActiveIndex else -1,
             currentVisibleIndex = currentVisibleSectionIndex,
-            scrollFraction = scrollFraction,
+            scrollFraction = scrollFractionProvider,
             isDragging = isDragging,
             side = side,
             onSectionSelected = { newIndex, absoluteY ->
@@ -427,7 +423,7 @@ fun FastScrollRail(
     sections: List<FastScrollSection>,
     activeIndex: Int,
     currentVisibleIndex: Int = -1,
-    scrollFraction: Float = 0f,
+    scrollFraction: () -> Float = { 0f },
     isDragging: Boolean = false,
     side: FastScrollSide = FastScrollSide.RIGHT,
     onSectionSelected: (index: Int, touchY: Float) -> Unit,
@@ -507,14 +503,15 @@ fun FastScrollRail(
         // Continuous position indicator thumb along the rail's inner edge
         if (railHeightPx > 0f) {
             val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
-            val maxTravel = (railHeightPx - thumbHeightPx).coerceAtLeast(0f)
-            val thumbOffsetY = (maxTravel * scrollFraction).roundToInt()
             Box(
                 modifier =
                     Modifier
                         .align(if (isLeft) Alignment.TopEnd else Alignment.TopStart)
-                        .offset { IntOffset(x = 0, y = thumbOffsetY) }
-                        .width(3.dp)
+                        .offset {
+                            val maxTravel = (railHeightPx - thumbHeightPx).coerceAtLeast(0f)
+                            val thumbOffsetY = (maxTravel * scrollFraction().coerceIn(0f, 1f)).roundToInt()
+                            IntOffset(x = 0, y = thumbOffsetY)
+                        }.width(3.dp)
                         .height(thumbHeightDp)
                         .clip(RoundedCornerShape(1.5.dp))
                         .background(
@@ -602,6 +599,34 @@ fun FastScrollRail(
 }
 
 /**
+ * Backward compatible overload accepting a static or state-backed [scrollFraction] Float.
+ */
+@Composable
+fun FastScrollRail(
+    sections: List<FastScrollSection>,
+    activeIndex: Int,
+    currentVisibleIndex: Int = -1,
+    scrollFraction: Float,
+    isDragging: Boolean = false,
+    side: FastScrollSide = FastScrollSide.RIGHT,
+    onSectionSelected: (index: Int, touchY: Float) -> Unit,
+    onTouchFractionChange: (fraction: Float, touchY: Float) -> Unit = { _, _ -> },
+    onDragEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) = FastScrollRail(
+    sections = sections,
+    activeIndex = activeIndex,
+    currentVisibleIndex = currentVisibleIndex,
+    scrollFraction = { scrollFraction },
+    isDragging = isDragging,
+    side = side,
+    onSectionSelected = onSectionSelected,
+    onTouchFractionChange = onTouchFractionChange,
+    onDragEnd = onDragEnd,
+    modifier = modifier,
+)
+
+/**
  * Level 1 overload retaining direct [onTouchFractionChange] callback for continuous granularity.
  */
 @Composable
@@ -609,7 +634,7 @@ fun FastScrollRail(
     sections: List<FastScrollSection>,
     activeIndex: Int,
     currentVisibleIndex: Int = -1,
-    scrollFraction: Float = 0f,
+    scrollFraction: () -> Float = { 0f },
     isDragging: Boolean = false,
     side: FastScrollSide = FastScrollSide.RIGHT,
     onTouchFractionChange: (fraction: Float, touchY: Float) -> Unit,
@@ -624,7 +649,7 @@ fun FastScrollRail(
         isDragging = isDragging,
         side = side,
         onSectionSelected = { index, touchY ->
-            val fraction = if (sections.isNotEmpty()) (index.toFloat() / sections.size).coerceIn(0f, 1f) else 0f
+            val fraction = if (sections.size > 1) (index.toFloat() / (sections.size - 1)).coerceIn(0f, 1f) else 0f
             onTouchFractionChange(fraction, touchY)
         },
         onTouchFractionChange = onTouchFractionChange,
@@ -632,6 +657,32 @@ fun FastScrollRail(
         modifier = modifier,
     )
 }
+
+/**
+ * Backward compatible overload for [onTouchFractionChange] accepting a static Float [scrollFraction].
+ */
+@Composable
+fun FastScrollRail(
+    sections: List<FastScrollSection>,
+    activeIndex: Int,
+    currentVisibleIndex: Int = -1,
+    scrollFraction: Float,
+    isDragging: Boolean = false,
+    side: FastScrollSide = FastScrollSide.RIGHT,
+    onTouchFractionChange: (fraction: Float, touchY: Float) -> Unit,
+    onDragEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) = FastScrollRail(
+    sections = sections,
+    activeIndex = activeIndex,
+    currentVisibleIndex = currentVisibleIndex,
+    scrollFraction = { scrollFraction },
+    isDragging = isDragging,
+    side = side,
+    onTouchFractionChange = onTouchFractionChange,
+    onDragEnd = onDragEnd,
+    modifier = modifier,
+)
 
 /**
  * Floating bubble popup showing the magnified active section and item preview.

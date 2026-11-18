@@ -30,7 +30,7 @@ import com.bestiapop.android.ui.components.AlbumDetailLayout
 import com.bestiapop.android.ui.components.AlbumDownloadStateButton
 import com.bestiapop.android.ui.components.CollectionDetailHero
 import com.bestiapop.android.ui.components.ScreenBackHeader
-import com.bestiapop.android.ui.components.findUiDownloadByTrack
+import com.bestiapop.android.ui.components.buildUiIndex
 import com.bestiapop.android.ui.components.isCurrentPlaying
 import com.bestiapop.android.ui.state.CatalogCollectionKind
 import com.bestiapop.android.ui.state.ItemLibraryStatus
@@ -177,6 +177,9 @@ fun DiscoverCollectionDetailView(
             return
         }
 
+        val activeDownloads = LocalDiscoverContext.current.activeDownloads
+        val downloadIndex = remember(activeDownloads) { activeDownloads.buildUiIndex() }
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 96.dp),
@@ -230,7 +233,7 @@ fun DiscoverCollectionDetailView(
                 key = { index, it -> "candidate-${it.trackNumber}-${it.identity.artist}-${it.identity.title}-$index" },
                 contentType = { _, _ -> "candidate-track-item" },
             ) { _, candidate ->
-                val activeDownload = LocalDiscoverContext.current.activeDownloads.findUiDownloadByTrack(candidate.artist, candidate.title)
+                val activeDownload = downloadIndex[candidate]
                 val isPlaying = isCurrentPlaying(currentItem, candidate.identity.artist, candidate.identity.title)
                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
                     DiscoverTrackListItem(

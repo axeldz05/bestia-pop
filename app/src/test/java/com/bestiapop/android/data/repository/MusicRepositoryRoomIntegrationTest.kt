@@ -451,6 +451,9 @@ class MusicRepositoryRoomIntegrationTest {
             val persistedFile = checkNotNull(storedUri).let { File(java.net.URI(it)) }
             copiedFile = persistedFile
 
+            val reSavedUri = repository().saveAlbumCoverImage(storedUri)
+            assertEquals("Already owned internal URI must be returned as-is without re-copying", storedUri, reSavedUri)
+
             EphemeralCoverContentProvider.readable = false
             source.delete()
 

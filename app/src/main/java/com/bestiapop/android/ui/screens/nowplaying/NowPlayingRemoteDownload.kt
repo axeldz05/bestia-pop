@@ -36,7 +36,7 @@ fun NowPlayingRemoteDownloadButton(
     val download by remember(viewModel, remoteItem.artist, remoteItem.title) {
         viewModel.activeDownloads
             .map { list ->
-                list.findUiDownloadByTrack(remoteItem.artist, remoteItem.title)
+                list.findUiDownloadByTrack(remoteItem)
             }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = null)
 

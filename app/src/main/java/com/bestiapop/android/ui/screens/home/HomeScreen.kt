@@ -43,6 +43,7 @@ import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.isRemote
 import com.bestiapop.android.data.preferences.DiscoverSourcePreference
 import com.bestiapop.android.domain.util.MetadataSplitter
+import com.bestiapop.android.domain.util.PhoneticMatchHelper
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.ui.MusicPlayerViewModel
 import com.bestiapop.android.ui.components.SearchHistorySheet
@@ -62,17 +63,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Immutable
-private data class HomeSearchResult(
+private data class HomeLocalResult(
     val songs: List<Song> = emptyList(),
     val albums: List<Album> = emptyList(),
     val artists: List<Artist> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
-    val unifiedArtists: List<Artist> = emptyList(),
-    val catalogTracks: List<OnlineCatalogTrack> = emptyList(),
-    val catalogAlbums: List<CatalogAlbum> = emptyList(),
 ) {
     companion object {
-        val EMPTY = HomeSearchResult()
+        val EMPTY = HomeLocalResult()
     }
 }
 
@@ -142,6 +140,7 @@ fun HomeScreen(
                 viewModel.clearSelectedCollection()
                 viewModel.popLibraryNested()
                 viewModel.closePlaylistDetail()
+                viewModel.setSearchQuery("")
                 viewModel.setLibraryBrowseFilter(LibraryBrowseFilter.SONGS)
             },
         )
@@ -154,9 +153,9 @@ fun HomeScreen(
     }
 
     // --- HOME FEED & SEARCH ---
-    val allSongs by viewModel.libraryProjection.songs.collectAsStateWithLifecycle()
-    val albums by viewModel.libraryProjection.albums.collectAsStateWithLifecycle()
-    val artists by viewModel.libraryProjection.artists.collectAsStateWithLifecycle()
+    val allSongs by viewModel.libraryProjection.unfilteredSongs.collectAsStateWithLifecycle()
+    val albums by viewModel.libraryProjection.unfilteredAlbums.collectAsStateWithLifecycle()
+    val artists by viewModel.libraryProjection.unfilteredArtists.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle(emptyList())
     val frequentSongs by viewModel.frequentSongs.collectAsStateWithLifecycle()
     val recentSongs by viewModel.libraryProjection.recentSongs.collectAsStateWithLifecycle()
@@ -185,19 +184,16 @@ fun HomeScreen(
             SongItemActions.from(songActions, songDialogs)
         }
 
-    val searchResult by produceState(
-        initialValue = HomeSearchResult.EMPTY,
+    val localResult by produceState(
+        initialValue = HomeLocalResult.EMPTY,
         searchQuery,
         allSongs,
         albums,
         artists,
         playlists,
-        catalogSearch.tracks,
-        catalogSearch.albums,
-        catalogSearch.artists,
     ) {
         if (searchQuery.isBlank()) {
-            value = HomeSearchResult.EMPTY
+            value = HomeLocalResult.EMPTY
             return@produceState
         }
         value =
@@ -206,46 +202,65 @@ fun HomeScreen(
                 val normQuery = TrackMatchKeys.normalize(cleanQuery)
                 val tokens = normQuery.split(' ').filter { it.isNotEmpty() }
 
-                val direct = viewModel.filterLocalSongs(allSongs, cleanQuery)
-                val directIds = direct.mapTo(HashSet()) { it.id }
-                val fromCatalog = mutableListOf<Song>()
-                if (catalogSearch.tracks.isNotEmpty()) {
-                    for (remote in catalogSearch.tracks) {
-                        val matched = viewModel.findLocalSongFor(remote.identity)
-                        if (matched != null && !matched.isRemote && directIds.add(matched.id)) {
-                            fromCatalog.add(matched)
-                        }
-                    }
-                }
-                val matchingSongs = if (fromCatalog.isEmpty()) direct else direct + fromCatalog
+                val matchingSongs = viewModel.filterLocalSongs(allSongs, cleanQuery)
 
-                val matchingAlbums =
+                val directAlbums =
                     if (normQuery.isEmpty()) {
                         emptyList()
                     } else {
                         albums.filter { album ->
                             TrackMatchKeys.matchesQuery(
-                                "${album.name} ${album.artist}",
+                                "${album.displayName} ${album.name} ${album.artist} ${album.genre ?: ""}",
                                 normQuery,
                                 tokens,
                             )
                         }
                     }
+                val matchingAlbums =
+                    if (directAlbums.isNotEmpty()) {
+                        directAlbums
+                    } else if (tokens.isNotEmpty()) {
+                        albums.filter { album ->
+                            val haystack = "${album.displayName} ${album.name} ${album.artist} ${album.genre ?: ""}"
+                            val words = TrackMatchKeys.normalize(haystack).split(' ').filter { it.isNotEmpty() }
+                            tokens.all { qToken -> words.any { word -> PhoneticMatchHelper.matchesFuzzyToken(qToken, word) } } ||
+                                (
+                                    normQuery.length >= 3 &&
+                                        (
+                                            PhoneticMatchHelper.matchesPhonetically(normQuery, "${album.name} ${album.artist}") ||
+                                                PhoneticMatchHelper.matchesPhonetically(normQuery, album.name)
+                                        )
+                                )
+                        }
+                    } else {
+                        emptyList()
+                    }
 
-                val matchingArtists =
+                val directArtists =
                     if (normQuery.isEmpty()) {
                         emptyList()
                     } else {
                         artists.filter { artist ->
-                            TrackMatchKeys.matchesQuery(
-                                artist.name,
-                                normQuery,
-                                tokens,
-                            )
+                            TrackMatchKeys.matchesQuery(artist.name, normQuery, tokens) ||
+                                MetadataSplitter.artistAliases(artist.name).any { alias ->
+                                    TrackMatchKeys.matchesQuery(alias, normQuery, tokens)
+                                }
                         }
                     }
+                val matchingArtists =
+                    if (directArtists.isNotEmpty()) {
+                        directArtists
+                    } else if (tokens.isNotEmpty()) {
+                        artists.filter { artist ->
+                            val words = TrackMatchKeys.normalize(artist.name).split(' ').filter { it.isNotEmpty() }
+                            tokens.all { qToken -> words.any { word -> PhoneticMatchHelper.matchesFuzzyToken(qToken, word) } } ||
+                                (normQuery.length >= 3 && PhoneticMatchHelper.matchesPhonetically(normQuery, artist.name))
+                        }
+                    } else {
+                        emptyList()
+                    }
 
-                val matchingPlaylists =
+                val directPlaylists =
                     if (normQuery.isEmpty()) {
                         emptyList()
                     } else {
@@ -257,38 +272,54 @@ fun HomeScreen(
                             )
                         }
                     }
-
-                val unified = MetadataSplitter.deduplicateArtists(matchingArtists + catalogSearch.artists)
-
-                val deduplicatedTracks =
-                    if (catalogSearch.tracks.isEmpty()) {
-                        emptyList()
-                    } else {
-                        catalogSearch.tracks.filterNot { remote ->
-                            viewModel.findLocalSongFor(remote.identity) != null
+                val matchingPlaylists =
+                    if (directPlaylists.isNotEmpty()) {
+                        directPlaylists
+                    } else if (tokens.isNotEmpty()) {
+                        playlists.filter { playlist ->
+                            val words = TrackMatchKeys.normalize(playlist.name).split(' ').filter { it.isNotEmpty() }
+                            tokens.all { qToken -> words.any { word -> PhoneticMatchHelper.matchesFuzzyToken(qToken, word) } } ||
+                                (normQuery.length >= 3 && PhoneticMatchHelper.matchesPhonetically(normQuery, playlist.name))
                         }
+                    } else {
+                        emptyList()
                     }
 
-                val deduplicatedAlbums =
-                    if (catalogSearch.albums.isEmpty()) {
-                        emptyList()
-                    } else {
-                        catalogSearch.albums.filterNot { catAlb ->
-                            viewModel.getAlbumLibraryStatus(catAlb.title, catAlb.artist) == ItemLibraryStatus.DOWNLOADED
-                        }
-                    }
-
-                HomeSearchResult(
+                HomeLocalResult(
                     songs = matchingSongs,
                     albums = matchingAlbums,
                     artists = matchingArtists,
                     playlists = matchingPlaylists,
-                    unifiedArtists = unified,
-                    catalogTracks = deduplicatedTracks,
-                    catalogAlbums = deduplicatedAlbums,
                 )
             }
     }
+
+    val unifiedArtists =
+        remember(localResult.artists, catalogSearch.artists) {
+            MetadataSplitter.deduplicateArtists(localResult.artists + catalogSearch.artists)
+        }
+
+    val deduplicatedTracks =
+        remember(catalogSearch.tracks, localResult.songs) {
+            if (catalogSearch.tracks.isEmpty()) {
+                emptyList()
+            } else {
+                catalogSearch.tracks.filterNot { remote ->
+                    viewModel.findLocalSongFor(remote.identity) != null
+                }
+            }
+        }
+
+    val deduplicatedAlbums =
+        remember(catalogSearch.albums, albums) {
+            if (catalogSearch.albums.isEmpty()) {
+                emptyList()
+            } else {
+                catalogSearch.albums.filterNot { catAlb ->
+                    viewModel.getAlbumLibraryStatus(catAlb.title, catAlb.artist) == ItemLibraryStatus.DOWNLOADED
+                }
+            }
+        }
 
     // Prepare Speed Dial items
     val speedDialItems =
@@ -328,6 +359,7 @@ fun HomeScreen(
         searchQuery = ""
         isSearchActive = false
         viewModel.setCatalogSearchDraft("")
+        viewModel.cancelCatalogSearch()
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
     }
@@ -336,12 +368,22 @@ fun HomeScreen(
         // --- TOP SEARCH BAR ---
         HomeTopSearchBar(
             query = searchQuery,
-            onQueryDebounced = { debouncedQuery ->
-                if (searchQuery != debouncedQuery) {
-                    searchQuery = debouncedQuery
-                    if (!isOfflineMode && debouncedQuery.isNotBlank()) {
-                        viewModel.searchCatalogDebounced(query = debouncedQuery, debounceMs = 200L)
+            onQueryChange = { newQuery ->
+                if (searchQuery != newQuery) {
+                    searchQuery = newQuery
+                    if (newQuery.isBlank()) {
+                        viewModel.setCatalogSearchDraft("")
+                        viewModel.cancelCatalogSearch()
+                    } else {
+                        viewModel.setCatalogSearchDraft(newQuery)
                     }
+                }
+            },
+            onQueryDebounced = { debouncedQuery ->
+                if (!isOfflineMode && debouncedQuery.isNotBlank()) {
+                    viewModel.searchCatalog(query = debouncedQuery, saveToRecent = false)
+                } else if (debouncedQuery.isBlank()) {
+                    viewModel.cancelCatalogSearch()
                 }
             },
             onActiveChanged = { active ->
@@ -350,6 +392,7 @@ fun HomeScreen(
                     if (!active) {
                         searchQuery = ""
                         viewModel.setCatalogSearchDraft("")
+                        viewModel.cancelCatalogSearch()
                     }
                 }
             },
@@ -357,6 +400,8 @@ fun HomeScreen(
                 searchQuery = query
                 viewModel.setCatalogSearchDraft(query)
                 viewModel.commitActiveSearchToHistory(query)
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
                 if (!isOfflineMode && query.isNotBlank()) {
                     viewModel.submitCatalogSearch(query)
                 }
@@ -365,6 +410,7 @@ fun HomeScreen(
                 searchQuery = ""
                 isSearchActive = false
                 viewModel.setCatalogSearchDraft("")
+                viewModel.cancelCatalogSearch()
             },
             onOpenHistory = { showSearchHistorySheet = true },
         )
@@ -391,21 +437,21 @@ fun HomeScreen(
             UnifiedSearchSection(
                 searchQuery = searchQuery,
                 lazyListState = searchListState,
-                localSongs = searchResult.songs,
-                localAlbums = searchResult.albums,
-                localPlaylists = searchResult.playlists,
-                catalogTracks = searchResult.catalogTracks,
-                catalogAlbums = searchResult.catalogAlbums,
+                localSongs = localResult.songs,
+                localAlbums = localResult.albums,
+                localPlaylists = localResult.playlists,
+                catalogTracks = deduplicatedTracks,
+                catalogAlbums = deduplicatedAlbums,
                 catalogPlaylists = catalogSearch.playlists,
                 isSearchingOnline = catalogSearch.isSearching,
                 currentSongUri = currentItem?.mediaId,
                 songItemActions = songItemActions,
                 onPlayLocalSong =
-                    remember(viewModel, searchResult.songs, allSongs) {
+                    remember(viewModel, localResult.songs, allSongs) {
                         { song ->
                             viewModel.playSearchedSong(
                                 song = song,
-                                filteredCollection = searchResult.songs,
+                                filteredCollection = localResult.songs,
                                 fullCollection = allSongs,
                             )
                         }
@@ -441,11 +487,11 @@ fun HomeScreen(
                 activeDownloads = activeDownloads,
                 canLoadMoreOnline = catalogSearch.canLoadMore,
                 isLoadingMoreOnline = catalogSearch.isLoadingMore,
-                artists = searchResult.unifiedArtists,
+                artists = unifiedArtists,
                 onSelectArtist =
-                    remember(viewModel, searchResult.artists, isOfflineMode) {
+                    remember(viewModel, localResult.artists, isOfflineMode) {
                         { artist ->
-                            val isLocal = searchResult.artists.any { it.name.equals(artist.name, ignoreCase = true) }
+                            val isLocal = localResult.artists.any { it.name.equals(artist.name, ignoreCase = true) }
                             if (isLocal || isOfflineMode) {
                                 viewModel.openLibraryArtist(artist.name)
                             } else {

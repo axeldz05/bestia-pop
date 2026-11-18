@@ -275,9 +275,9 @@ fun NowPlayingScreen(
         val targetArtist = effectiveArtistName ?: item.artist
         val local = matchedAlbum ?: viewModel.findMatchingLocalAlbum(name, targetArtist)
         if (local != null) {
-            goToLibrary { viewModel.openAlbum(name, targetArtist, item.artworkUri) }
+            goToLibrary { viewModel.openAlbum(name, targetArtist, item.artworkUri, sourceTrack = item) }
         } else {
-            goToDiscover { viewModel.openAlbum(name, targetArtist, item.artworkUri) }
+            goToDiscover { viewModel.openAlbum(name, targetArtist, item.artworkUri, sourceTrack = item) }
         }
     }
 

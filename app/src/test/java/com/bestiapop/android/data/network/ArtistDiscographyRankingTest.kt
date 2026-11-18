@@ -219,4 +219,107 @@ class ArtistDiscographyRankingTest {
         assertTrue(MetadataFetcher.isArtistMatching("Kino", "Кино"))
         assertFalse(MetadataFetcher.isArtistMatching("Taylor Swift", "Kanye West"))
     }
+
+    @Test
+    fun testSelectBestMatchingAlbum_prefersStudioOverInstrumentalWhenTargetHasNoInstrumental() {
+        val candidates =
+            listOf(
+                CatalogAlbum(id = "1", title = "Dance Gavin Dance (Instrumental)", artist = "Dance Gavin Dance", coverUrl = "c1"),
+                CatalogAlbum(id = "2", title = "Dance Gavin Dance", artist = "Dance Gavin Dance", coverUrl = "c2"),
+            )
+        val selected =
+            MetadataFetcher.selectBestMatchingAlbum(
+                candidates = candidates,
+                targetTitle = "Dance Gavin Dance",
+                targetArtist = "Dance Gavin Dance",
+                titleExtractor = { it.title },
+                artistExtractor = { it.artist },
+            )
+        assertNotNull(selected)
+        assertEquals("2", selected?.id)
+        assertEquals("Dance Gavin Dance", selected?.title)
+    }
+
+    @Test
+    fun testSelectBestMatchingAlbum_selectsInstrumentalWhenTargetSpecifiesInstrumental() {
+        val candidates =
+            listOf(
+                CatalogAlbum(id = "1", title = "Dance Gavin Dance (Instrumental)", artist = "Dance Gavin Dance", coverUrl = "c1"),
+                CatalogAlbum(id = "2", title = "Dance Gavin Dance", artist = "Dance Gavin Dance", coverUrl = "c2"),
+            )
+        val selected =
+            MetadataFetcher.selectBestMatchingAlbum(
+                candidates = candidates,
+                targetTitle = "Dance Gavin Dance (Instrumental)",
+                targetArtist = "Dance Gavin Dance",
+                titleExtractor = { it.title },
+                artistExtractor = { it.artist },
+            )
+        assertNotNull(selected)
+        assertEquals("1", selected?.id)
+        assertEquals("Dance Gavin Dance (Instrumental)", selected?.title)
+    }
+
+    @Test
+    fun testSelectBestMatchingAlbum_keepsOnlyMatchingEvenIfInstrumentalOrDeluxe() {
+        val candidates =
+            listOf(
+                CatalogAlbum(id = "1", title = "Dance Gavin Dance (Instrumental)", artist = "Dance Gavin Dance", coverUrl = "c1"),
+            )
+        val selected =
+            MetadataFetcher.selectBestMatchingAlbum(
+                candidates = candidates,
+                targetTitle = "Dance Gavin Dance",
+                targetArtist = "Dance Gavin Dance",
+                titleExtractor = { it.title },
+                artistExtractor = { it.artist },
+            )
+        assertNotNull(selected)
+        assertEquals("1", selected?.id)
+    }
+
+    @Test
+    fun testSelectBestMatchingAlbum_prefersStandardOverDeluxeWhenTargetHasNoDeluxe() {
+        val candidates =
+            listOf(
+                CatalogAlbum(id = "1", title = "Meteora (Deluxe Edition)", artist = "Linkin Park", coverUrl = "c1"),
+                CatalogAlbum(id = "2", title = "Meteora", artist = "Linkin Park", coverUrl = "c2"),
+            )
+        val selected =
+            MetadataFetcher.selectBestMatchingAlbum(
+                candidates = candidates,
+                targetTitle = "Meteora",
+                targetArtist = "Linkin Park",
+                titleExtractor = { it.title },
+                artistExtractor = { it.artist },
+            )
+        assertNotNull(selected)
+        assertEquals("2", selected?.id)
+    }
+
+    @Test
+    fun testSelectBestMatchingAlbum_usesSourceTrackToDisambiguate() {
+        val candidates =
+            listOf(
+                CatalogAlbum(id = "1", title = "Dance Gavin Dance (Instrumental)", artist = "Dance Gavin Dance", coverUrl = "c1"),
+                CatalogAlbum(id = "2", title = "Dance Gavin Dance", artist = "Dance Gavin Dance", coverUrl = "c2"),
+            )
+        val sourceTrack =
+            TrackIdentity(
+                title = "Alex English (Instrumental)",
+                artist = "Dance Gavin Dance",
+                album = "Dance Gavin Dance",
+            )
+        val selected =
+            MetadataFetcher.selectBestMatchingAlbum(
+                candidates = candidates,
+                targetTitle = "Dance Gavin Dance",
+                targetArtist = "Dance Gavin Dance",
+                sourceTrack = sourceTrack,
+                titleExtractor = { it.title },
+                artistExtractor = { it.artist },
+            )
+        assertNotNull(selected)
+        assertEquals("1", selected?.id)
+    }
 }

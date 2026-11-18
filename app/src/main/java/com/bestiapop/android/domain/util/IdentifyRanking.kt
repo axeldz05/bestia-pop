@@ -278,7 +278,7 @@ object IdentifyRanking {
             return max(short.length.toFloat() / long.length, CONTAINMENT_BOOST).coerceIn(0f, 1f)
         }
         if (ca.length > 80 || cb.length > 80) return 0f
-        val dist = levenshtein(ca, cb)
+        val dist = PhoneticMatchHelper.levenshtein(ca, cb)
         return (1f - dist.toFloat() / max(ca.length, cb.length)).coerceIn(0f, 1f)
     }
 
@@ -958,25 +958,4 @@ object IdentifyRanking {
             """\b(live|concert|performance|session|letra|letras|lyrics?|remix|bootleg|cover|karaoke|acoustic)\b""",
             RegexOption.IGNORE_CASE,
         )
-
-    private fun levenshtein(
-        a: String,
-        b: String,
-    ): Int {
-        if (a == b) return 0
-        if (a.isEmpty()) return b.length
-        if (b.isEmpty()) return a.length
-        val prev = IntArray(b.length + 1) { it }
-        val cur = IntArray(b.length + 1)
-        for (i in 1..a.length) {
-            cur[0] = i
-            val ca = a[i - 1]
-            for (j in 1..b.length) {
-                val cost = if (ca == b[j - 1]) 0 else 1
-                cur[j] = minOf(cur[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost)
-            }
-            for (j in prev.indices) prev[j] = cur[j]
-        }
-        return prev[b.length]
-    }
 }

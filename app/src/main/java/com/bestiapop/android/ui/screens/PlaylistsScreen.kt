@@ -70,6 +70,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bestiapop.android.data.model.ActiveDownload
 import com.bestiapop.android.data.model.DownloadMessages
 import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Playlist
@@ -102,8 +103,8 @@ import com.bestiapop.android.ui.components.SongItemActions
 import com.bestiapop.android.ui.components.SongListItem
 import com.bestiapop.android.ui.components.SongQueueActions
 import com.bestiapop.android.ui.components.SubmenuSwipeBox
+import com.bestiapop.android.ui.components.buildUiIndex
 import com.bestiapop.android.ui.components.findTracksDownloadProgress
-import com.bestiapop.android.ui.components.findUiDownloadByTrack
 import com.bestiapop.android.ui.components.isCurrentPlaying
 import com.bestiapop.android.ui.components.rememberReorderListState
 import com.bestiapop.android.ui.components.rememberSongQueueActions
@@ -519,6 +520,7 @@ private fun PlaylistDetailScreen(
                 }
 
                 val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
+                val downloadIndex = remember(activeDownloads) { activeDownloads.buildUiIndex() }
                 val remoteSongs = remember(localSongs) { localSongs.map { it.song }.filter { it.isRemote } }
                 val hasUndownloaded = remoteSongs.isNotEmpty() || pendingTracks.isNotEmpty()
                 val undownloadedMetas: List<TrackMeta> =
@@ -651,8 +653,8 @@ private fun PlaylistDetailScreen(
                                 contentType = { _, _ -> "pending" },
                             ) { pendingIndex, pending ->
                                 PlaylistPendingTrackItem(
-                                    viewModel = viewModel,
                                     pending = pending,
+                                    download = downloadIndex[pending],
                                     highlighted =
                                         isCurrentPlaying(
                                             currentItem ?: currentSong?.toPlayableItem(),
@@ -702,21 +704,14 @@ private fun PlaylistDetailScreen(
 
 @Composable
 private fun PlaylistPendingTrackItem(
-    viewModel: MusicPlayerViewModel,
     pending: PlaylistPendingTrack,
+    download: ActiveDownload? = null,
     highlighted: Boolean = false,
     onClick: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
     swipeAction: SubmenuSwipeAction = LocalSubmenuGestureSettings.current.swipeLeftAction,
     onSwipeAction: (() -> Unit)? = null,
 ) {
-    val download by remember(viewModel, pending.artist, pending.title) {
-        viewModel.activeDownloads
-            .map { list ->
-                list.findUiDownloadByTrack(pending.artist, pending.title)
-            }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = null)
-
     RemoteTrackPlaceholderRow(
         title = pending.title,
         artist = pending.artist,

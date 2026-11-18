@@ -62,7 +62,7 @@ import com.bestiapop.android.domain.util.filterNotMatchingSongs
 import com.bestiapop.android.ui.components.ArtworkThumbnail
 import com.bestiapop.android.ui.components.SongItemActions
 import com.bestiapop.android.ui.components.SongListItem
-import com.bestiapop.android.ui.components.findUiDownloadByTrack
+import com.bestiapop.android.ui.components.buildUiIndex
 import com.bestiapop.android.ui.screens.discover.DiscoverTrackListItem
 
 @Composable
@@ -119,6 +119,9 @@ fun UnifiedSearchSection(
     var isArtistsExpanded by rememberSaveable { mutableStateOf(true) }
     var isLocalExpanded by rememberSaveable { mutableStateOf(true) }
     var isStreamingExpanded by rememberSaveable { mutableStateOf(true) }
+    var showAllLocalSongs by rememberSaveable(searchQuery) { mutableStateOf(false) }
+
+    val downloadIndex = remember(activeDownloads) { activeDownloads.buildUiIndex() }
 
     LazyColumn(
         state = lazyListState,
@@ -234,8 +237,9 @@ fun UnifiedSearchSection(
                     )
                 }
             } else if (localSongs.isNotEmpty()) {
+                val displayedSongs = if (showAllLocalSongs) localSongs else localSongs.take(20)
                 items(
-                    items = localSongs.take(20),
+                    items = displayedSongs,
                     key = { "local-search-${it.id}" },
                 ) { song ->
                     SongListItem(
@@ -245,6 +249,30 @@ fun UnifiedSearchSection(
                         onClick = { onPlayLocalSong(song) },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+                if (localSongs.size > 20) {
+                    item {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            OutlinedButton(
+                                onClick = { showAllLocalSongs = !showAllLocalSongs },
+                            ) {
+                                Text(
+                                    text =
+                                        if (showAllLocalSongs) {
+                                            "Mostrar menos"
+                                        } else {
+                                            "Ver todas las ${localSongs.size} canciones locales"
+                                        },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -367,7 +395,7 @@ fun UnifiedSearchSection(
                     items = deduplicatedCatalogTracks,
                     key = { "stream-search-${it.id}" },
                 ) { track ->
-                    val activeDownload = activeDownloads.findUiDownloadByTrack(track.artist, track.title)
+                    val activeDownload = downloadIndex[track]
                     DiscoverTrackListItem(
                         track = track,
                         onPlay = { onPlayCatalogTrack(track) },

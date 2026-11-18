@@ -124,6 +124,8 @@ fun AlbumDetailLayout(
             return
         }
 
+        val downloadIndex = remember(activeDownloads) { activeDownloads.buildUiIndex() }
+
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -232,7 +234,7 @@ fun AlbumDetailLayout(
                     key = { idx, it -> "album-candidate-${it.trackNumber}-${it.identity.artist}-${it.identity.title}-$idx" },
                     contentType = { _, _ -> "candidate-track-item" },
                 ) { _, candidate ->
-                    val activeDownload = activeDownloads.findUiDownloadByTrack(candidate.artist, candidate.title)
+                    val activeDownload = downloadIndex[candidate]
                     val isPlaying = isCurrentPlaying(currentItem, candidate.identity.artist, candidate.identity.title)
                     val trackStatus = actions.getTrackStatus(candidate)
                     Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {

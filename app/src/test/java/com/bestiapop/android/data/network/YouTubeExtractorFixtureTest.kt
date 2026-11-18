@@ -166,6 +166,78 @@ class YouTubeExtractorFixtureTest {
             assertEquals("/youtubei/v1/player", secondPlayer.requestUrl?.encodedPath)
         }
 
+    @Test
+    fun jsonStreamReader_parsesEscapesAndNestedStructuresCorrectly() {
+        val json =
+            """
+            {
+              "str": "Hello \"World\" \\ \/ \b \f \n \r \t \u0041",
+              "nested": {
+                "arr": [1, "two", {"three": true}],
+                "num": 42
+              },
+              "other": "skip me"
+            }
+            """.trimIndent()
+        val reader = JsonStreamReader(java.io.StringReader(json))
+        assertEquals('{'.code, reader.skipWhitespace())
+        reader.nextChar()
+        assertTrue(reader.hasNext())
+        assertEquals("str", reader.readString())
+        reader.skipWhitespace()
+        assertEquals(':'.code, reader.nextChar())
+        val decoded = reader.readString()
+        assertEquals("Hello \"World\" \\ / \b \u000C \n \r \t A", decoded)
+        assertTrue(reader.hasNext())
+        assertEquals("nested", reader.readString())
+        reader.skipWhitespace()
+        assertEquals(':'.code, reader.nextChar())
+        val subtree = reader.readSubtreeJson()
+        assertTrue(subtree.startsWith("{"))
+        assertTrue(subtree.contains("\"num\": 42"))
+        assertTrue(reader.hasNext())
+        assertEquals("other", reader.readString())
+        reader.skipWhitespace()
+        assertEquals(':'.code, reader.nextChar())
+        reader.skipValue()
+        org.junit.Assert.assertFalse(reader.hasNext())
+        reader.close()
+    }
+
+    @Test
+    fun extractSearchItemObjects_handlesTwoColumnSearchResults() {
+        val json =
+            """
+            {
+              "responseContext": {"serviceTrackingParams": []},
+              "contents": {
+                "twoColumnSearchResultsRenderer": {
+                  "primaryContents": {
+                    "sectionListRenderer": {
+                      "contents": [{
+                        "itemSectionRenderer": {
+                          "contents": [
+                            {"videoRenderer": {"videoId": "vid_col1"}},
+                            {"compactVideoRenderer": {"videoId": "vid_col2"}}
+                          ]
+                        }
+                      }]
+                    }
+                  }
+                }
+              }
+            }
+            """.trimIndent()
+        val items = mutableListOf<String>()
+        extractSearchItemObjects(java.io.StringReader(json)) { obj ->
+            val vid =
+                obj.optJSONObject("videoRenderer")?.optString("videoId")
+                    ?: obj.optJSONObject("compactVideoRenderer")?.optString("videoId")
+            if (vid != null) items.add(vid)
+        }
+        assertEquals(listOf("vid_col1", "vid_col2"), items)
+    }
+
     private fun enqueueJson(body: String) {
         server.enqueue(
             MockResponse()

@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -40,7 +41,7 @@ import com.bestiapop.android.data.model.CatalogGenre
 import com.bestiapop.android.data.model.CatalogPlaylist
 import com.bestiapop.android.data.model.OnlineCatalogTrack
 import com.bestiapop.android.ui.components.EmptyListHint
-import com.bestiapop.android.ui.components.findUiDownloadByTrack
+import com.bestiapop.android.ui.components.buildUiIndex
 
 /**
  * Level 2: Shared stack frame bundling user interaction callbacks across Discover feed and search.
@@ -147,6 +148,9 @@ fun DiscoverSearchResultsView(
                     }
                 }
             } else {
+                val activeDownloads = LocalDiscoverContext.current.activeDownloads
+                val downloadIndex = remember(activeDownloads) { activeDownloads.buildUiIndex() }
+
                 LazyColumn(
                     modifier = modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
@@ -157,7 +161,7 @@ fun DiscoverSearchResultsView(
                         key = { "search-track-${it.id}" },
                         contentType = { "search-track-item" },
                     ) { track ->
-                        val activeDownload = LocalDiscoverContext.current.activeDownloads.findUiDownloadByTrack(track.artist, track.title)
+                        val activeDownload = downloadIndex[track]
                         DiscoverTrackListItem(
                             track = track,
                             onPlay = { onPlayTrack(track) },

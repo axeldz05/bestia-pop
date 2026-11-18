@@ -19,26 +19,63 @@ object TrackMatchKeys {
     private val PUNCT = Regex("[\\p{Punct}\\p{IsPunctuation}]")
     private val WHITESPACE = Regex("\\s+")
 
-    private const val MAX_NORMALIZE_CACHE_ENTRIES = 1000
-    private const val MAX_CANDIDATE_KEYS_CACHE_ENTRIES = 1000
+    const val DEFAULT_CACHE_CAPACITY = 2000
+    const val MAX_CACHE_CEILING = 50_000
+
+    @Volatile
+    private var maxNormalizeEntries = DEFAULT_CACHE_CAPACITY
+
+    @Volatile
+    private var maxCandidateKeysEntries = DEFAULT_CACHE_CAPACITY
 
     private val normalizeCache =
         object : java.util.LinkedHashMap<String, String>(128, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > MAX_NORMALIZE_CACHE_ENTRIES
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > maxNormalizeEntries
         }
 
     private val candidateKeysCache =
         object : java.util.LinkedHashMap<String, List<String>>(128, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?): Boolean =
-                size > MAX_CANDIDATE_KEYS_CACHE_ENTRIES
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?): Boolean = size > maxCandidateKeysEntries
         }
 
     private val cacheLock = Any()
+
+    val currentNormalizeCacheCapacity: Int
+        get() = maxNormalizeEntries
+
+    val currentCandidateKeysCacheCapacity: Int
+        get() = maxCandidateKeysEntries
+
+    val normalizeCacheSize: Int
+        get() = synchronized(cacheLock) { normalizeCache.size }
+
+    val candidateKeysCacheSize: Int
+        get() = synchronized(cacheLock) { candidateKeysCache.size }
+
+    /**
+     * Level 1: Dynamically scales the normalization and candidate match key LRU caches
+     * based on library size to prevent cache thrashing for libraries with >1,000 songs.
+     * Capped at [MAX_CACHE_CEILING] to maintain clean memory behavior.
+     */
+    fun ensureCapacity(librarySize: Int) {
+        if (librarySize <= 0) return
+        val target = (librarySize * 3).coerceIn(DEFAULT_CACHE_CAPACITY, MAX_CACHE_CEILING)
+        synchronized(cacheLock) {
+            if (target > maxNormalizeEntries) {
+                maxNormalizeEntries = target
+            }
+            if (target > maxCandidateKeysEntries) {
+                maxCandidateKeysEntries = target
+            }
+        }
+    }
 
     fun clearCaches() {
         synchronized(cacheLock) {
             normalizeCache.clear()
             candidateKeysCache.clear()
+            maxNormalizeEntries = DEFAULT_CACHE_CAPACITY
+            maxCandidateKeysEntries = DEFAULT_CACHE_CAPACITY
         }
     }
 
@@ -116,6 +153,77 @@ object TrackMatchKeys {
             .replace("ee", "e")
     }
 
+    internal val SEARCH_STOP_WORDS =
+        setOf(
+            "the",
+            "a",
+            "an",
+            "el",
+            "la",
+            "los",
+            "las",
+            "un",
+            "una",
+            "unos",
+            "unas",
+            "de",
+            "del",
+            "by",
+            "and",
+            "y",
+            "und",
+            "et",
+            "con",
+            "with",
+            "feat",
+            "ft",
+            "featuring",
+            "vs",
+            "versus",
+            "cancion",
+            "tema",
+            "song",
+            "track",
+            "album",
+            "disco",
+            "musica",
+        )
+
+    /**
+     * Level 1 primitive: Ultra-fast match against a pre-normalized haystack (from searchHaystack).
+     * Zero string allocations, zero ICU Normalizer calls, zero regex executions.
+     */
+    fun matchesNormalizedHaystack(
+        haystack: String,
+        normalizedQuery: String,
+        queryTokens: List<String> = emptyList(),
+        foldedQuery: String? = null,
+        meaningfulTokens: List<String>? = null,
+    ): Boolean {
+        if (normalizedQuery.isEmpty()) return true
+        if (haystack.contains(normalizedQuery)) return true
+
+        val tokens = if (queryTokens.isNotEmpty()) queryTokens else normalizedQuery.split(' ').filter { it.isNotEmpty() }
+        if (tokens.size > 1 && tokens.all { token -> haystack.contains(token) }) return true
+
+        val mTokens =
+            meaningfulTokens ?: if (tokens.size > 1) {
+                tokens.filterNot { it in SEARCH_STOP_WORDS }
+            } else {
+                emptyList()
+            }
+        if (mTokens.isNotEmpty() && mTokens.size < tokens.size && mTokens.all { token -> haystack.contains(token) }) {
+            return true
+        }
+
+        val fQuery = foldedQuery ?: foldRomajiVowels(normalizedQuery)
+        if (fQuery != normalizedQuery && haystack.contains(fQuery)) {
+            return true
+        }
+
+        return false
+    }
+
     /**
      * Level 1 primitive: Checks if [haystack] matches pre-computed [normalizedQuery] and [queryTokens].
      * Avoids re-normalizing the query or re-splitting tokens when filtering collections.
@@ -126,10 +234,19 @@ object TrackMatchKeys {
         queryTokens: List<String> = emptyList(),
     ): Boolean {
         if (normalizedQuery.isEmpty()) return true
+        if (matchesNormalizedHaystack(haystack, normalizedQuery, queryTokens)) return true
         val normalizedHaystack = normalize(haystack)
         if (normalizedHaystack.contains(normalizedQuery)) return true
         val tokens = if (queryTokens.isNotEmpty()) queryTokens else normalizedQuery.split(' ').filter { it.isNotEmpty() }
         if (tokens.size > 1 && tokens.all { token -> normalizedHaystack.contains(token) }) return true
+
+        // Stop words / connector filtering (e.g. "Yellow by Coldplay", "The Beatles", "Guns and Roses")
+        val meaningfulTokens = if (tokens.size > 1) tokens.filterNot { it in SEARCH_STOP_WORDS } else emptyList()
+        if (meaningfulTokens.isNotEmpty() && meaningfulTokens.size < tokens.size &&
+            meaningfulTokens.all { token -> normalizedHaystack.contains(token) }
+        ) {
+            return true
+        }
 
         // 1. Romaji vowel folding check (e.g. teikoku <-> tekoku, tokyo <-> toukyou)
         val foldedHaystack = foldRomajiVowels(normalizedHaystack)
@@ -479,7 +596,12 @@ object TrackMatchKeys {
     fun candidateMatchKeys(meta: TrackMeta): List<String> = candidateMatchKeys(meta.artist, meta.title)
 
     /** Level 2: Candidate match keys set across an iterable of [TrackMeta] without unpacking. */
-    fun candidateMatchKeys(tracks: Iterable<TrackMeta>): Set<String> = tracks.flatMap { candidateMatchKeys(it) }.toHashSet()
+    fun candidateMatchKeys(tracks: Iterable<TrackMeta>): Set<String> {
+        if (tracks is Collection<TrackMeta>) {
+            ensureCapacity(tracks.size)
+        }
+        return tracks.flatMap { candidateMatchKeys(it) }.toHashSet()
+    }
 
     /** L2: stable [ActiveDownload] / queue id from artist+title (empty if either blank). */
     fun downloadIdFor(
@@ -522,6 +644,7 @@ object TrackMatchKeys {
     fun downloadIdVariantsFor(meta: TrackMeta): List<String> = downloadIdVariantsFor(meta.artist, meta.title)
 
     fun buildLibraryIndex(library: List<Song>): Map<String, Song> {
+        ensureCapacity(library.size)
         val map = HashMap<String, Song>(library.size * 2)
         // Pass 1: Local songs canonical keys take absolute top priority
         for (song in library) {
@@ -582,7 +705,6 @@ object TrackMatchKeys {
             if (!found.isRemote) return found
             if (remoteFallback == null) remoteFallback = found
         }
-        if (remoteFallback != null && !remoteFallback.isRemote) return remoteFallback
 
         // Secondary cross-script / translated title match:
         // When the title is translated into another language (e.g. English vs Japanese/Russian)

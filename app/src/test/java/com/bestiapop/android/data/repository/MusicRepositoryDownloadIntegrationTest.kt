@@ -27,7 +27,9 @@ import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Rule
@@ -337,6 +339,49 @@ class MusicRepositoryDownloadIntegrationTest {
             assertEquals(210_000L, persisted?.durationMs)
             assertTrue(phases.first() is DownloadPhase.Searching)
             assertTrue(phases.last() is DownloadPhase.Completed)
+        }
+
+    @Test
+    fun downloadTrack_remapsPlaylistAndDeletesDuplicateRemoteSong() =
+        runTest {
+            val remoteId =
+                database.musicDao.insertSong(
+                    Song(
+                        uriString = "remote://catalog/abc/1/xyz",
+                        title = "Remote Track",
+                        artist = "Artist",
+                        album = "Studio Album",
+                    ),
+                )
+            val playlistId =
+                database.musicDao.insertPlaylist(
+                    com.bestiapop.android.data.db
+                        .PlaylistEntity(name = "My Playlist"),
+                )
+            database.musicDao.addSongToPlaylist(
+                com.bestiapop.android.data.db.PlaylistSongCrossRef(
+                    playlistId = playlistId,
+                    songId = remoteId,
+                    position = 0,
+                ),
+            )
+
+            val repository = repository(resolver(server.url("/stream.m4a").toString()))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("downloaded audio"))
+
+            // Use SaveAs to bypass initial in-place overwrite and trigger post-insert remote reconciliation
+            val requested = track(title = "Unrelated Download Name")
+            val saved =
+                repository.downloadAndSaveOnlineTrack(
+                    requested,
+                    conflictPolicy = DownloadConflictPolicy.SaveAs("Remote Track"),
+                )
+
+            assertTrue(saved.id > 0L)
+            assertNotEquals(remoteId, saved.id)
+            assertNull(database.musicDao.getSongById(remoteId))
+            val playlistSongs = database.musicDao.getPlaylistSongsOrdered(playlistId)
+            assertEquals(listOf(saved.id), playlistSongs.map { it.id })
         }
 
     private fun repository(

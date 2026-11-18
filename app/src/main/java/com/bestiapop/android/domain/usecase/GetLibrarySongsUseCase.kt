@@ -32,6 +32,7 @@ import com.bestiapop.android.ui.state.LibraryListItem
 import com.bestiapop.android.ui.state.LibraryListModel
 import com.bestiapop.android.ui.state.LibraryViewMode
 import java.util.TreeMap
+import java.util.concurrent.ConcurrentHashMap
 
 class GetLibrarySongsUseCase {
     init {
@@ -107,22 +108,61 @@ class GetLibrarySongsUseCase {
     @Volatile
     private var lastCachedGenres: CachedGenres? = null
 
+    private data class CachedSongHaystack(
+        val title: String,
+        val artist: String,
+        val album: String,
+        val genre: String,
+        val year: Int,
+        val haystack: String,
+    )
+
+    private val perSongHaystack = ConcurrentHashMap<Long, CachedSongHaystack>()
+
     fun clearCache() {
         lastCachedProjection = null
         lastCachedGrouped = null
         lastCachedHaystack = null
         lastCachedArtists = null
         lastCachedGenres = null
+        perSongHaystack.clear()
     }
 
     fun getOrBuildHaystack(songs: List<Song>): Map<Long, String> {
         val cached = lastCachedHaystack
-        if (cached != null && cached.songsRef === songs && cached.songsSize == songs.size) {
+        if (cached != null && cached.songsRef === songs) {
             return cached.haystack
         }
         val map = HashMap<Long, String>(songs.size * 2)
         for (song in songs) {
-            map[song.id] = searchHaystack(song)
+            val entry = perSongHaystack[song.id]
+            val h =
+                if (entry != null &&
+                    entry.title == song.title &&
+                    entry.artist == song.artist &&
+                    entry.album == song.album &&
+                    entry.genre == song.genre &&
+                    entry.year == song.year
+                ) {
+                    entry.haystack
+                } else {
+                    val computed = searchHaystack(song)
+                    perSongHaystack[song.id] =
+                        CachedSongHaystack(
+                            title = song.title,
+                            artist = song.artist,
+                            album = song.album,
+                            genre = song.genre,
+                            year = song.year,
+                            haystack = computed,
+                        )
+                    computed
+                }
+            map[song.id] = h
+        }
+        if (perSongHaystack.size > songs.size * 2 + 100) {
+            val currentIds = songs.mapTo(HashSet()) { it.id }
+            perSongHaystack.keys.retainAll(currentIds)
         }
         lastCachedHaystack = CachedHaystack(songs, songs.size, map)
         return map
@@ -296,18 +336,33 @@ class GetLibrarySongsUseCase {
         val parsed = SearchQueryParser.parse(query)
         val textTokens = if (parsed.textTokens.isNotEmpty()) parsed.textTokens else normalizedQuery.split(' ').filter { it.isNotEmpty() }
         val effectiveTextQuery = parsed.textQuery.ifEmpty { normalizedQuery }
+        val foldedQuery = TrackMatchKeys.foldRomajiVowels(effectiveTextQuery)
+        val meaningfulTokens = if (textTokens.size > 1) textTokens.filterNot { it in TrackMatchKeys.SEARCH_STOP_WORDS } else emptyList()
 
-        // 1. Primary haystack matching + temporal constraints
+        // 1. Ultra-fast primary haystack matching (direct substring check on pre-normalized haystack)
         val primaryMatches =
             songs.filter { song ->
-                if (parsed.hasYearConstraint && !parsed.matchesYear(song.year)) {
-                    return@filter false
-                }
-                if (parsed.hasYearConstraint && parsed.textTokens.isEmpty()) {
+                val haystack = haystackById?.get(song.id) ?: searchHaystack(song)
+                if (TrackMatchKeys.matchesNormalizedHaystack(haystack, normalizedQuery, textTokens, foldedQuery, meaningfulTokens)) {
                     return@filter true
                 }
-                val haystack = haystackById?.get(song.id) ?: searchHaystack(song)
-                TrackMatchKeys.matchesQuery(haystack, effectiveTextQuery, textTokens)
+                if (parsed.hasYearConstraint && parsed.textTokens.isEmpty()) {
+                    return@filter parsed.matchesYear(song.year) ||
+                        TrackMatchKeys.matchesNormalizedHaystack(haystack, normalizedQuery, textTokens, foldedQuery, meaningfulTokens)
+                }
+                val matchesText =
+                    TrackMatchKeys.matchesNormalizedHaystack(
+                        haystack,
+                        effectiveTextQuery,
+                        textTokens,
+                        foldedQuery,
+                        meaningfulTokens,
+                    )
+                if (!matchesText) return@filter false
+                if (parsed.hasYearConstraint && song.year > 0) {
+                    return@filter parsed.matchesYear(song.year)
+                }
+                true
             }
         if (primaryMatches.isNotEmpty()) return primaryMatches
 
@@ -326,8 +381,18 @@ class GetLibrarySongsUseCase {
             if (lyricMatches.isNotEmpty()) return lyricMatches
         }
 
-        // 3. Secondary fallback: Phonetic & fuzzy typo search ("gans an rous" -> "guns n roses")
-        if (textTokens.isNotEmpty()) {
+        // 3. Secondary fallback: Fast fuzzy token & word prefix search (only for queries length >= 3)
+        if (textTokens.isNotEmpty() && normalizedQuery.length >= 3) {
+            val fuzzyMatches =
+                songs.filter { song ->
+                    val haystack = haystackById?.get(song.id) ?: searchHaystack(song)
+                    haystackMatchesFuzzyTokens(haystack, textTokens)
+                }
+            if (fuzzyMatches.isNotEmpty()) return fuzzyMatches
+        }
+
+        // 4. Acoustic phonetic fallback: Handles homophones (only for queries length >= 4)
+        if (textTokens.isNotEmpty() && normalizedQuery.length >= 4) {
             val phoneticMatches =
                 songs.filter { song ->
                     PhoneticMatchHelper.matchesPhonetically(effectiveTextQuery, "${song.artist} ${song.title}") ||
@@ -338,6 +403,119 @@ class GetLibrarySongsUseCase {
         }
 
         return emptyList()
+    }
+
+    private fun haystackMatchesFuzzyTokens(
+        haystack: String,
+        tokens: List<String>,
+    ): Boolean =
+        tokens.all { qToken ->
+            var start = 0
+            val len = haystack.length
+            var matched = false
+            while (start < len) {
+                while (start < len && haystack[start] == ' ') start++
+                if (start >= len) break
+                var end = start
+                while (end < len && haystack[end] != ' ') end++
+                val word = haystack.substring(start, end)
+                if (PhoneticMatchHelper.matchesFuzzyToken(qToken, word)) {
+                    matched = true
+                    break
+                }
+                start = end + 1
+            }
+            matched
+        }
+
+    fun filterSongsWithRelevance(
+        songs: List<Song>,
+        query: String,
+        haystackById: Map<Long, String>? = null,
+    ): List<Song> {
+        val filtered = filterSongs(songs, query, haystackById)
+        if (filtered.size <= 1 || query.isBlank()) return filtered
+        return rankSongsByRelevance(filtered, query, haystackById)
+    }
+
+    fun rankSongsByRelevance(
+        songs: List<Song>,
+        query: String,
+        haystackById: Map<Long, String>? = null,
+    ): List<Song> {
+        if (songs.size <= 1 || query.isBlank()) return songs
+        val normalizedQuery = TrackMatchKeys.normalize(query)
+        if (normalizedQuery.isEmpty()) return songs
+        val tokens = normalizedQuery.split(' ').filter { it.isNotEmpty() }
+
+        val scores = HashMap<Long, Int>(songs.size * 2)
+        for (song in songs) {
+            val h = haystackById?.get(song.id) ?: searchHaystack(song)
+            scores[song.id] = calculateRelevanceScore(song, normalizedQuery, tokens, h)
+        }
+        return songs.sortedWith { a, b ->
+            val sa = scores[a.id] ?: 0
+            val sb = scores[b.id] ?: 0
+            if (sa != sb) {
+                sb.compareTo(sa)
+            } else {
+                NaturalTextOrder.toSortKey(a.title).compareTo(NaturalTextOrder.toSortKey(b.title))
+            }
+        }
+    }
+
+    private fun calculateRelevanceScore(
+        song: Song,
+        normalizedQuery: String,
+        tokens: List<String>,
+        haystack: String,
+    ): Int {
+        val normTitle = TrackMatchKeys.normalize(song.title)
+        val normArtist = TrackMatchKeys.normalize(song.artist)
+        val normAlbum = TrackMatchKeys.normalize(song.album)
+        val normGenre = TrackMatchKeys.normalize(song.genre)
+
+        var score = 0
+        if (normTitle == normalizedQuery) {
+            score += 10_000
+        } else if (normTitle.startsWith(normalizedQuery)) {
+            score += 5_000
+        } else if (normTitle.contains(normalizedQuery)) {
+            score += 2_000
+        }
+
+        if (normArtist == normalizedQuery) {
+            score += 4_000
+        } else if (normArtist.startsWith(normalizedQuery)) {
+            score += 3_000
+        } else if (normArtist.contains(normalizedQuery)) {
+            score += 1_200
+        }
+
+        if (normAlbum == normalizedQuery) {
+            score += 2_500
+        } else if (normAlbum.startsWith(normalizedQuery)) {
+            score += 1_500
+        } else if (normAlbum.contains(normalizedQuery)) {
+            score += 1_000
+        }
+
+        if (normGenre == normalizedQuery) {
+            score += 800
+        } else if (normGenre.contains(normalizedQuery)) {
+            score += 500
+        }
+
+        if (tokens.isNotEmpty()) {
+            if (tokens.all { normTitle.contains(it) }) score += 1_500
+            if (tokens.all { normArtist.contains(it) }) score += 1_200
+            if (tokens.all { normAlbum.contains(it) }) score += 800
+            val titleAndArtist = "$normTitle $normArtist"
+            if (tokens.all { titleAndArtist.contains(it) }) score += 1_000
+            if (tokens.all { haystack.contains(it) }) score += 400
+        }
+
+        return score
     }
 
     private fun sortSongs(

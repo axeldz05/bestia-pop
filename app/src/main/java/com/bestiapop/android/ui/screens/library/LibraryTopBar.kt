@@ -25,6 +25,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -36,6 +42,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bestiapop.android.ui.components.PlayShuffleIconPair
+import kotlinx.coroutines.delay
 
 @Composable
 fun LibraryTopBar(
@@ -64,6 +71,29 @@ fun LibraryTopBar(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
+    var internalText by rememberSaveable { mutableStateOf(searchQuery) }
+    var lastReportedQuery by remember { mutableStateOf(searchQuery) }
+
+    LaunchedEffect(searchQuery) {
+        if (searchQuery != lastReportedQuery) {
+            lastReportedQuery = searchQuery
+            internalText = searchQuery
+        }
+    }
+
+    LaunchedEffect(internalText) {
+        val trimmed = internalText.trim()
+        if (trimmed == lastReportedQuery) return@LaunchedEffect
+        if (internalText.isBlank()) {
+            lastReportedQuery = ""
+            onSearchQueryChange("")
+            return@LaunchedEffect
+        }
+        delay(160L)
+        lastReportedQuery = trimmed
+        onSearchQueryChange(trimmed)
+    }
+
     Row(
         modifier =
             Modifier
@@ -79,13 +109,19 @@ fun LibraryTopBar(
 
         if (searchExpanded) {
             OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchQueryChange,
+                value = internalText,
+                onValueChange = { newText ->
+                    internalText = newText
+                    if (newText.isEmpty()) {
+                        lastReportedQuery = ""
+                        onSearchQueryChange("")
+                    }
+                },
                 placeholder = { Text("Buscar…") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (searchQuery.isEmpty() && recentSearches.isNotEmpty()) {
+                        if (internalText.isEmpty() && recentSearches.isNotEmpty()) {
                             IconButton(onClick = onOpenSearchHistory) {
                                 Icon(
                                     imageVector = Icons.Default.History,
@@ -93,7 +129,14 @@ fun LibraryTopBar(
                                 )
                             }
                         }
-                        IconButton(onClick = onSearchCollapse) {
+                        IconButton(
+                            onClick = {
+                                internalText = ""
+                                lastReportedQuery = ""
+                                onSearchQueryChange("")
+                                onSearchCollapse()
+                            },
+                        ) {
                             Icon(Icons.Default.Close, contentDescription = "Cerrar búsqueda")
                         }
                     }
@@ -102,7 +145,10 @@ fun LibraryTopBar(
                 keyboardActions =
                     KeyboardActions(
                         onSearch = {
-                            onSearchSubmit(searchQuery)
+                            val trimmed = internalText.trim()
+                            lastReportedQuery = trimmed
+                            onSearchQueryChange(trimmed)
+                            onSearchSubmit(trimmed)
                             focusManager.clearFocus(force = true)
                             keyboardController?.hide()
                         },

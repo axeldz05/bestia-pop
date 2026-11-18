@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -33,7 +34,8 @@ import kotlinx.coroutines.delay
 /**
  * Isolated search bar for [HomeScreen] that maintains its own internal text state
  * to prevent recomposition bottlenecks during rapid user typing.
- * Debounces query publication to avoid heavy UI thread invalidation.
+ * Emits [onQueryChange] immediately for ultra-fast local library search,
+ * while debouncing [onQueryDebounced] to avoid spamming the streaming catalog network.
  */
 @Composable
 fun HomeTopSearchBar(
@@ -44,25 +46,36 @@ fun HomeTopSearchBar(
     onClear: () -> Unit,
     onOpenHistory: () -> Unit,
     modifier: Modifier = Modifier,
-    debounceMs: Long = 180L,
+    onQueryChange: ((String) -> Unit)? = null,
+    localDebounceMs: Long = 160L,
+    debounceMs: Long = 350L,
 ) {
     var internalText by rememberSaveable { mutableStateOf(query) }
+    var lastReportedQuery by remember { mutableStateOf(query) }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
     LaunchedEffect(query) {
-        if (query != internalText) {
+        if (query != lastReportedQuery) {
+            lastReportedQuery = query
             internalText = query
         }
     }
 
     LaunchedEffect(internalText) {
+        val trimmed = internalText.trim()
+        if (trimmed == lastReportedQuery) return@LaunchedEffect
         if (internalText.isBlank()) {
+            lastReportedQuery = ""
+            onQueryChange?.invoke("")
             onQueryDebounced("")
             return@LaunchedEffect
         }
-        delay(debounceMs)
-        onQueryDebounced(internalText.trim())
+        delay(localDebounceMs)
+        lastReportedQuery = trimmed
+        onQueryChange?.invoke(trimmed)
+        delay((debounceMs - localDebounceMs).coerceAtLeast(0L))
+        onQueryDebounced(trimmed)
     }
 
     Row(
@@ -77,7 +90,9 @@ fun HomeTopSearchBar(
             onValueChange = { newText ->
                 internalText = newText
                 if (newText.isEmpty()) {
+                    lastReportedQuery = ""
                     onActiveChanged(false)
+                    onQueryChange?.invoke("")
                     onQueryDebounced("")
                 } else {
                     onActiveChanged(true)
@@ -97,6 +112,8 @@ fun HomeTopSearchBar(
                         IconButton(
                             onClick = {
                                 internalText = ""
+                                lastReportedQuery = ""
+                                onQueryChange?.invoke("")
                                 onActiveChanged(false)
                                 onQueryDebounced("")
                                 onClear()
@@ -117,6 +134,8 @@ fun HomeTopSearchBar(
                 KeyboardActions(
                     onSearch = {
                         val trimmed = internalText.trim()
+                        lastReportedQuery = trimmed
+                        onQueryChange?.invoke(trimmed)
                         onQueryDebounced(trimmed)
                         onSearchSubmit(trimmed)
                         focusManager.clearFocus(force = true)

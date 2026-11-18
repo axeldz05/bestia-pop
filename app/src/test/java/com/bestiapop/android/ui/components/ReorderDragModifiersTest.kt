@@ -141,4 +141,12 @@ class ReorderDragModifiersTest {
             )
         assertTrue(topSpeed < 0f)
     }
+
+    @Test
+    fun none_providesDefaultStaticInstance() {
+        val none = ReorderDragModifiers.NONE
+        org.junit.Assert.assertNull(none.handleModifier)
+        org.junit.Assert.assertFalse(none.isDragging)
+        org.junit.Assert.assertSame(ReorderDragModifiers.NONE, ReorderDragModifiers.NONE)
+    }
 }

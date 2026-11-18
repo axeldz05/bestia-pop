@@ -5,6 +5,7 @@ import com.bestiapop.android.data.model.CatalogGenre
 import com.bestiapop.android.data.model.CatalogPlaylist
 import com.bestiapop.android.data.model.CatalogTrackCandidate
 import com.bestiapop.android.data.model.OnlineCatalogTrack
+import com.bestiapop.android.data.model.TrackMeta
 import com.bestiapop.android.data.model.firstArtworkUri
 import com.bestiapop.android.data.network.MetadataFetcher
 import com.bestiapop.android.data.network.YouTubeExtractor
@@ -38,6 +39,7 @@ class CatalogInspectionCoordinator(
         artist: String,
         coverUrl: String? = null,
         albumId: String = "",
+        sourceTrack: TrackMeta? = null,
     ) {
         val key = if (albumId.isNotBlank()) "album:$albumId" else "album:$artist:$title"
         val cached = MetadataFetcher.getCachedAlbumTrackCandidates(albumId, title, artist)
@@ -46,10 +48,10 @@ class CatalogInspectionCoordinator(
             title = title,
             artist = artist.takeIf { it.isNotBlank() },
             kind = CatalogCollectionKind.ALBUM,
-            coverUrl = coverUrl,
+            coverUrl = coverUrl?.takeIf { it.isNotBlank() },
             cachedCandidates = cached,
         ) {
-            MetadataFetcher.fetchAlbumTrackCandidates(albumId, title, artist, coverUrl)
+            MetadataFetcher.fetchAlbumTrackCandidates(albumId, title, artist, coverUrl, sourceTrack)
         }
     }
 
@@ -180,12 +182,13 @@ class CatalogInspectionCoordinator(
         catalogCollectionJob?.cancel()
         onResetBatchPlaylistTarget()
         if (cachedCandidates != null && cachedCandidates.isNotEmpty()) {
-            val resolvedCover = coverUrl ?: cachedCandidates.firstArtworkUri()
+            val resolvedCover = coverUrl?.takeIf { it.isNotBlank() } ?: cachedCandidates.firstArtworkUri()
             val resolvedArtist = cachedCandidates.firstOrNull()?.artist?.takeIf { it.isNotBlank() } ?: artist
+            val resolvedTitle = cachedCandidates.firstOrNull()?.album?.takeIf { it.isNotBlank() } ?: title
             _catalogCollection.value =
                 CatalogCollectionUiState(
                     selectionKey = requestKey,
-                    title = title,
+                    title = resolvedTitle,
                     artist = resolvedArtist,
                     kind = kind,
                     coverUrl = resolvedCover,
@@ -201,7 +204,7 @@ class CatalogInspectionCoordinator(
                 title = title,
                 artist = artist,
                 kind = kind,
-                coverUrl = coverUrl,
+                coverUrl = coverUrl?.takeIf { it.isNotBlank() },
                 parent = parent,
                 isLoading = true,
             )
@@ -209,9 +212,11 @@ class CatalogInspectionCoordinator(
             scope.launch {
                 val candidates = fetch()
                 updateCatalogCollection(requestKey) { state ->
-                    val resolvedCover = state.coverUrl ?: candidates.firstArtworkUri()
+                    val resolvedCover = state.coverUrl?.takeIf { it.isNotBlank() } ?: candidates.firstArtworkUri()
                     val resolvedArtist = candidates.firstOrNull()?.artist?.takeIf { it.isNotBlank() } ?: state.artist
+                    val resolvedTitle = candidates.firstOrNull()?.album?.takeIf { it.isNotBlank() } ?: state.title
                     state.copy(
+                        title = resolvedTitle,
                         candidates = candidates,
                         coverUrl = resolvedCover,
                         artist = resolvedArtist,

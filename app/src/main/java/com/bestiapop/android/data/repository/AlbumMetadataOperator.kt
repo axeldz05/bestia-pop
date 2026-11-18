@@ -201,12 +201,12 @@ internal class AlbumMetadataOperator(
                 uri.contains("album_covers") ||
                     uri.contains("playlist_covers") ||
                     uri.contains("artwork")
-            inAppStorage && (uri.startsWith("file://") || uri.startsWith("/"))
+            inAppStorage && (uri.startsWith("file:") || uri.startsWith("/"))
         }
 
     fun savePlaylistCoverImage(sourceUriStr: String?): String? =
         persistUserCover(sourceUriStr, "playlist_covers") { uri ->
-            uri.startsWith("file://") && uri.contains("playlist_covers")
+            (uri.startsWith("file:") || uri.startsWith("/")) && uri.contains("playlist_covers")
         }
 
     private fun copyUserImageTo(

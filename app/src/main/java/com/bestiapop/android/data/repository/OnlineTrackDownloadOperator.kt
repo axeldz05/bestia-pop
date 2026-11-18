@@ -23,6 +23,7 @@ import com.bestiapop.android.data.util.MediaDemuxer
 import com.bestiapop.android.data.util.UploadNameSanitizer
 import com.bestiapop.android.data.util.copyTransferToFile
 import com.bestiapop.android.domain.util.IdentifyRanking
+import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.domain.util.albumNamesMatch
 import com.bestiapop.android.domain.util.pickPersistedAlbumName
 import com.bestiapop.android.domain.util.pickPersistedArtistName
@@ -509,12 +510,24 @@ internal class OnlineTrackDownloadOperator(
             val insertedId = insertOrUpdateSongByUri(database, musicDao, identityCache, song)
             val savedSong = song.copy(id = insertedId)
             if (insertedId > 0L) {
+                val allSongs = identityCache.getSongs()
+                val remoteSongs = allSongs.filter { it.isRemote && it.id != insertedId }
                 val matchingRemote =
-                    identityCache.findSong(savedSong)
-                        ?: identityCache.findSong(track.identity)
-                        ?: identityCache.findSongByArtistTitle(finalArtist, finalTitle)
-                        ?: identityCache.findSongByArtistTitle(track.artist, track.title)
-                if (matchingRemote != null && matchingRemote.isRemote && matchingRemote.id != insertedId) {
+                    if (remoteSongs.isNotEmpty()) {
+                        val remoteIndex = TrackMatchKeys.buildLibraryIndex(remoteSongs)
+                        TrackMatchKeys.lookupLocalSong(remoteIndex, savedSong)
+                            ?: TrackMatchKeys.lookupLocalSong(remoteIndex, track.identity)
+                            ?: remoteSongs.firstOrNull { remote ->
+                                val remoteKey = TrackMatchKeys.matchKey(remote.artist, remote.title)
+                                remoteKey.isNotEmpty() && (
+                                    remoteKey == TrackMatchKeys.matchKey(finalArtist, finalTitle) ||
+                                        remoteKey == TrackMatchKeys.matchKey(track.artist, track.title)
+                                )
+                            }
+                    } else {
+                        null
+                    }
+                if (matchingRemote != null) {
                     database.withTransaction {
                         val keepPlaylists = musicDao.getPlaylistIdsForSong(insertedId)
                         if (keepPlaylists.isNotEmpty()) {

@@ -169,4 +169,59 @@ class YouTubeThumbnailInterceptorTest {
             // Second call should skip maxresdefault because it was recorded as 404
             assertTrue(!attempts.contains("https://i.ytimg.com/vi/XYZ12345678/maxresdefault.jpg"))
         }
+
+    @Test
+    fun intercept_smallThumbnailFollowedByHero_upgradesHeroToMaxResWithoutBeingBlockedByHq() =
+        runBlocking {
+            val interceptor = YouTubeThumbnailInterceptor()
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val videoId = "TEST_VID_12" // Exactly 11 chars for YouTube video ID
+
+            // 1. Small thumbnail request
+            val smallRequest =
+                ImageRequest
+                    .Builder(context)
+                    .data("https://i.ytimg.com/vi/$videoId/hqdefault.jpg")
+                    .size(144, 144)
+                    .build()
+
+            val smallAttempts = mutableListOf<String>()
+            val smallChain =
+                FakeChain(
+                    request = smallRequest,
+                    size = Size(coil.size.Dimension.Pixels(144), coil.size.Dimension.Pixels(144)),
+                ) { req ->
+                    val data = req.data as String
+                    smallAttempts.add(data)
+                    SuccessResult(ColorDrawable(Color.GREEN), req, coil.decode.DataSource.NETWORK)
+                }
+
+            val smallResult = interceptor.intercept(smallChain)
+            assertTrue(smallResult is SuccessResult)
+            assertEquals(listOf("https://i.ytimg.com/vi/$videoId/hqdefault.jpg"), smallAttempts)
+
+            // 2. Large display request (hero view or player)
+            val largeRequest =
+                ImageRequest
+                    .Builder(context)
+                    .data("https://i.ytimg.com/vi/$videoId/hqdefault.jpg")
+                    .size(1080, 1080)
+                    .build()
+
+            val largeAttempts = mutableListOf<String>()
+            val largeChain =
+                FakeChain(
+                    request = largeRequest,
+                    size = Size(coil.size.Dimension.Pixels(1080), coil.size.Dimension.Pixels(1080)),
+                ) { req ->
+                    val data = req.data as String
+                    largeAttempts.add(data)
+                    SuccessResult(ColorDrawable(Color.BLUE), req, coil.decode.DataSource.NETWORK)
+                }
+
+            val largeResult = interceptor.intercept(largeChain)
+            assertTrue(largeResult is SuccessResult)
+            // Must attempt maxresdefault for large view, not be blocked by small thumbnail's hqdefault
+            assertEquals(listOf("https://i.ytimg.com/vi/$videoId/maxresdefault.jpg"), largeAttempts)
+        }
 }

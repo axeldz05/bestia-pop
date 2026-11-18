@@ -100,4 +100,19 @@ class SearchQueryParserTest {
         val shortQuery = SearchQueryParser.parse("queen")
         assertFalse(shortQuery.isLyricSearchCandidate)
     }
+
+    @Test
+    fun parse_artistWithTwoDigitNumber_isNotDecade() {
+        val parsed50 = SearchQueryParser.parse("50 cent")
+        assertFalse(parsed50.hasYearConstraint)
+        assertEquals(listOf("50", "cent"), parsed50.textTokens)
+
+        val parsed20 = SearchQueryParser.parse("matchbox 20")
+        assertFalse(parsed20.hasYearConstraint)
+        assertEquals(listOf("matchbox", "20"), parsed20.textTokens)
+
+        val parsed66 = SearchQueryParser.parse("route 66")
+        assertFalse(parsed66.hasYearConstraint)
+        assertEquals(listOf("route", "66"), parsed66.textTokens)
+    }
 }

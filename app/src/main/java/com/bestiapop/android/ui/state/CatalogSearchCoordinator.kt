@@ -1,5 +1,6 @@
 package com.bestiapop.android.ui.state
 
+import com.bestiapop.android.data.model.Artist
 import com.bestiapop.android.data.model.CatalogCategory
 import com.bestiapop.android.data.model.CatalogPlaylist
 import com.bestiapop.android.data.model.IdentifySearchFilters
@@ -9,11 +10,13 @@ import com.bestiapop.android.data.network.YouTubeExtractor
 import com.bestiapop.android.domain.util.CollectionUtils
 import com.bestiapop.android.domain.util.GenreTaxonomy
 import com.bestiapop.android.domain.util.IdentifyCatalogQuery
+import com.bestiapop.android.domain.util.MetadataSplitter
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.domain.util.matchKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +40,7 @@ class CatalogSearchCoordinator(
 
     private var catalogSearchJob: Job? = null
     private var catalogDebounceJob: Job? = null
+    private var catalogSearchMoreJob: Job? = null
     private var catalogSearchGeneration: Long = 0L
 
     var lastQuery: String = ""
@@ -50,7 +54,19 @@ class CatalogSearchCoordinator(
     }
 
     fun setDraft(query: String) {
-        _state.update { it.copy(searchQueryDraft = query) }
+        _state.update { current ->
+            if (current.searchQueryDraft != query) {
+                current.copy(
+                    searchQueryDraft = query,
+                    tracks = emptyList(),
+                    albums = emptyList(),
+                    artists = emptyList(),
+                    playlists = emptyList(),
+                )
+            } else {
+                current
+            }
+        }
     }
 
     fun setFilterArtist(artist: String) {
@@ -98,7 +114,11 @@ class CatalogSearchCoordinator(
         catalogDebounceJob?.cancel()
         val cleanQ = query.trim()
         if (cleanQ.isEmpty()) {
-            search(query = "", filters = filters, saveToRecent = false)
+            cancelSearch()
+            return
+        }
+        if (debounceMs <= 0L) {
+            search(query = cleanQ, filters = filters, saveToRecent = false)
             return
         }
         catalogDebounceJob =
@@ -106,6 +126,32 @@ class CatalogSearchCoordinator(
                 delay(debounceMs)
                 search(query = cleanQ, filters = filters, saveToRecent = false)
             }
+    }
+
+    fun cancelSearch(clearResults: Boolean = true) {
+        catalogDebounceJob?.cancel()
+        catalogSearchJob?.cancel()
+        catalogSearchMoreJob?.cancel()
+        catalogSearchGeneration++
+        lastQuery = ""
+        _state.update {
+            if (clearResults) {
+                it.copy(
+                    isSearching = false,
+                    isLoadingMore = false,
+                    canLoadMore = false,
+                    tracks = emptyList(),
+                    albums = emptyList(),
+                    artists = emptyList(),
+                    playlists = emptyList(),
+                )
+            } else {
+                it.copy(
+                    isSearching = false,
+                    isLoadingMore = false,
+                )
+            }
+        }
     }
 
     fun submitSearch(
@@ -128,6 +174,7 @@ class CatalogSearchCoordinator(
         saveToRecent: Boolean = false,
     ) {
         catalogDebounceJob?.cancel()
+        catalogSearchMoreJob?.cancel()
         lastQuery = query
         lastFilters = filters
         val cleanQ = query.trim()
@@ -141,59 +188,90 @@ class CatalogSearchCoordinator(
         catalogSearchJob?.cancel()
         catalogSearchJob =
             scope.launch {
-                _state.update { it.copy(isSearching = true, canLoadMore = true, isLoadingMore = false) }
+                _state.update {
+                    it.copy(
+                        isSearching = true,
+                        canLoadMore = true,
+                        isLoadingMore = false,
+                        tracks = emptyList(),
+                        albums = emptyList(),
+                        artists = emptyList(),
+                        playlists = emptyList(),
+                    )
+                }
                 when (category) {
                     CatalogCategory.SONGS -> {
-                        val tracksDeferred =
-                            scope.async {
-                                if (effectiveQuery.isEmpty() && !normalizedFilters.hasAny) {
-                                    MetadataFetcher.getFeaturedDemoCatalog()
-                                } else {
-                                    MetadataFetcher.searchOnlineCatalog(effectiveQuery)
+                        if (effectiveQuery.isEmpty() && !normalizedFilters.hasAny) {
+                            val tracks = MetadataFetcher.getFeaturedDemoCatalog()
+                            updateIfCurrent(generation) {
+                                it.copy(
+                                    tracks = tracks,
+                                    albums = emptyList(),
+                                    artists = emptyList(),
+                                    playlists = emptyList(),
+                                    canLoadMore = tracks.isNotEmpty(),
+                                )
+                            }
+                        } else {
+                            coroutineScope {
+                                launch {
+                                    val rawArtists = MetadataFetcher.searchArtists(cleanQ)
+                                    if (rawArtists.isNotEmpty()) {
+                                        updateIfCurrent(generation) { current ->
+                                            current.copy(
+                                                artists = MetadataSplitter.deduplicateArtists(current.artists + rawArtists),
+                                            )
+                                        }
+                                    }
+                                }
+                                launch {
+                                    val albumQuery = if (effectiveQuery.isNotEmpty()) effectiveQuery else cleanQ
+                                    val albums = MetadataFetcher.searchAlbums(albumQuery)
+                                    if (albums.isNotEmpty()) {
+                                        updateIfCurrent(generation) { current ->
+                                            val extraArtists =
+                                                albums
+                                                    .map { it.artist }
+                                                    .filter { it.isNotBlank() && !it.equals("Artista", ignoreCase = true) }
+                                                    .map { Artist(name = it, songCount = 0, albumCount = 0) }
+                                            current.copy(
+                                                albums = albums,
+                                                artists = MetadataSplitter.deduplicateArtists(current.artists + extraArtists),
+                                            )
+                                        }
+                                    }
+                                }
+                                launch {
+                                    val playlistQuery = if (cleanQ.isNotEmpty()) cleanQ else effectiveQuery
+                                    val playlists = searchOnlinePlaylists(playlistQuery)
+                                    if (playlists.isNotEmpty()) {
+                                        updateIfCurrent(generation) { current ->
+                                            current.copy(playlists = playlists)
+                                        }
+                                    }
+                                }
+                                launch {
+                                    var tracks = MetadataFetcher.searchOnlineCatalog(effectiveQuery)
+                                    if (tracks.isEmpty() && effectiveQuery.isNotEmpty()) {
+                                        val ytTracks = YouTubeExtractor.searchYouTube(effectiveQuery)
+                                        if (ytTracks.isNotEmpty()) {
+                                            tracks = ytTracks
+                                        }
+                                    }
+                                    updateIfCurrent(generation) { current ->
+                                        val extraArtists =
+                                            tracks
+                                                .map { it.artist }
+                                                .filter { it.isNotBlank() && !it.equals("Artista", ignoreCase = true) }
+                                                .map { Artist(name = it, songCount = 0, albumCount = 0) }
+                                        current.copy(
+                                            tracks = tracks,
+                                            artists = MetadataSplitter.deduplicateArtists(current.artists + extraArtists),
+                                            canLoadMore = tracks.isNotEmpty(),
+                                        )
+                                    }
                                 }
                             }
-                        val albumsDeferred =
-                            scope.async {
-                                if (effectiveQuery.isNotEmpty()) {
-                                    MetadataFetcher.searchAlbums(effectiveQuery)
-                                } else {
-                                    emptyList()
-                                }
-                            }
-                        val artistsDeferred =
-                            scope.async {
-                                if (effectiveQuery.isNotEmpty()) {
-                                    MetadataFetcher.searchArtists(effectiveQuery)
-                                } else {
-                                    emptyList()
-                                }
-                            }
-                        val playlistsDeferred =
-                            scope.async {
-                                if (effectiveQuery.isNotEmpty()) {
-                                    searchOnlinePlaylists(effectiveQuery)
-                                } else {
-                                    emptyList()
-                                }
-                            }
-                        var tracks = tracksDeferred.await()
-                        val albums = albumsDeferred.await()
-                        val artists = artistsDeferred.await()
-                        val playlists = playlistsDeferred.await()
-                        if (tracks.isEmpty() && albums.isEmpty() && artists.isEmpty() && effectiveQuery.isNotEmpty()) {
-                            val ytTracks = YouTubeExtractor.searchYouTube(effectiveQuery)
-                            if (ytTracks.isNotEmpty()) {
-                                tracks = ytTracks
-                            }
-                        }
-                        updateIfCurrent(generation) {
-                            it.copy(
-                                tracks = tracks,
-                                albums = albums,
-                                artists = artists,
-                                playlists = playlists,
-                                canLoadMore = tracks.isNotEmpty(),
-                            )
                         }
                     }
 
@@ -248,82 +326,84 @@ class CatalogSearchCoordinator(
 
         val category = current.category
         val generation = catalogSearchGeneration
-        scope.launch {
-            _state.update { it.copy(isLoadingMore = true) }
-            when (category) {
-                CatalogCategory.SONGS -> {
-                    val existingTracks = _state.value.tracks
-                    val existingKeys = existingTracks.map { it.identity.matchKey() }.toMutableSet()
-                    val newTracks = mutableListOf<OnlineCatalogTrack>()
+        catalogSearchMoreJob?.cancel()
+        catalogSearchMoreJob =
+            scope.launch {
+                _state.update { it.copy(isLoadingMore = true) }
+                when (category) {
+                    CatalogCategory.SONGS -> {
+                        val existingTracks = _state.value.tracks
+                        val existingKeys = existingTracks.map { it.identity.matchKey() }.toMutableSet()
+                        val newTracks = mutableListOf<OnlineCatalogTrack>()
 
-                    fun appendDeduplicated(source: Iterable<OnlineCatalogTrack>) {
-                        for (track in source) {
-                            val key = track.identity.matchKey()
-                            if (key.isNotBlank() && existingKeys.add(key)) {
-                                newTracks.add(track)
+                        fun appendDeduplicated(source: Iterable<OnlineCatalogTrack>) {
+                            for (track in source) {
+                                val key = track.identity.matchKey()
+                                if (key.isNotBlank() && existingKeys.add(key)) {
+                                    newTracks.add(track)
+                                }
                             }
+                        }
+
+                        // 1. Next page from Deezer
+                        val nextPage = MetadataFetcher.searchOnlineCatalog(effectiveQuery, limit = 25, index = existingTracks.size)
+                        appendDeduplicated(nextPage)
+
+                        // 2. Also search YouTube and iTunes for deep search if Deezer provided few or none
+                        if (newTracks.size < 10) {
+                            val ytTracks =
+                                com.bestiapop.android.data.network.YouTubeExtractor
+                                    .searchYouTube(effectiveQuery)
+                            appendDeduplicated(ytTracks)
+
+                            val itunesTracks = MetadataFetcher.searchItunesSongs(effectiveQuery, limit = 20)
+                            appendDeduplicated(itunesTracks)
+                        }
+
+                        updateIfCurrent(generation) { s ->
+                            s.copy(
+                                tracks = s.tracks + newTracks,
+                                isLoadingMore = false,
+                                canLoadMore = newTracks.isNotEmpty(),
+                            )
                         }
                     }
 
-                    // 1. Next page from Deezer
-                    val nextPage = MetadataFetcher.searchOnlineCatalog(effectiveQuery, limit = 25, index = existingTracks.size)
-                    appendDeduplicated(nextPage)
-
-                    // 2. Also search YouTube and iTunes for deep search if Deezer provided few or none
-                    if (newTracks.size < 10) {
-                        val ytTracks =
-                            com.bestiapop.android.data.network.YouTubeExtractor
-                                .searchYouTube(effectiveQuery)
-                        appendDeduplicated(ytTracks)
-
-                        val itunesTracks = MetadataFetcher.searchItunesSongs(effectiveQuery, limit = 20)
-                        appendDeduplicated(itunesTracks)
+                    CatalogCategory.ALBUMS -> {
+                        val albumQuery = if (effectiveQuery.isNotEmpty()) effectiveQuery else cleanQ
+                        val existingAlbums = _state.value.albums
+                        val existingKeys = existingAlbums.map { it.matchKey() }.toMutableSet()
+                        val nextAlbums = MetadataFetcher.searchAlbums(albumQuery, limit = 15, index = existingAlbums.size)
+                        val newAlbums = nextAlbums.filter { existingKeys.add(it.matchKey()) }
+                        updateIfCurrent(generation) { s ->
+                            s.copy(
+                                albums = s.albums + newAlbums,
+                                isLoadingMore = false,
+                                canLoadMore = newAlbums.isNotEmpty(),
+                            )
+                        }
                     }
 
-                    updateIfCurrent(generation) { s ->
-                        s.copy(
-                            tracks = s.tracks + newTracks,
-                            isLoadingMore = false,
-                            canLoadMore = newTracks.isNotEmpty(),
-                        )
+                    CatalogCategory.PLAYLISTS -> {
+                        val playlistQuery = if (effectiveQuery.isNotEmpty()) effectiveQuery else cleanQ
+                        val existingPlaylists = _state.value.playlists
+                        val existingIds = existingPlaylists.map { it.id }.toMutableSet()
+                        val nextPage = MetadataFetcher.searchPlaylists(playlistQuery, limit = 15, index = existingPlaylists.size)
+                        val newPlaylists = nextPage.filter { existingIds.add(it.id) }
+                        updateIfCurrent(generation) { s ->
+                            s.copy(
+                                playlists = s.playlists + newPlaylists,
+                                isLoadingMore = false,
+                                canLoadMore = newPlaylists.isNotEmpty(),
+                            )
+                        }
                     }
-                }
 
-                CatalogCategory.ALBUMS -> {
-                    val albumQuery = if (effectiveQuery.isNotEmpty()) effectiveQuery else cleanQ
-                    val existingAlbums = _state.value.albums
-                    val existingKeys = existingAlbums.map { it.matchKey() }.toMutableSet()
-                    val nextAlbums = MetadataFetcher.searchAlbums(albumQuery, limit = 15, index = existingAlbums.size)
-                    val newAlbums = nextAlbums.filter { existingKeys.add(it.matchKey()) }
-                    updateIfCurrent(generation) { s ->
-                        s.copy(
-                            albums = s.albums + newAlbums,
-                            isLoadingMore = false,
-                            canLoadMore = newAlbums.isNotEmpty(),
-                        )
+                    else -> {
+                        updateIfCurrent(generation) { it.copy(isLoadingMore = false, canLoadMore = false) }
                     }
-                }
-
-                CatalogCategory.PLAYLISTS -> {
-                    val playlistQuery = if (effectiveQuery.isNotEmpty()) effectiveQuery else cleanQ
-                    val existingPlaylists = _state.value.playlists
-                    val existingIds = existingPlaylists.map { it.id }.toMutableSet()
-                    val nextPage = MetadataFetcher.searchPlaylists(playlistQuery, limit = 15, index = existingPlaylists.size)
-                    val newPlaylists = nextPage.filter { existingIds.add(it.id) }
-                    updateIfCurrent(generation) { s ->
-                        s.copy(
-                            playlists = s.playlists + newPlaylists,
-                            isLoadingMore = false,
-                            canLoadMore = newPlaylists.isNotEmpty(),
-                        )
-                    }
-                }
-
-                else -> {
-                    updateIfCurrent(generation) { it.copy(isLoadingMore = false, canLoadMore = false) }
                 }
             }
-        }
     }
 
     private inline fun updateIfCurrent(
@@ -335,16 +415,17 @@ class CatalogSearchCoordinator(
         }
     }
 
-    private suspend fun searchOnlinePlaylists(query: String): List<CatalogPlaylist> {
-        val cleanQ = query.trim()
-        if (cleanQ.isEmpty()) return emptyList()
-        val deezerDeferred = scope.async { MetadataFetcher.searchPlaylists(cleanQ) }
-        val ytDeferred = scope.async { YouTubeExtractor.searchYouTubePlaylists(cleanQ) }
-        val deezer = deezerDeferred.await()
-        val yt = ytDeferred.await()
+    private suspend fun searchOnlinePlaylists(query: String): List<CatalogPlaylist> =
+        coroutineScope {
+            val cleanQ = query.trim()
+            if (cleanQ.isEmpty()) return@coroutineScope emptyList()
+            val deezerDeferred = async { MetadataFetcher.searchPlaylists(cleanQ) }
+            val ytDeferred = async { YouTubeExtractor.searchYouTubePlaylists(cleanQ) }
+            val deezer = deezerDeferred.await()
+            val yt = ytDeferred.await()
 
-        val interleaved = CollectionUtils.interleaveEquitable(yt, deezer, limit = yt.size + deezer.size)
-        val seen = mutableSetOf<String>()
-        return interleaved.filter { seen.add(it.id) }
-    }
+            val interleaved = CollectionUtils.interleaveEquitable(yt, deezer, limit = yt.size + deezer.size)
+            val seen = mutableSetOf<String>()
+            interleaved.filter { seen.add(it.id) }
+        }
 }

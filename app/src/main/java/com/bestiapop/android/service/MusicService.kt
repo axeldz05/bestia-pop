@@ -305,14 +305,7 @@ class MusicService : MediaLibraryService() {
                         if (mimeType.startsWith("audio/")) {
                             decoders.sortedWith(
                                 compareBy { info ->
-                                    val isUnisoc = info.name.startsWith("c2.unisoc.") || info.name.startsWith("OMX.unisoc.")
-                                    val isSoftware =
-                                        info.softwareOnly || info.name.startsWith("c2.android.") || info.name.startsWith("OMX.google.")
-                                    when {
-                                        !isSoftware && !isUnisoc -> 0
-                                        isSoftware && !isUnisoc -> 1
-                                        else -> 2
-                                    }
+                                    audioCodecPriority(info.name, info.softwareOnly)
                                 },
                             )
                         } else {
@@ -1171,6 +1164,20 @@ class MusicService : MediaLibraryService() {
     }
 
     companion object {
+        internal fun audioCodecPriority(
+            name: String,
+            isSoftwareOnly: Boolean,
+        ): Int {
+            val isUnisoc = name.startsWith("c2.unisoc.") || name.startsWith("OMX.unisoc.")
+            val isSoftware =
+                isSoftwareOnly || name.startsWith("c2.android.") || name.startsWith("OMX.google.")
+            return when {
+                isSoftware && !isUnisoc -> 0
+                !isSoftware && !isUnisoc -> 1
+                else -> 2
+            }
+        }
+
         const val PLAYBACK_CHANNEL_ID = "playback_channel"
         const val PLAYBACK_NOTIFICATION_ID = 1001
         const val EXTRA_OPEN_NOW_PLAYING = "com.bestiapop.android.OPEN_NOW_PLAYING"
@@ -1244,51 +1251,100 @@ class MusicService : MediaLibraryService() {
 
 /**
  * Builds media sources with a per-item HTTP User-Agent when [StreamPlaybackTag] is set.
- * Local file / content URIs still go through [DefaultDataSource].
+ * Local file / content URIs bypass network and caching layers, reusing a shared [DefaultMediaSourceFactory].
  */
 @UnstableApi
 internal class UserAgentMediaSourceFactory(
     private val context: Context,
 ) : MediaSource.Factory {
     private val extractorsFactory = DefaultExtractorsFactory()
+    private val localDataSourceFactory = DefaultDataSource.Factory(context)
+    private val localMediaSourceFactory = DefaultMediaSourceFactory(localDataSourceFactory, extractorsFactory)
+    private val remoteMediaSourceFactories = java.util.concurrent.ConcurrentHashMap<String, MediaSource.Factory>()
+
+    private var drmSessionManagerProvider: androidx.media3.exoplayer.drm.DrmSessionManagerProvider? = null
+    private var loadErrorHandlingPolicy: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy? = null
 
     override fun setDrmSessionManagerProvider(
         drmSessionManagerProvider: androidx.media3.exoplayer.drm.DrmSessionManagerProvider,
-    ): MediaSource.Factory = this
+    ): MediaSource.Factory {
+        this.drmSessionManagerProvider = drmSessionManagerProvider
+        localMediaSourceFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+        for (factory in remoteMediaSourceFactories.values) {
+            factory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+        }
+        return this
+    }
 
     override fun setLoadErrorHandlingPolicy(
         loadErrorHandlingPolicy: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy,
-    ): MediaSource.Factory = this
+    ): MediaSource.Factory {
+        this.loadErrorHandlingPolicy = loadErrorHandlingPolicy
+        localMediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+        for (factory in remoteMediaSourceFactories.values) {
+            factory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+        }
+        return this
+    }
 
     override fun getSupportedTypes(): IntArray = intArrayOf(C.CONTENT_TYPE_OTHER, C.CONTENT_TYPE_HLS, C.CONTENT_TYPE_DASH)
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
-        val tag = mediaItem.streamPlaybackTag()
-        val httpFactory =
-            DefaultHttpDataSource
-                .Factory()
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(15000)
-                .setReadTimeoutMs(20000)
-        if (tag != null && tag.userAgent.isNotBlank()) {
-            httpFactory.setUserAgent(tag.userAgent)
+        val uri = mediaItem.localConfiguration?.uri
+        if (!isRemoteUri(uri)) {
+            return localMediaSourceFactory.createMediaSource(mediaItem)
         }
-        val upstreamFactory = DefaultDataSource.Factory(context, httpFactory)
-        val dataSourceFactory =
-            ResolvingDataSource.Factory(
-                upstreamFactory,
-                ::boundGoogleVideoRequest,
-            )
+
+        val tag = mediaItem.streamPlaybackTag()
+        val userAgent = tag?.userAgent?.trim().orEmpty()
         val cacheKey =
             tag
                 ?.videoId
                 ?.takeIf { it.isNotBlank() }
                 ?.let(com.bestiapop.android.data.stream.BestiaPopMediaCache::cacheKey)
-        val cachedFactory =
-            com.bestiapop.android.data.stream.BestiaPopMediaCache
-                .createCacheDataSourceFactory(context, dataSourceFactory, cacheKey)
-        return DefaultMediaSourceFactory(cachedFactory, extractorsFactory)
-            .createMediaSource(mediaItem)
+
+        val effectiveMediaItem =
+            if (!cacheKey.isNullOrBlank() && mediaItem.localConfiguration?.customCacheKey.isNullOrBlank()) {
+                mediaItem.buildUpon().setCustomCacheKey(cacheKey).build()
+            } else {
+                mediaItem
+            }
+
+        val factory =
+            remoteMediaSourceFactories.computeIfAbsent(userAgent) { ua ->
+                val httpFactory =
+                    DefaultHttpDataSource
+                        .Factory()
+                        .setAllowCrossProtocolRedirects(true)
+                        .setConnectTimeoutMs(15000)
+                        .setReadTimeoutMs(20000)
+                if (ua.isNotBlank()) {
+                    httpFactory.setUserAgent(ua)
+                }
+                val upstreamFactory = DefaultDataSource.Factory(context, httpFactory)
+                val dataSourceFactory =
+                    ResolvingDataSource.Factory(
+                        upstreamFactory,
+                        ::boundGoogleVideoRequest,
+                    )
+                val cachedFactory =
+                    com.bestiapop.android.data.stream.BestiaPopMediaCache
+                        .createCacheDataSourceFactory(context, dataSourceFactory)
+                val newFactory = DefaultMediaSourceFactory(cachedFactory, extractorsFactory)
+                drmSessionManagerProvider?.let { newFactory.setDrmSessionManagerProvider(it) }
+                loadErrorHandlingPolicy?.let { newFactory.setLoadErrorHandlingPolicy(it) }
+                newFactory
+            }
+
+        return factory.createMediaSource(effectiveMediaItem)
+    }
+
+    internal fun remoteFactoryCount(): Int = remoteMediaSourceFactories.size
+
+    private fun isRemoteUri(uri: Uri?): Boolean {
+        if (uri == null) return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        return scheme == "http" || scheme == "https"
     }
 }
 

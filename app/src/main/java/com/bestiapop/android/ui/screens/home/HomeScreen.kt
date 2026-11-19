@@ -154,8 +154,8 @@ fun HomeScreen(
 
     // --- HOME FEED & SEARCH ---
     val allSongs by viewModel.libraryProjection.unfilteredSongs.collectAsStateWithLifecycle()
-    val albums by viewModel.libraryProjection.unfilteredAlbums.collectAsStateWithLifecycle()
-    val artists by viewModel.libraryProjection.unfilteredArtists.collectAsStateWithLifecycle()
+    val albums by viewModel.libraryProjection.albums.collectAsStateWithLifecycle()
+    val artists by viewModel.libraryProjection.artists.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle(emptyList())
     val frequentSongs by viewModel.frequentSongs.collectAsStateWithLifecycle()
     val recentSongs by viewModel.libraryProjection.recentSongs.collectAsStateWithLifecycle()
@@ -186,13 +186,14 @@ fun HomeScreen(
 
     val localResult by produceState(
         initialValue = HomeLocalResult.EMPTY,
+        isSearchActive,
         searchQuery,
         allSongs,
         albums,
         artists,
         playlists,
     ) {
-        if (searchQuery.isBlank()) {
+        if (!isSearchActive || searchQuery.isBlank()) {
             value = HomeLocalResult.EMPTY
             return@produceState
         }
@@ -295,13 +296,17 @@ fun HomeScreen(
     }
 
     val unifiedArtists =
-        remember(localResult.artists, catalogSearch.artists) {
-            MetadataSplitter.deduplicateArtists(localResult.artists + catalogSearch.artists)
+        remember(isSearchActive, localResult.artists, catalogSearch.artists) {
+            if (!isSearchActive) {
+                emptyList()
+            } else {
+                MetadataSplitter.deduplicateArtists(localResult.artists + catalogSearch.artists)
+            }
         }
 
     val deduplicatedTracks =
-        remember(catalogSearch.tracks, localResult.songs) {
-            if (catalogSearch.tracks.isEmpty()) {
+        remember(isSearchActive, catalogSearch.tracks, localResult.songs) {
+            if (!isSearchActive || catalogSearch.tracks.isEmpty()) {
                 emptyList()
             } else {
                 catalogSearch.tracks.filterNot { remote ->
@@ -311,8 +316,8 @@ fun HomeScreen(
         }
 
     val deduplicatedAlbums =
-        remember(catalogSearch.albums, albums) {
-            if (catalogSearch.albums.isEmpty()) {
+        remember(isSearchActive, catalogSearch.albums, albums) {
+            if (!isSearchActive || catalogSearch.albums.isEmpty()) {
                 emptyList()
             } else {
                 catalogSearch.albums.filterNot { catAlb ->
@@ -334,8 +339,7 @@ fun HomeScreen(
                     isLibraryBrowseOpen = true
                 },
                 onPlayAlbum = { alb ->
-                    val albumSongs = viewModel.songsForAlbum(allSongs, alb.name)
-                    viewModel.playCollection(albumSongs, 0)
+                    viewModel.playAlbum(alb)
                 },
                 onOpenOnlinePlaylist = { lbPl ->
                     viewModel.openListenBrainzPlaylistDetail(lbPl.mbid)

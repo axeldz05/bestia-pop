@@ -552,7 +552,7 @@ class MusicPlayerViewModel(
     val homeTabReselectedTrigger: StateFlow<Long> = uiNavigationCoordinator.homeTabReselectedTrigger
     val settingsTabReselectedTrigger: StateFlow<Long> = uiNavigationCoordinator.settingsTabReselectedTrigger
 
-    private val libraryPrefsReady = MutableStateFlow(true)
+    private val libraryPrefsReady = MutableStateFlow(false)
     private val getLibrarySongsUseCase =
         com.bestiapop.android.domain.usecase
             .GetLibrarySongsUseCase()
@@ -587,7 +587,8 @@ class MusicPlayerViewModel(
                 minPlays = 1,
                 limit = 20,
             )
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
     fun buildLibraryListModel(
         songs: List<Song>,
@@ -1525,18 +1526,11 @@ class MusicPlayerViewModel(
 
         viewModelScope.launch(Dispatchers.IO) {
             genreTaxonomyRepository.initialize()
+            awaitFirstCatalogLoaded()
             repository.allSongsFlow.collectLatest { songs ->
                 if (songs.isNotEmpty()) {
                     val genres = songs.map { it.genre }.filter { it.isNotBlank() && it != Song.UNKNOWN_GENRE }
                     genreTaxonomyRepository.resolveUnknownGenres(genres)
-                }
-            }
-        }
-
-        viewModelScope.launch(Dispatchers.Default) {
-            rawSongs.collectLatest { songs ->
-                if (songs.isNotEmpty()) {
-                    getLibrarySongsUseCase.getOrBuildHaystack(songs)
                 }
             }
         }
@@ -1574,9 +1568,6 @@ class MusicPlayerViewModel(
                 repository.migrateLegacyYouTubeMusicSongs()
                 libraryPreferences.setLegacyYouTubeMusicMigrated()
             }
-        }
-
-        viewModelScope.launch(Dispatchers.IO) {
             playlistCoordinator.enrichAllPlaylistsPendingArtworks()
         }
 

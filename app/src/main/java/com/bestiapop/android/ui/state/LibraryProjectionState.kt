@@ -199,29 +199,15 @@ class LibraryProjectionState internal constructor(
         combine(
             catalogSongs,
             sortCriteria,
-        ) { songList, sort ->
-            useCase.execute(songList, query = "", sortOption = sort.option, sortDirection = sort.direction)
-        }.flowOn(projectionDispatcher)
-            .stateInUi(scope, emptyList())
-
-    val unfilteredAlbums: StateFlow<List<Album>> =
-        combine(
-            unfilteredSongs,
-            overridesByAlbum,
-            sortCriteria,
-        ) { songList, overrides, sort ->
-            useCase.extractAlbums(songList, overrides, sort.option, sort.direction)
-        }.flowOn(projectionDispatcher)
-            .stateInUi(scope, emptyList())
-
-    val unfilteredArtists: StateFlow<List<Artist>> =
-        combine(
-            unfilteredSongs,
-            artistPhotos,
-            sortCriteria,
-        ) { songList, photos, sort ->
-            useCase.extractArtists(songList, photos, sort.option, sort.direction)
-        }.flowOn(projectionDispatcher)
+            prefsReady,
+        ) { songList, sort, ready ->
+            if (!ready) {
+                null
+            } else {
+                useCase.execute(songList, query = "", sortOption = sort.option, sortDirection = sort.direction)
+            }
+        }.filterNotNull()
+            .flowOn(projectionDispatcher)
             .stateInUi(scope, emptyList())
 
     val albums: StateFlow<List<Album>> =

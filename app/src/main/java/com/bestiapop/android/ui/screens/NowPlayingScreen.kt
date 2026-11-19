@@ -211,9 +211,7 @@ fun NowPlayingScreen(
                 }.flowOn(Dispatchers.Default)
                 .distinctUntilChanged()
         }
-    }.collectAsStateWithLifecycle(
-        initialValue = if (actionsMenuExpanded) viewModel.findMatchingLocalAlbum(item.album, item.artist) else null,
-    )
+    }.collectAsStateWithLifecycle(initialValue = null)
     val matchedArtist by remember(viewModel, item.artist, actionsMenuExpanded) {
         if (!actionsMenuExpanded) {
             flowOf(null)
@@ -226,9 +224,7 @@ fun NowPlayingScreen(
                 }.flowOn(Dispatchers.Default)
                 .distinctUntilChanged()
         }
-    }.collectAsStateWithLifecycle(
-        initialValue = if (actionsMenuExpanded) viewModel.findMatchingLocalArtist(item.artist) else null,
-    )
+    }.collectAsStateWithLifecycle(initialValue = null)
 
     LaunchedEffect(actionsMenuExpanded, localSong?.id, playlists) {
         if (!actionsMenuExpanded) {

@@ -20,6 +20,7 @@ import com.bestiapop.android.data.model.IdentifyProposal
 import com.bestiapop.android.data.model.IdentifyResult
 import com.bestiapop.android.data.model.IdentifySearchFilters
 import com.bestiapop.android.data.model.OnlineCatalogTrack
+import com.bestiapop.android.data.model.PlayStatsSummary
 import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Playlist
 import com.bestiapop.android.data.model.PlaylistPendingTrack
@@ -214,14 +215,28 @@ class MusicRepository private constructor(
             .getPlayStatsFlow()
             .shareIn(libraryShareScope, SharingStarted.WhileSubscribed(5_000L), replay = 1)
 
-    override val songPlayStatsFlow: Flow<Map<Long, Long>> =
+    override val playStatsSummaryFlow: Flow<PlayStatsSummary> =
         rawPlayStatsFlow
-            .map { stats -> stats.associate { it.songId to it.lastPlayedAt } }
+            .map { stats ->
+                val capacity = (stats.size * 2).coerceAtLeast(16)
+                val counts = HashMap<Long, Int>(capacity)
+                val stamps = HashMap<Long, Long>(capacity)
+                for (stat in stats) {
+                    counts[stat.songId] = stat.playCount
+                    stamps[stat.songId] = stat.lastPlayedAt
+                }
+                PlayStatsSummary(counts, stamps)
+            }.distinctUntilChanged()
+            .shareIn(libraryShareScope, SharingStarted.WhileSubscribed(5_000L), replay = 1)
+
+    override val songPlayStatsFlow: Flow<Map<Long, Long>> =
+        playStatsSummaryFlow
+            .map { it.lastPlayedAt }
             .distinctUntilChanged()
 
     override val songPlayCountsFlow: Flow<Map<Long, Int>> =
-        rawPlayStatsFlow
-            .map { stats -> stats.associate { it.songId to it.playCount } }
+        playStatsSummaryFlow
+            .map { it.playCounts }
             .distinctUntilChanged()
 
     override val albumOverridesFlow: Flow<List<AlbumOverride>> =

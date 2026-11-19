@@ -10,6 +10,7 @@ import com.bestiapop.android.data.model.IdentifyProposal
 import com.bestiapop.android.data.model.IdentifyResult
 import com.bestiapop.android.data.model.IdentifySearchFilters
 import com.bestiapop.android.data.model.OnlineCatalogTrack
+import com.bestiapop.android.data.model.PlayStatsSummary
 import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Playlist
 import com.bestiapop.android.data.model.PlaylistPendingTrack
@@ -29,6 +30,7 @@ open class FakeMusicRepository : IMusicRepository {
     override val allSongsFlow: Flow<List<Song>> = emptyFlow()
     override val songPlayStatsFlow: Flow<Map<Long, Long>> = flowOf(emptyMap())
     override val songPlayCountsFlow: Flow<Map<Long, Int>> = flowOf(emptyMap())
+    override val playStatsSummaryFlow: Flow<PlayStatsSummary> = flowOf(PlayStatsSummary())
     override val playlistsFlow: Flow<List<Playlist>> = emptyFlow()
     override val albumOverridesFlow: Flow<List<AlbumOverride>> = emptyFlow()
 

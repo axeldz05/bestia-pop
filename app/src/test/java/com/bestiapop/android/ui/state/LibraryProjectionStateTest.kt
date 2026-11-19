@@ -15,6 +15,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -489,6 +490,50 @@ class LibraryProjectionStateTest {
             val polaris = state.songs.value.first { it.title == "Polaris" }
             assertEquals("file:///polaris.mp3", polaris.uriString)
 
+            collector.cancel()
+        }
+
+    @Test
+    fun catalogSongs_sharedFlow_emitsUnsortedDeduplicatedSongs_andFiltersStreamHistory() =
+        runTest {
+            val rawSongs = MutableStateFlow(emptyList<Song>())
+            val overrides = MutableStateFlow(emptyList<AlbumOverride>())
+            val query = MutableStateFlow("")
+            val sort = MutableStateFlow(SortOption.TITLE)
+            val direction = MutableStateFlow(SortDirection.ASC)
+            val photos = MutableStateFlow(emptyMap<String, String>())
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val state =
+                LibraryProjectionState(
+                    scope = backgroundScope,
+                    rawSongs = rawSongs,
+                    albumOverrides = overrides,
+                    searchQuery = query,
+                    sortOption = sort,
+                    sortDirection = direction,
+                    artistPhotos = photos,
+                    useCase = GetLibrarySongsUseCase(),
+                    projectionDispatcher = dispatcher,
+                )
+
+            var emittedSongs: List<Song>? = null
+            val collector =
+                backgroundScope.launch(dispatcher) {
+                    state.catalogSongs.collect { emittedSongs = it }
+                }
+
+            rawSongs.value =
+                listOf(
+                    song(1, "Polaris", "Parannoul", "After the Magic", "Rock").copy(uriString = "file:///polaris.mp3"),
+                    song(2, "Polaris", "Parannoul", "After the Magic", "Rock").copy(uriString = "remote://catalog/abc/1/xyz"),
+                    song(3, "Insomnia", "Parannoul", "After the Magic", "Rock").copy(uriString = "remote://catalog/abc/2/uvw"),
+                    song(4, "Ephemeral", "Parannoul", "Stream", "Rock").copy(uriString = "remote://stream/history/123"),
+                )
+            runCurrent()
+
+            assertNotNull(emittedSongs)
+            // Raw order is preserved (1L then 3L, NOT sorted alphabetically like state.songs), 2L deduplicated, 4L stream history filtered
+            assertEquals(listOf(1L, 3L), emittedSongs!!.map(Song::id))
             collector.cancel()
         }
 

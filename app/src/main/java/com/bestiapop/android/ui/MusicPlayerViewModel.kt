@@ -439,15 +439,34 @@ class MusicPlayerViewModel(
         rawSongs
             .map { songs ->
                 TrackMatchKeys.ensureCapacity(songs.size)
-                val byId = HashMap<Long, Song>(songs.size)
-                val allByMatchKey = HashMap<String, Song>(songs.size)
-                val localByMatchKey = HashMap<String, Song>(songs.size)
-                val albumStatusByArtistAndAlbum = HashMap<String, ItemLibraryStatus>()
-                val albumStatusByTitle = HashMap<String, ItemLibraryStatus>()
+                val keyCapacity = (songs.size * 4).coerceAtLeast(16)
+                val idCapacity = (songs.size * 2).coerceAtLeast(16)
+                val byId = HashMap<Long, Song>(idCapacity)
+                val allByMatchKey = HashMap<String, Song>(keyCapacity)
+                val localByMatchKey = HashMap<String, Song>(keyCapacity)
+                val albumCapacity = (songs.size * 2).coerceAtLeast(16)
+                val albumStatusByArtistAndAlbum = HashMap<String, ItemLibraryStatus>(albumCapacity)
+                val albumStatusByTitle = HashMap<String, ItemLibraryStatus>(albumCapacity)
 
                 for (song in songs) {
                     if (song.id > 0L) {
                         byId[song.id] = song
+                    }
+                    val status =
+                        when {
+                            !song.isRemote -> ItemLibraryStatus.DOWNLOADED
+                            song.isSavedRemote -> ItemLibraryStatus.SAVED_REMOTE
+                            else -> ItemLibraryStatus.NOT_IN_LIBRARY
+                        }
+                    if (status != ItemLibraryStatus.NOT_IN_LIBRARY) {
+                        val artistAlbumKey = albumArtistKey(song.artist, song.album)
+                        if (albumStatusByArtistAndAlbum[artistAlbumKey] != ItemLibraryStatus.DOWNLOADED) {
+                            albumStatusByArtistAndAlbum[artistAlbumKey] = status
+                        }
+                        val albumKey = albumIdentityKey(song.album)
+                        if (albumStatusByTitle[albumKey] != ItemLibraryStatus.DOWNLOADED) {
+                            albumStatusByTitle[albumKey] = status
+                        }
                     }
                     if (!song.isRemote) {
                         val canonical = TrackMatchKeys.matchKey(song.artist, song.title)
@@ -469,22 +488,6 @@ class MusicPlayerViewModel(
                     if (song.isRemote && !song.isStreamHistory) {
                         for (candKey in TrackMatchKeys.candidateMatchKeys(song)) {
                             allByMatchKey.putIfAbsent(candKey, song)
-                        }
-                    }
-                    val artistAlbumKey = albumArtistKey(song.artist, song.album)
-                    val status =
-                        when {
-                            !song.isRemote -> ItemLibraryStatus.DOWNLOADED
-                            song.isSavedRemote -> ItemLibraryStatus.SAVED_REMOTE
-                            else -> ItemLibraryStatus.NOT_IN_LIBRARY
-                        }
-                    if (status != ItemLibraryStatus.NOT_IN_LIBRARY) {
-                        if (albumStatusByArtistAndAlbum[artistAlbumKey] != ItemLibraryStatus.DOWNLOADED) {
-                            albumStatusByArtistAndAlbum[artistAlbumKey] = status
-                        }
-                        val albumKey = albumIdentityKey(song.album)
-                        if (albumStatusByTitle[albumKey] != ItemLibraryStatus.DOWNLOADED) {
-                            albumStatusByTitle[albumKey] = status
                         }
                     }
                 }
@@ -576,14 +579,13 @@ class MusicPlayerViewModel(
 
     val frequentSongs: StateFlow<List<Song>> =
         combine(
-            libraryProjection.songs,
-            repository.songPlayCountsFlow,
-            repository.songPlayStatsFlow,
-        ) { songs, counts, stats ->
+            libraryProjection.catalogSongs,
+            repository.playStatsSummaryFlow,
+        ) { songs, statsSummary ->
             getLibrarySongsUseCase.frequentSongs(
                 songs = songs,
-                playCountsById = counts,
-                lastPlayedAtById = stats,
+                playCountsById = statsSummary.playCounts,
+                lastPlayedAtById = statsSummary.lastPlayedAt,
                 minPlays = 1,
                 limit = 20,
             )

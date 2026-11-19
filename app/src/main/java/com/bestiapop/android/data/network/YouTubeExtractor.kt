@@ -516,7 +516,7 @@ object YouTubeExtractor {
     @Volatile
     private var endpoints = YouTubeEndpoints()
 
-    private val searchCache = java.util.concurrent.ConcurrentHashMap<String, List<OnlineCatalogTrack>>()
+    private val searchCache = java.util.concurrent.ConcurrentHashMap<String, List<ParsedHit>>()
     private val playlistSearchCache = java.util.concurrent.ConcurrentHashMap<String, List<CatalogPlaylist>>()
 
     fun clearSearchCaches() {
@@ -1157,10 +1157,7 @@ object YouTubeExtractor {
             expected = expected,
         ).map { it.track }
 
-    internal fun parseSearchContents(
-        contents: JSONArray,
-        expected: TrackMeta? = null,
-    ): List<OnlineCatalogTrack> {
+    private fun parseSearchHitsFromContents(contents: JSONArray): List<ParsedHit> {
         val hits = mutableListOf<ParsedHit>()
         for (i in 0 until contents.length()) {
             val section = contents.optJSONObject(i)?.optJSONObject("itemSectionRenderer") ?: continue
@@ -1169,28 +1166,34 @@ object YouTubeExtractor {
                 val itemObj = items.optJSONObject(j) ?: continue
                 parseVideoItem(itemObj)?.let { hits.add(it) }
                 if (hits.size >= 25) {
-                    return rankSearchHits(hits, expected)
+                    return hits
                 }
             }
             if (hits.isNotEmpty()) {
-                return rankSearchHits(hits, expected)
+                return hits
             }
         }
-        return rankSearchHits(hits, expected)
+        return hits
     }
+
+    internal fun parseSearchContents(
+        contents: JSONArray,
+        expected: TrackMeta? = null,
+    ): List<OnlineCatalogTrack> = rankSearchHits(parseSearchHitsFromContents(contents), expected)
 
     suspend fun searchYouTube(
         query: String,
         expected: TrackMeta? = null,
     ): List<OnlineCatalogTrack> =
         withContext(Dispatchers.IO) {
-            val results = mutableListOf<OnlineCatalogTrack>()
             val trimmed = query.trim()
-            if (trimmed.isEmpty()) return@withContext results
+            if (trimmed.isEmpty()) return@withContext emptyList()
             val cacheKey = trimmed.lowercase()
-            if (expected == null) {
-                searchCache[cacheKey]?.let { return@withContext it }
+            searchCache[cacheKey]?.let { cachedHits ->
+                return@withContext rankSearchHits(cachedHits, expected)
             }
+
+            val hits = mutableListOf<ParsedHit>()
 
             // 1. InnerTube API Search (/youtubei/v1/search)
             try {
@@ -1226,16 +1229,12 @@ object YouTubeExtractor {
                     if (resp.isSuccessful) {
                         val body = resp.body
                         if (body != null) {
-                            val hits = mutableListOf<ParsedHit>()
                             extractSearchItemObjects(
                                 reader = body.charStream(),
                                 maxItems = 25,
                                 stopAfterFirstNonEmptySection = true,
                             ) { itemObj ->
                                 parseVideoItem(itemObj)?.let { hits.add(it) }
-                            }
-                            if (hits.isNotEmpty()) {
-                                results.addAll(rankSearchHits(hits, expected))
                             }
                         }
                     }
@@ -1245,7 +1244,7 @@ object YouTubeExtractor {
             }
 
             // 2. Fallback to HTML Scraping if InnerTube returned empty
-            if (results.isEmpty()) {
+            if (hits.isEmpty()) {
                 try {
                     val encodedQ = java.net.URLEncoder.encode(trimmed, "UTF-8")
                     val url = endpoint(endpoints.webBaseUrl, "results?search_query=$encodedQ")
@@ -1276,12 +1275,7 @@ object YouTubeExtractor {
                                         ?.optJSONArray("contents")
 
                                 if (contents != null) {
-                                    results.addAll(
-                                        parseSearchContents(
-                                            contents,
-                                            expected = expected,
-                                        ),
-                                    )
+                                    hits.addAll(parseSearchHitsFromContents(contents))
                                 }
                             }
                         }
@@ -1291,11 +1285,11 @@ object YouTubeExtractor {
                 }
             }
 
-            if (results.isNotEmpty() && expected == null) {
+            if (hits.isNotEmpty()) {
                 if (searchCache.size > 200) searchCache.clear()
-                searchCache[cacheKey] = results
+                searchCache[cacheKey] = hits.toList()
             }
-            return@withContext results
+            return@withContext rankSearchHits(hits, expected)
         }
 
     /** L1 primitive overload for searchYouTube to preserve continuous granularity. */

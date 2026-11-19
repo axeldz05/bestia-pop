@@ -1056,6 +1056,22 @@ class MusicRepositoryRoomIntegrationTest {
         }
 
     @Test
+    fun playStatsSummaryFlow_emitsUnifiedPlayCountsAndLastPlayedAt() =
+        runTest {
+            val repo = repository()
+            val testSong = song("local_stat.mp3", "Stat Song", artist = "Stat Artist")
+            val songId = database.musicDao.insertSong(testSong)
+            val timestamp = 1_700_000_123_456L
+            val item = PlayableItem.Local(testSong.copy(id = songId))
+
+            repo.touchItemLastPlayed(item, timestamp)
+
+            val summary = repo.playStatsSummaryFlow.first()
+            assertEquals(timestamp, summary.lastPlayedAt[songId])
+            assertEquals(1, summary.playCounts[songId])
+        }
+
+    @Test
     fun createPlaylistWithPlayables_persistsPendingArtwork_andProvidesPlayables() =
         runTest {
             val repo = repository()

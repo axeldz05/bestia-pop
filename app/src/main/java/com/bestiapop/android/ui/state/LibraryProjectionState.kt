@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 
@@ -82,11 +84,12 @@ class LibraryProjectionState internal constructor(
             .distinctUntilChanged()
             .stateInUi(scope, emptyMap())
 
-    private val catalogSongs: Flow<List<Song>> =
+    val catalogSongs: SharedFlow<List<Song>> =
         rawSongs
             .map { list -> list.filter { !it.isStreamHistory }.deduplicateLocalOverRemote() }
             .distinctUntilChanged(::sameLibraryCatalog)
-            .conflate()
+            .flowOn(projectionDispatcher)
+            .shareIn(scope, SharingStarted.WhileSubscribed(UI_STATE_STOP_TIMEOUT_MS), replay = 1)
 
     private val catalogQuery: Flow<String> =
         searchQuery
@@ -300,17 +303,6 @@ class LibraryProjectionState internal constructor(
             overlayOpen,
         ) { list, stats, query, paused ->
             if (paused) null else useCase.recentSongs(list, query, stats)
-        }.filterNotNull()
-            .flowOn(projectionDispatcher)
-            .stateInUi(scope, emptyList())
-
-    val unfilteredRecentSongs: StateFlow<List<Song>> =
-        combine(
-            rawSongs,
-            playStats,
-            overlayOpen,
-        ) { list, stats, paused ->
-            if (paused) null else useCase.recentSongs(list, query = "", stats)
         }.filterNotNull()
             .flowOn(projectionDispatcher)
             .stateInUi(scope, emptyList())

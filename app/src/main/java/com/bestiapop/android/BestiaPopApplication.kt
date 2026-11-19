@@ -28,6 +28,7 @@ import com.google.firebase.crashlytics.FirebaseCrashlytics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class BestiaPopApplication :
     Application(),
@@ -126,8 +127,10 @@ class BestiaPopApplication :
         CrashReporter.isEnabled = telemetryPermitted
         FirebaseCrashlytics.getInstance().setCrashlyticsCollectionEnabled(telemetryPermitted && !BuildConfig.DEBUG)
         if (telemetryPermitted) {
-            com.bestiapop.android.data.system.SystemStabilityMonitor
-                .checkHistoricalExitReasons(this)
+            processScope.launch(Dispatchers.IO) {
+                com.bestiapop.android.data.system.SystemStabilityMonitor
+                    .checkHistoricalExitReasons(this@BestiaPopApplication)
+            }
         }
         PlaybackDiagnostics.log(PlaybackDiagnostics.TAG_LIFECYCLE, "BestiaPopApplication.onCreate version=${BuildConfig.VERSION_NAME}")
         registerActivityLifecycleCallbacks(

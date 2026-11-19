@@ -1,5 +1,6 @@
 package com.bestiapop.android.data.network
 
+import com.bestiapop.android.data.model.TrackIdentity
 import com.bestiapop.android.testutil.MediumTest
 import com.bestiapop.android.testutil.MockWebServerRule
 import kotlinx.coroutines.runBlocking
@@ -68,6 +69,31 @@ class YouTubeExtractorFixtureTest {
                 )
             }
         }
+
+    @Test
+    fun searchFixture_withExpected_cachesRawHitsAndReRanksOnSubsequentCall() {
+        runBlocking {
+            enqueueJson(SEARCH_FIXTURE)
+
+            val expected = TrackIdentity(title = "Fixture Song", artist = "Fixture Artist", durationMs = 203_000L)
+            val firstCall = YouTubeExtractor.searchYouTube("anonymous fixture", expected)
+            assertEquals(1, firstCall.size)
+            assertEquals("Fixture Song", firstCall.first().title)
+
+            // Second call with different expected: should use cache without hitting network
+            val secondExpected = TrackIdentity(title = "Another Song", artist = "Another Artist")
+            val secondCall = YouTubeExtractor.searchYouTube("anonymous fixture", secondExpected)
+            assertEquals(1, secondCall.size)
+
+            // Third call with null expected: should also use cache without hitting network
+            val thirdCall = YouTubeExtractor.searchYouTube("anonymous fixture")
+            assertEquals(1, thirdCall.size)
+
+            // Verify only ONE network request was received by the mock server
+            assertEquals(1, server.server.requestCount)
+            server.takeRequest()
+        }
+    }
 
     @Test
     fun playerFixture_returnsAudioStreamAndProfileUserAgentWithoutLiveNetwork() =

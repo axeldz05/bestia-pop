@@ -10,6 +10,7 @@ import com.bestiapop.android.data.model.IdentifyProposal
 import com.bestiapop.android.data.model.IdentifyResult
 import com.bestiapop.android.data.model.IdentifySearchFilters
 import com.bestiapop.android.data.model.OnlineCatalogTrack
+import com.bestiapop.android.data.model.PlayStatsSummary
 import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Playlist
 import com.bestiapop.android.data.model.PlaylistPendingTrack
@@ -28,6 +29,7 @@ interface IMusicRepository {
     val allSongsFlow: Flow<List<Song>>
     val songPlayStatsFlow: Flow<Map<Long, Long>>
     val songPlayCountsFlow: Flow<Map<Long, Int>>
+    val playStatsSummaryFlow: Flow<PlayStatsSummary>
     val albumOverridesFlow: Flow<List<AlbumOverride>>
     val playlistsFlow: Flow<List<Playlist>>
 

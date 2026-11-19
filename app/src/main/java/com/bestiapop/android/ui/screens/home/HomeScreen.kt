@@ -153,7 +153,7 @@ fun HomeScreen(
     }
 
     // --- HOME FEED & SEARCH ---
-    val allSongs by viewModel.libraryProjection.unfilteredSongs.collectAsStateWithLifecycle()
+    val allSongs by viewModel.libraryProjection.catalogSongs.collectAsStateWithLifecycle(emptyList())
     val albums by viewModel.libraryProjection.albums.collectAsStateWithLifecycle()
     val artists by viewModel.libraryProjection.artists.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle(emptyList())

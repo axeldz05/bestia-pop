@@ -11,3 +11,8 @@ data class SongPlayStat(
     val lastPlayedAt: Long,
     val playCount: Int = 0,
 )
+
+data class PlayStatsSummary(
+    val playCounts: Map<Long, Int> = emptyMap(),
+    val lastPlayedAt: Map<Long, Long> = emptyMap(),
+)

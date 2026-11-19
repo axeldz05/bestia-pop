@@ -4,6 +4,8 @@ import androidx.media3.common.Player
 import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.RepeatMode
 import com.bestiapop.android.data.model.Song
+import com.bestiapop.android.data.model.isLocalArtworkUri
+import com.bestiapop.android.data.model.isYouTubeArtworkUri
 import com.bestiapop.android.data.model.toPlayableItem
 import com.bestiapop.android.data.model.withFreshQueueEntryIds
 import com.bestiapop.android.data.playback.PlaybackChangeHint
@@ -11,6 +13,7 @@ import com.bestiapop.android.data.playback.PlaybackQueueOrder
 import com.bestiapop.android.data.playback.PlaybackQueueSlots
 import com.bestiapop.android.data.preferences.PlaybackModeClear
 import com.bestiapop.android.data.preferences.PlaybackModeRestore
+import com.bestiapop.android.domain.util.IdentifyRanking
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -142,35 +145,64 @@ internal class PlaybackQueueCoordinator(
         albumKey: String,
         artworkUri: String?,
     ) {
+        fun matchesAlbum(itemAlbum: String): Boolean =
+            itemAlbum.equals(albumKey, ignoreCase = true) ||
+                com.bestiapop.android.domain.util
+                    .albumIdentityKey(itemAlbum) ==
+                com.bestiapop.android.domain.util
+                    .albumIdentityKey(albumKey)
+
+        fun shouldAdoptArtwork(existingArt: String?): Boolean =
+            existingArt.isNullOrBlank() ||
+                (!isLocalArtworkUri(existingArt) && isLocalArtworkUri(artworkUri)) ||
+                (isYouTubeArtworkUri(existingArt) && !isYouTubeArtworkUri(artworkUri) && !artworkUri.isNullOrBlank())
+
         val current = getCurrentItem()
-        if (current is PlayableItem.Local &&
-            (
-                current.song.album.equals(albumKey, ignoreCase = true) ||
-                    com.bestiapop.android.domain.util
-                        .albumIdentityKey(current.song.album) == albumKey
-            )
-        ) {
-            onSetCurrentItem(
-                current.copy(resolvedArtworkUri = artworkUri),
-                false,
-                PlaybackChangeHint.METADATA_UPDATE,
-            )
+        if (current != null) {
+            when (current) {
+                is PlayableItem.Local -> {
+                    if (matchesAlbum(current.song.album) && shouldAdoptArtwork(current.artworkUri)) {
+                        onSetCurrentItem(
+                            current.copy(resolvedArtworkUri = artworkUri),
+                            false,
+                            PlaybackChangeHint.METADATA_UPDATE,
+                        )
+                    }
+                }
+
+                is PlayableItem.Remote -> {
+                    if (matchesAlbum(current.identity.album) && shouldAdoptArtwork(current.artworkUri)) {
+                        onSetCurrentItem(
+                            current.copy(identity = current.identity.copy(artworkUri = artworkUri)),
+                            false,
+                            PlaybackChangeHint.METADATA_UPDATE,
+                        )
+                    }
+                }
+            }
         }
         val q = getQueue()
         var changed = false
         val newQ =
             q.map { item ->
-                if (item is PlayableItem.Local &&
-                    (
-                        item.song.album.equals(albumKey, ignoreCase = true) ||
-                            com.bestiapop.android.domain.util
-                                .albumIdentityKey(item.song.album) == albumKey
-                    )
-                ) {
-                    changed = true
-                    item.copy(resolvedArtworkUri = artworkUri)
-                } else {
-                    item
+                when (item) {
+                    is PlayableItem.Local -> {
+                        if (matchesAlbum(item.song.album) && shouldAdoptArtwork(item.artworkUri)) {
+                            changed = true
+                            item.copy(resolvedArtworkUri = artworkUri)
+                        } else {
+                            item
+                        }
+                    }
+
+                    is PlayableItem.Remote -> {
+                        if (matchesAlbum(item.identity.album) && shouldAdoptArtwork(item.artworkUri)) {
+                            changed = true
+                            item.copy(identity = item.identity.copy(artworkUri = artworkUri))
+                        } else {
+                            item
+                        }
+                    }
                 }
             }
         if (changed) {
@@ -190,9 +222,22 @@ internal class PlaybackQueueCoordinator(
                     val itemKeys = TrackMatchKeys.candidateMatchKeys(item.artist, item.title)
                     if (itemKeys.any { it in songKeys }) {
                         changed = true
+                        val adoptedArtwork =
+                            when {
+                                isLocalArtworkUri(song.artworkUri) -> song.artworkUri
+
+                                isLocalArtworkUri(item.artworkUri) -> item.artworkUri
+
+                                isYouTubeArtworkUri(item.artworkUri) && !song.artworkUri.isNullOrBlank() &&
+                                    !isYouTubeArtworkUri(song.artworkUri) -> song.artworkUri
+
+                                !song.artworkUri.isNullOrBlank() -> song.artworkUri
+
+                                else -> item.artworkUri
+                            }
                         song.toPlayableItem(
                             queueEntryId = item.queueEntryId,
-                            artworkUri = item.artworkUri ?: song.artworkUri,
+                            artworkUri = adoptedArtwork,
                         )
                     } else {
                         item
@@ -210,6 +255,9 @@ internal class PlaybackQueueCoordinator(
             if (matching != null && matching is PlayableItem.Local) {
                 onSetCurrentItem(matching, false, PlaybackChangeHint.METADATA_UPDATE)
             }
+        }
+        if (isLocalArtworkUri(song.artworkUri) && !IdentifyRanking.isGenericAlbum(song.album)) {
+            updateAlbumArtworkInQueue(song.album, song.artworkUri)
         }
     }
 

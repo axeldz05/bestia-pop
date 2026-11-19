@@ -10,7 +10,10 @@ import com.bestiapop.android.data.model.DuplicateSongException
 import com.bestiapop.android.data.model.OnlineCatalogTrack
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.TrackIdentity
+import com.bestiapop.android.data.model.firstArtworkUri
+import com.bestiapop.android.data.model.isLocalArtworkUri
 import com.bestiapop.android.data.model.isRemote
+import com.bestiapop.android.data.model.isYouTubeArtworkUri
 import com.bestiapop.android.data.model.mergePreferring
 import com.bestiapop.android.data.model.withIdentity
 import com.bestiapop.android.data.model.youtubeSearchQuery
@@ -24,7 +27,9 @@ import com.bestiapop.android.data.util.UploadNameSanitizer
 import com.bestiapop.android.data.util.copyTransferToFile
 import com.bestiapop.android.domain.util.IdentifyRanking
 import com.bestiapop.android.domain.util.TrackMatchKeys
+import com.bestiapop.android.domain.util.albumIdentityKey
 import com.bestiapop.android.domain.util.albumNamesMatch
+import com.bestiapop.android.domain.util.artistsCompatible
 import com.bestiapop.android.domain.util.pickPersistedAlbumName
 import com.bestiapop.android.domain.util.pickPersistedArtistName
 import kotlinx.coroutines.Dispatchers
@@ -401,18 +406,27 @@ internal class OnlineTrackDownloadOperator(
 
             var finalAlbum = track.album
             val hasUsefulAlbum = !IdentifyRanking.isGenericAlbum(finalAlbum)
-            val isYouTubeArtwork = finalArtwork?.contains("ytimg.com") == true || finalArtwork?.contains("youtube.com") == true
+            var foundCatalogAlbum = false
+            val isYouTubeArtwork = isYouTubeArtworkUri(finalArtwork)
             val needsMetadataFetch = !hasUsefulAlbum || finalArtwork.isNullOrEmpty() || isYouTubeArtwork
 
+            val lookupTitle = IdentifyRanking.cleanIdentityTitle(finalTitle, finalArtist).ifBlank { finalTitle }
             if (needsMetadataFetch) {
-                val fullMeta = metadataSource.fetchFullTrackMetadata(finalArtist, finalTitle)
+                val fullMeta =
+                    metadataSource.fetchFullTrackMetadata(finalArtist, lookupTitle)
+                        ?: if (lookupTitle != finalTitle) {
+                            metadataSource.fetchFullTrackMetadata(finalArtist, finalTitle)
+                        } else {
+                            null
+                        }
                 if (fullMeta != null) {
                     val lookedUpAlbum = fullMeta.album
                     if (lookedUpAlbum.isNotBlank() && !IdentifyRanking.isGenericAlbum(lookedUpAlbum)) {
                         finalAlbum = lookedUpAlbum
+                        foundCatalogAlbum = true
                     }
                     val fullArt = fullMeta.artworkUri
-                    if (!fullArt.isNullOrEmpty() && !fullArt.contains("ytimg.com") && !fullArt.contains("youtube.com")) {
+                    if (!fullArt.isNullOrEmpty() && !isYouTubeArtworkUri(fullArt)) {
                         finalArtwork = fullArt
                     } else if (finalArtwork.isNullOrEmpty()) {
                         finalArtwork = fullArt
@@ -452,7 +466,64 @@ internal class OnlineTrackDownloadOperator(
                     .map { it.artist } + listOfNotNull(overwriteTarget?.artist)
             finalArtist = pickPersistedArtistName(albumArtists, finalArtist)
 
-            val lyrics = metadataSource.fetchLyrics(finalArtist, finalTitle)
+            if (finalArtwork.isNullOrBlank() || isYouTubeArtworkUri(finalArtwork)) {
+                val isGeneric = (!hasUsefulAlbum && !foundCatalogAlbum) || IdentifyRanking.isGenericAlbum(finalAlbum)
+                val override =
+                    musicDao.getAlbumOverride(finalAlbum)
+                        ?: musicDao.getAlbumOverride(albumIdentityKey(finalAlbum))
+                val overrideArt =
+                    override?.artworkUri?.takeIf {
+                        override.artist.isNullOrBlank() || finalArtist.isBlank() || artistsCompatible(override.artist, finalArtist)
+                    }
+                val localAlbumArt =
+                    listOfNotNull(
+                        if (!isGeneric) {
+                            library
+                                .filter {
+                                    albumNamesMatch(it.album, finalAlbum) &&
+                                        (artistsCompatible(it.artist, finalArtist) || it.artist.isBlank() || finalArtist.isBlank())
+                                }.firstArtworkUri()
+                        } else {
+                            null
+                        },
+                        overrideArt,
+                    ).firstOrNull { isLocalArtworkUri(it) }
+
+                if (localAlbumArt != null) {
+                    finalArtwork = localAlbumArt
+                } else {
+                    val remoteAlbumArt =
+                        if (!isGeneric) {
+                            metadataSource
+                                .fetchAlbumArtUrl(finalArtist, finalAlbum)
+                                ?.takeIf { it.isNotBlank() }
+                                ?: metadataSource.fetchAlbumArtUrl(finalArtist, lookupTitle)
+                                ?: if (lookupTitle != finalTitle) {
+                                    metadataSource.fetchAlbumArtUrl(finalArtist, finalTitle)
+                                } else {
+                                    null
+                                }
+                        } else {
+                            metadataSource.fetchAlbumArtUrl(finalArtist, lookupTitle)
+                                ?: if (lookupTitle != finalTitle) {
+                                    metadataSource.fetchAlbumArtUrl(finalArtist, finalTitle)
+                                } else {
+                                    null
+                                }
+                        }
+                    if (!remoteAlbumArt.isNullOrBlank() && !isYouTubeArtworkUri(remoteAlbumArt)) {
+                        finalArtwork = remoteAlbumArt
+                    }
+                }
+            }
+
+            val lyrics =
+                metadataSource.fetchLyrics(finalArtist, lookupTitle)
+                    ?: if (lookupTitle != finalTitle) {
+                        metadataSource.fetchLyrics(finalArtist, finalTitle)
+                    } else {
+                        null
+                    }
 
             onProgress?.invoke(DownloadPhase.Saving)
 

@@ -168,4 +168,51 @@ class CatalogUiStateTest {
             (playables[1] as com.bestiapop.android.data.model.PlayableItem.Remote).identity.title,
         )
     }
+
+    @Test
+    fun toPlayableItems_propagatesLocalArtworkAcrossAlbumCandidates() {
+        val identityLocal =
+            com.bestiapop.android.data.model.TrackIdentity(
+                title = "Track 1",
+                artist = "Radiohead",
+                album = "OK Computer",
+                artworkUri = "file:///storage/okc.jpg",
+            )
+        val identityRemote =
+            com.bestiapop.android.data.model.TrackIdentity(
+                title = "Track 2",
+                artist = "Radiohead",
+                album = "OK Computer",
+                artworkUri = "https://i.ytimg.com/vi/track2/hqdefault.jpg",
+            )
+        val candidate1 =
+            com.bestiapop.android.data.model.CatalogTrackCandidate(
+                identity = identityLocal,
+                candidates = emptyList(),
+            )
+        val candidate2 =
+            com.bestiapop.android.data.model.CatalogTrackCandidate(
+                identity = identityRemote,
+                candidates = emptyList(),
+            )
+
+        val localSong =
+            com.bestiapop.android.data.model.Song(
+                id = 101L,
+                title = "Track 1",
+                artist = "Radiohead",
+                album = "OK Computer",
+                artworkUri = "file:///storage/okc.jpg",
+                durationMs = 200000L,
+                uriString = "content://music/101",
+            )
+        val localIndex =
+            com.bestiapop.android.domain.util.TrackMatchKeys
+                .buildLibraryIndex(listOf(localSong))
+
+        val playables = listOf(candidate1, candidate2).toPlayableItems(localIndex)
+        assertEquals(2, playables.size)
+        assertEquals("file:///storage/okc.jpg", playables[0].artworkUri)
+        assertEquals("file:///storage/okc.jpg", playables[1].artworkUri)
+    }
 }

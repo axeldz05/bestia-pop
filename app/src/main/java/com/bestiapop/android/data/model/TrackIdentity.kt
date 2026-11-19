@@ -105,5 +105,42 @@ fun TrackIdentity.toListenBrainzCatalogTrack(mbid: String?): OnlineCatalogTrack 
         provider = "ListenBrainz",
     )
 
-/** First usable artwork URI across tracks/items implementing [TrackMeta]. */
-fun Iterable<TrackMeta>.firstArtworkUri(): String? = firstNotNullOfOrNull { it.artworkUri?.takeIf(String::isNotBlank) }
+/**
+ * Checks whether an artwork URI points to local storage on the device
+ * (file scheme, absolute filesystem path, or content provider URI),
+ * rather than a remote network URL (http/https).
+ */
+fun isLocalArtworkUri(uri: String?): Boolean {
+    if (uri.isNullOrBlank()) return false
+    val trimmed = uri.trim()
+    return trimmed.startsWith("file:", ignoreCase = true) ||
+        trimmed.startsWith("/") ||
+        trimmed.startsWith("content:", ignoreCase = true)
+}
+
+/**
+ * Checks whether an artwork URI points to a YouTube video thumbnail rather than official album artwork.
+ */
+fun isYouTubeArtworkUri(uri: String?): Boolean = uri?.contains("ytimg.com") == true || uri?.contains("youtube.com") == true
+
+/**
+ * First usable artwork URI across tracks/items implementing [TrackMeta],
+ * deterministically prioritizing local physical artwork over remote network URLs,
+ * and standard catalog artwork over YouTube video thumbnails.
+ */
+fun Iterable<TrackMeta>.firstArtworkUri(): String? {
+    var remoteArt: String? = null
+    var ytArt: String? = null
+    for (item in this) {
+        val art = item.artworkUri?.takeIf(String::isNotBlank) ?: continue
+        if (isLocalArtworkUri(art)) {
+            return art
+        }
+        if (isYouTubeArtworkUri(art)) {
+            if (ytArt == null) ytArt = art
+        } else {
+            if (remoteArt == null) remoteArt = art
+        }
+    }
+    return remoteArt ?: ytArt
+}

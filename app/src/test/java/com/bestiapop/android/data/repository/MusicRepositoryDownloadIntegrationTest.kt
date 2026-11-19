@@ -9,6 +9,7 @@ import com.bestiapop.android.data.model.DuplicateSongException
 import com.bestiapop.android.data.model.OnlineCatalogTrack
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.TrackIdentity
+import com.bestiapop.android.data.model.isLocalArtworkUri
 import com.bestiapop.android.data.network.YouTubeExtractResult
 import com.bestiapop.android.data.network.YouTubeStreamResult
 import com.bestiapop.android.data.stream.StreamResolver
@@ -384,17 +385,239 @@ class MusicRepositoryDownloadIntegrationTest {
             assertEquals(listOf(saved.id), playlistSongs.map { it.id })
         }
 
+    @Test
+    fun downloadTrack_cleansTitleBeforeFetchingFullMetadata() =
+        runTest {
+            var queriedTitle: String? = null
+            val mockMetadata =
+                object : RepositoryMetadataSource by NoNetworkRepositoryMetadata {
+                    override suspend fun fetchFullTrackMetadata(
+                        artist: String,
+                        title: String,
+                    ): TrackIdentity {
+                        queriedTitle = title
+                        return TrackIdentity(
+                            title = title,
+                            artist = artist,
+                            album = "In Rainbows",
+                            artworkUri = "https://catalog.com/in_rainbows.jpg",
+                        )
+                    }
+                }
+
+            val repository =
+                repository(
+                    streamResolver = resolver(server.url("/stream.m4a").toString()),
+                    metadataSource = mockMetadata,
+                )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("downloaded audio"))
+
+            val requested =
+                track(title = "Reckoner (Official Music Video)").copy(
+                    identity =
+                        TrackIdentity(
+                            title = "Reckoner (Official Music Video)",
+                            artist = "Radiohead",
+                            album = "Unknown Album",
+                            artworkUri = "https://i.ytimg.com/vi/abc/hqdefault.jpg",
+                        ),
+                )
+
+            val saved = repository.downloadAndSaveOnlineTrack(requested)
+
+            assertEquals("Reckoner", queriedTitle)
+            assertEquals("In Rainbows", saved.album)
+            assertTrue(isLocalArtworkUri(saved.artworkUri))
+        }
+
+    @Test
+    fun downloadTrack_adoptsLocalAlbumArtwork_whenTrackArtworkIsYouTube() =
+        runTest {
+            database.musicDao.insertSong(
+                Song(
+                    uriString = "file:///existing.mp3",
+                    title = "Airbag",
+                    artist = "Radiohead",
+                    album = "OK Computer",
+                    artworkUri = "file:///storage/ok_computer_local.jpg",
+                ),
+            )
+
+            val repository = repository(resolver(server.url("/stream.m4a").toString()))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("downloaded audio"))
+
+            val requested =
+                track(title = "Paranoid Android").copy(
+                    identity =
+                        TrackIdentity(
+                            title = "Paranoid Android",
+                            artist = "Radiohead",
+                            album = "OK Computer",
+                            artworkUri = "https://i.ytimg.com/vi/yt123/hqdefault.jpg",
+                        ),
+                )
+
+            val saved = repository.downloadAndSaveOnlineTrack(requested)
+
+            assertEquals("file:///storage/ok_computer_local.jpg", saved.artworkUri)
+        }
+
+    @Test
+    fun downloadTrack_adoptsRemoteAlbumArtwork_whenTrackArtworkIsYouTubeAndNoLocalArt() =
+        runTest {
+            val mockMetadata =
+                object : RepositoryMetadataSource by NoNetworkRepositoryMetadata {
+                    override suspend fun fetchAlbumArtUrl(
+                        artist: String,
+                        titleOrAlbum: String,
+                    ): String = "https://catalog.com/the_bends_cover.jpg"
+                }
+
+            val repository =
+                repository(
+                    streamResolver = resolver(server.url("/stream.m4a").toString()),
+                    metadataSource = mockMetadata,
+                )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("downloaded audio"))
+
+            val requested =
+                track(title = "High and Dry").copy(
+                    identity =
+                        TrackIdentity(
+                            title = "High and Dry",
+                            artist = "Radiohead",
+                            album = "The Bends",
+                            artworkUri = "https://i.ytimg.com/vi/yt456/hqdefault.jpg",
+                        ),
+                )
+
+            val saved = repository.downloadAndSaveOnlineTrack(requested)
+
+            assertEquals("The Bends", saved.album)
+            assertTrue(isLocalArtworkUri(saved.artworkUri))
+        }
+
+    @Test
+    fun downloadTrack_doesNotAdoptArtworkFromDifferentArtistWithSameAlbumName() =
+        runTest {
+            database.musicDao.insertSong(
+                Song(
+                    uriString = "file:///blink.mp3",
+                    title = "All The Small Things",
+                    artist = "Blink-182",
+                    album = "Greatest Hits",
+                    artworkUri = "file:///storage/blink.jpg",
+                ),
+            )
+
+            val repository = repository(resolver(server.url("/stream.m4a").toString()))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("downloaded audio"))
+
+            val requested =
+                track(title = "Bohemian Rhapsody").copy(
+                    identity =
+                        TrackIdentity(
+                            title = "Bohemian Rhapsody",
+                            artist = "Queen",
+                            album = "Greatest Hits",
+                            artworkUri = "https://i.ytimg.com/vi/queen/hqdefault.jpg",
+                        ),
+                )
+
+            val saved = repository.downloadAndSaveOnlineTrack(requested)
+
+            // Must NOT adopt Blink-182's artwork
+            org.junit.Assert.assertNotEquals("file:///storage/blink.jpg", saved.artworkUri)
+        }
+
+    @Test
+    fun downloadTrack_genericAlbumDoesNotAdoptArtworkFromOtherGenericSongs() =
+        runTest {
+            database.musicDao.insertSong(
+                Song(
+                    uriString = "file:///other.mp3",
+                    title = "Song A",
+                    artist = "Other Artist",
+                    album = "Unknown Album",
+                    artworkUri = "file:///storage/other.jpg",
+                ),
+            )
+
+            val repository = repository(resolver(server.url("/stream.m4a").toString()))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("downloaded audio"))
+
+            val requested =
+                track(title = "Song B").copy(
+                    identity =
+                        TrackIdentity(
+                            title = "Song B",
+                            artist = "Indie",
+                            album = "Unknown Album",
+                            artworkUri = "https://i.ytimg.com/vi/indie/hqdefault.jpg",
+                        ),
+                )
+
+            val saved = repository.downloadAndSaveOnlineTrack(requested)
+
+            // Must NOT adopt Other Artist's artwork
+            org.junit.Assert.assertNotEquals("file:///storage/other.jpg", saved.artworkUri)
+        }
+
+    @Test
+    fun downloadTrack_albumArtworkUrlLookupUsesCleanedTitleFallback() =
+        runTest {
+            var queriedTitleOrAlbum: String? = null
+            val mockMetadata =
+                object : RepositoryMetadataSource by NoNetworkRepositoryMetadata {
+                    override suspend fun fetchFullTrackMetadata(
+                        artist: String,
+                        title: String,
+                    ): TrackIdentity? = null
+
+                    override suspend fun fetchAlbumArtUrl(
+                        artist: String,
+                        titleOrAlbum: String,
+                    ): String {
+                        queriedTitleOrAlbum = titleOrAlbum
+                        return "https://catalog.com/creep_art.jpg"
+                    }
+                }
+
+            val repository =
+                repository(
+                    streamResolver = resolver(server.url("/stream.m4a").toString()),
+                    metadataSource = mockMetadata,
+                )
+            server.enqueue(MockResponse().setResponseCode(200).setBody("downloaded audio"))
+
+            val requested =
+                track(title = "Creep (Official Music Video)").copy(
+                    identity =
+                        TrackIdentity(
+                            title = "Creep (Official Music Video)",
+                            artist = "Radiohead",
+                            album = "Unknown Album",
+                            artworkUri = "https://i.ytimg.com/vi/creep/hqdefault.jpg",
+                        ),
+                )
+
+            repository.downloadAndSaveOnlineTrack(requested)
+
+            assertEquals("Creep", queriedTitleOrAlbum)
+        }
+
     private fun repository(
         streamResolver: StreamResolver,
         retryDelay: suspend (Long) -> Unit = {},
         downloadCallFactory: OkHttpClient = OkHttpClient(),
+        metadataSource: RepositoryMetadataSource = NoNetworkRepositoryMetadata,
     ) = MusicRepository(
         context = context,
         database = database.database,
         streamResolver = streamResolver,
         audioStore = TemporaryRepositoryFileStore(files.root),
         downloadCallFactory = downloadCallFactory,
-        metadataSource = NoNetworkRepositoryMetadata,
+        metadataSource = metadataSource,
         downloadRetryDelay = retryDelay,
     )
 

@@ -18,8 +18,10 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bestiapop.android.data.model.CatalogTrackCandidate
 import com.bestiapop.android.data.model.firstArtworkUri
+import com.bestiapop.android.data.model.isLocalArtworkUri
 import com.bestiapop.android.data.model.isRemote
 import com.bestiapop.android.data.model.isSavedRemote
+import com.bestiapop.android.data.model.isYouTubeArtworkUri
 import com.bestiapop.android.data.network.MetadataFetcher
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.domain.util.albumNamesMatch
@@ -120,11 +122,24 @@ fun LibraryAlbumDetailView(
 
     val catalogCandidates = matchingCatalog?.candidates?.takeIf { it.isNotEmpty() } ?: fetchedCandidates
 
+    val localSongArt = remember(localSongs) { localSongs.firstArtworkUri() }
+    val albumArt = album?.artworkUri
+    val catalogArt = matchingCatalog?.coverUrl
+    val candidateArt = catalogCandidates.firstArtworkUri()
+
     val albumArtwork =
-        album?.artworkUri
-            ?: remember(localSongs) { localSongs.firstArtworkUri() }
-            ?: matchingCatalog?.coverUrl
-            ?: catalogCandidates.firstArtworkUri()
+        when {
+            isLocalArtworkUri(albumArt) -> albumArt
+            isLocalArtworkUri(localSongArt) -> localSongArt
+            !albumArt.isNullOrBlank() && !isYouTubeArtworkUri(albumArt) -> albumArt
+            !catalogArt.isNullOrBlank() && !isYouTubeArtworkUri(catalogArt) -> catalogArt
+            !localSongArt.isNullOrBlank() && !isYouTubeArtworkUri(localSongArt) -> localSongArt
+            !candidateArt.isNullOrBlank() && !isYouTubeArtworkUri(candidateArt) -> candidateArt
+            !albumArt.isNullOrBlank() -> albumArt
+            !catalogArt.isNullOrBlank() -> catalogArt
+            !localSongArt.isNullOrBlank() -> localSongArt
+            else -> candidateArt
+        }
 
     val missingCandidates =
         remember(localSongs, catalogCandidates) {

@@ -10,6 +10,8 @@ import com.bestiapop.android.data.model.Playlist
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.TrackMeta
 import com.bestiapop.android.data.model.catalogPreviewKeyFor
+import com.bestiapop.android.data.model.firstArtworkUri
+import com.bestiapop.android.data.model.isLocalArtworkUri
 import com.bestiapop.android.data.model.isRemote
 import com.bestiapop.android.data.model.toPlayableItems
 import com.bestiapop.android.data.model.toPlayableItemsWithFreshIds
@@ -17,7 +19,9 @@ import com.bestiapop.android.data.network.MetadataFetcher
 import com.bestiapop.android.data.network.YouTubeExtractor
 import com.bestiapop.android.domain.repository.IMusicRepository
 import com.bestiapop.android.domain.usecase.GetLibrarySongsUseCase
+import com.bestiapop.android.domain.util.IdentifyRanking
 import com.bestiapop.android.domain.util.TrackMatchKeys
+import com.bestiapop.android.domain.util.albumIdentityKey
 import com.bestiapop.android.service.PlaybackRuntime
 import com.bestiapop.android.ui.SortDirection
 import com.bestiapop.android.ui.SortOption
@@ -275,7 +279,7 @@ class PlaybackExecutionCoordinator(
         val targetQueue = if (indexInBase != -1) baseList else listOf(song)
         val index = if (indexInBase != -1) indexInBase else 0
         playPlayableCollection(
-            targetQueue.toPlayableItemsWithFreshIds { libraryProjection.resolveAlbumArtwork(it) },
+            targetQueue.toPlayableItemsWithFreshIds(resolveArtworkForCollection(targetQueue)),
             index,
             applyManualModes = applyManualModes,
             openNowPlaying = openNowPlaying,
@@ -479,7 +483,7 @@ class PlaybackExecutionCoordinator(
     }
 
     fun shuffleCollection(songs: List<Song>) {
-        shufflePlayableCollection(songs.toPlayableItems { libraryProjection.resolveAlbumArtwork(it) })
+        shufflePlayableCollection(songs.toPlayableItems(resolveArtworkForCollection(songs)))
     }
 
     fun shufflePlayableCollection(
@@ -508,7 +512,7 @@ class PlaybackExecutionCoordinator(
 
     fun addToQueueBatch(songs: List<Song>) {
         if (songs.isEmpty()) return
-        addPlayableBatch(songs.toPlayableItems { libraryProjection.resolveAlbumArtwork(it) })
+        addPlayableBatch(songs.toPlayableItems(resolveArtworkForCollection(songs)))
     }
 
     fun addPlayableBatch(items: List<PlayableItem>) {
@@ -520,7 +524,24 @@ class PlaybackExecutionCoordinator(
     }
 
     fun playNextBatch(songs: List<Song>) {
-        playbackRuntime.playNextBatch(songs.toPlayableItems { libraryProjection.resolveAlbumArtwork(it) })
+        playbackRuntime.playNextBatch(songs.toPlayableItems(resolveArtworkForCollection(songs)))
+    }
+
+    private fun resolveArtworkForCollection(songs: List<Song>): (Song) -> String? {
+        val localArtByAlbum =
+            songs
+                .filter { !IdentifyRanking.isGenericAlbum(it.album) }
+                .groupBy { albumIdentityKey(it.album) }
+                .mapValues { (_, albumSongs) -> albumSongs.firstArtworkUri() }
+        return { song ->
+            val libraryArt = libraryProjection.resolveAlbumArtwork(song)
+            if (isLocalArtworkUri(libraryArt)) {
+                libraryArt
+            } else {
+                val collectionArt = localArtByAlbum[albumIdentityKey(song.album)]
+                if (isLocalArtworkUri(collectionArt)) collectionArt else libraryArt
+            }
+        }
     }
 
     fun playNextPlayableBatch(items: List<PlayableItem>) {

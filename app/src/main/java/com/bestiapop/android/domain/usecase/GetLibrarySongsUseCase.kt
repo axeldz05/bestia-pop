@@ -6,6 +6,8 @@ import com.bestiapop.android.data.model.Artist
 import com.bestiapop.android.data.model.GenreGroup
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.firstArtworkUri
+import com.bestiapop.android.data.model.isLocalArtworkUri
+import com.bestiapop.android.data.model.isYouTubeArtworkUri
 import com.bestiapop.android.domain.util.GenreTaxonomy
 import com.bestiapop.android.domain.util.IdentifyQueryVariants
 import com.bestiapop.android.domain.util.IdentifyRanking
@@ -14,6 +16,7 @@ import com.bestiapop.android.domain.util.NaturalTextOrder
 import com.bestiapop.android.domain.util.PhoneticMatchHelper
 import com.bestiapop.android.domain.util.SearchQueryParser
 import com.bestiapop.android.domain.util.TrackMatchKeys
+import com.bestiapop.android.domain.util.albumArtistKey
 import com.bestiapop.android.domain.util.albumGroupingKey
 import com.bestiapop.android.domain.util.albumIdentityKey
 import com.bestiapop.android.domain.util.deduplicateLocalOverRemote
@@ -618,12 +621,27 @@ class GetLibrarySongsUseCase {
         grouped: Map<String, List<Song>>,
         albums: List<Album>,
     ): Map<Long, String> {
-        val albumArtByKey = HashMap<String, String>(albums.size)
+        val albumArtByKey = HashMap<String, String>(albums.size * 3)
+
+        fun putArt(
+            key: String,
+            art: String,
+        ) {
+            val existing = albumArtByKey[key]
+            if (existing == null ||
+                (!isLocalArtworkUri(existing) && isLocalArtworkUri(art)) ||
+                (isYouTubeArtworkUri(existing) && !isYouTubeArtworkUri(art))
+            ) {
+                albumArtByKey[key] = art
+            }
+        }
         for (album in albums) {
             val art = album.artworkUri
             if (!art.isNullOrBlank()) {
-                albumArtByKey[album.groupingKey] = art
-                albumArtByKey[album.name] = art
+                val artistKey = albumArtistKey(album.artist, album.name)
+                putArt(artistKey, art)
+                putArt(album.groupingKey, art)
+                putArt(album.name, art)
             }
         }
         val out = HashMap<Long, String>(songs.size)
@@ -637,10 +655,20 @@ class GetLibrarySongsUseCase {
                 }
                 continue
             }
+            val candidatesArt = albumSongs.firstArtworkUri()
+            val dominantArtist = dominantArtistFromSongs(albumSongs, "")
+            val albumArt =
+                albumArtByKey[albumArtistKey(dominantArtist, bucketKey)]
+                    ?: albumArtByKey[bucketKey]
             val art =
-                albumArtByKey[bucketKey]
-                    ?: albumSongs.firstArtworkUri()
-                    ?: continue
+                when {
+                    isLocalArtworkUri(albumArt) -> albumArt
+                    isLocalArtworkUri(candidatesArt) -> candidatesArt
+                    !albumArt.isNullOrBlank() && !isYouTubeArtworkUri(albumArt) -> albumArt
+                    !candidatesArt.isNullOrBlank() && !isYouTubeArtworkUri(candidatesArt) -> candidatesArt
+                    !albumArt.isNullOrBlank() -> albumArt
+                    else -> candidatesArt
+                } ?: continue
             for (song in albumSongs) {
                 out[song.id] = art
             }
@@ -872,7 +900,7 @@ class GetLibrarySongsUseCase {
                 GenreGroup(
                     name = displayName,
                     songCount = genreSongs.size,
-                    artworkUri = firstArtwork(genreSongs),
+                    artworkUri = genreSongs.firstArtworkUri(),
                     dateAdded = genreSongs.maxOfOrNull { it.dateAdded },
                 )
             }
@@ -1038,7 +1066,7 @@ class GetLibrarySongsUseCase {
                     albumSongs.first().album
                 }
             val override = overrideForBucket(overrides, bucketKey, albumName)
-            val firstArt = firstArtwork(albumSongs)
+            val firstArt = albumSongs.firstArtworkUri()
             val artistName = dominantArtistFromSongs(albumSongs, "Unknown Artist")
             var derivedYear = 0
             var maxDateAdded: Long? = null
@@ -1051,13 +1079,20 @@ class GetLibrarySongsUseCase {
                     maxDateAdded = song.dateAdded
                 }
             }
+            val chosenArtworkUri =
+                when {
+                    isLocalArtworkUri(override?.artworkUri) -> override?.artworkUri
+                    isLocalArtworkUri(firstArt) -> firstArt
+                    override?.artworkUri?.isNotBlank() == true -> override.artworkUri
+                    else -> firstArt
+                }
             albums.add(
                 Album(
                     name = albumName,
                     displayName = override?.displayName?.takeIf { it.isNotBlank() } ?: albumName,
                     artist = override?.artist?.takeIf { it.isNotBlank() } ?: artistName,
                     songCount = albumSongs.size,
-                    artworkUri = override?.artworkUri?.takeIf { it.isNotBlank() } ?: firstArt,
+                    artworkUri = chosenArtworkUri,
                     genre =
                         override?.genre?.takeIf { it.isNotBlank() }
                             ?: dominantGenreFromSongs(albumSongs),
@@ -1127,8 +1162,6 @@ class GetLibrarySongsUseCase {
         overrides[preferredName]?.let { return it }
         return overrides.entries.firstOrNull { albumIdentityKey(it.key) == bucketKey }?.value
     }
-
-    private fun firstArtwork(songs: List<Song>): String? = songs.firstOrNull { !it.artworkUri.isNullOrEmpty() }?.artworkUri
 
     private fun dominantGenreFromSongs(songs: List<Song>): String? {
         if (songs.isEmpty()) return null

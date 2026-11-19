@@ -492,6 +492,100 @@ class LibraryProjectionStateTest {
             collector.cancel()
         }
 
+    @Test
+    fun resolveAlbumArtwork_prioritizesLocalDiskArtworkOverRemoteUrls() =
+        runTest {
+            val rawSongs = MutableStateFlow(emptyList<Song>())
+            val overrides = MutableStateFlow(emptyList<AlbumOverride>())
+            val query = MutableStateFlow("")
+            val sort = MutableStateFlow(SortOption.TITLE)
+            val direction = MutableStateFlow(SortDirection.ASC)
+            val photos = MutableStateFlow(emptyMap<String, String>())
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val state =
+                LibraryProjectionState(
+                    scope = backgroundScope,
+                    rawSongs = rawSongs,
+                    albumOverrides = overrides,
+                    searchQuery = query,
+                    sortOption = sort,
+                    sortDirection = direction,
+                    artistPhotos = photos,
+                    useCase = GetLibrarySongsUseCase(),
+                    projectionDispatcher = dispatcher,
+                )
+            val collector =
+                backgroundScope.launch(dispatcher) {
+                    combine(state.songs, state.albums, state.albumArtworkMap) { _, _, _ -> }.collect {}
+                }
+
+            val downloadedSong =
+                song(1, "Track 1", "Radiohead", "OK Computer", "Rock").copy(
+                    uriString = "file:///track1.mp3",
+                    artworkUri = "file:///storage/ok_computer.jpg",
+                )
+            val streamingSong =
+                song(2, "Track 2", "Radiohead", "OK Computer", "Rock").copy(
+                    uriString = "remote://stream/2",
+                    artworkUri = "https://i.ytimg.com/vi/track2/hqdefault.jpg",
+                )
+
+            rawSongs.value = listOf(downloadedSong, streamingSong)
+            runCurrent()
+
+            // Both songs must adopt the local disk artwork
+            assertEquals("file:///storage/ok_computer.jpg", state.resolveAlbumArtwork(downloadedSong))
+            assertEquals("file:///storage/ok_computer.jpg", state.resolveAlbumArtwork(streamingSong))
+
+            // Generic album preserves individual artwork
+            val genericSong1 =
+                song(3, "Song A", "Unknown Artist", Song.UNKNOWN_ALBUM, "Rock").copy(
+                    artworkUri = "https://example.com/a.jpg",
+                )
+            val genericSong2 =
+                song(4, "Song B", "Unknown Artist", Song.UNKNOWN_ALBUM, "Rock").copy(
+                    artworkUri = "file:///local/b.jpg",
+                )
+            assertEquals("https://example.com/a.jpg", state.resolveAlbumArtwork(genericSong1))
+            assertEquals("file:///local/b.jpg", state.resolveAlbumArtwork(genericSong2))
+
+            // Purely remote album without any downloaded tracks retains remote artwork
+            val remoteAlbumSong1 =
+                song(5, "Streaming 1", "Daft Punk", "Discovery", "Electronic").copy(
+                    uriString = "remote://catalog/discovery/1",
+                    artworkUri = "https://deezer.com/discovery.jpg",
+                )
+            val remoteAlbumSong2 =
+                song(6, "Streaming 2", "Daft Punk", "Discovery", "Electronic").copy(
+                    uriString = "remote://catalog/discovery/2",
+                    artworkUri = "https://i.ytimg.com/vi/discovery/hqdefault.jpg",
+                )
+            rawSongs.value = listOf(remoteAlbumSong1, remoteAlbumSong2)
+            runCurrent()
+
+            assertEquals("https://deezer.com/discovery.jpg", state.resolveAlbumArtwork(remoteAlbumSong1))
+            assertEquals("https://deezer.com/discovery.jpg", state.resolveAlbumArtwork(remoteAlbumSong2))
+
+            // Distinct albums across different artists do not cross-contaminate local artwork
+            val artistALive =
+                song(7, "Track Live A", "Artist A", "Live Album A", "Rock").copy(
+                    uriString = "file:///live_a.mp3",
+                    artworkUri = "file:///storage/artist_a_live.jpg",
+                )
+            val artistBLive =
+                song(8, "Track Live B", "Artist B", "Live Album B", "Pop").copy(
+                    uriString = "remote://live_b",
+                    artworkUri = "https://deezer.com/artist_b_live.jpg",
+                )
+            rawSongs.value = listOf(artistALive, artistBLive)
+            runCurrent()
+
+            assertEquals("file:///storage/artist_a_live.jpg", state.resolveAlbumArtwork(artistALive))
+            assertEquals("https://deezer.com/artist_b_live.jpg", state.resolveAlbumArtwork(artistBLive))
+
+            collector.cancel()
+        }
+
     private fun song(
         id: Long,
         title: String,

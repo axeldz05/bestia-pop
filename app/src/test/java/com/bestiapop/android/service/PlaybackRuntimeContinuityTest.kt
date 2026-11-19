@@ -2615,6 +2615,88 @@ class PlaybackRuntimeContinuityTest {
         }
 
     @Test
+    fun upgradeMatchingRemoteQueueEntries_adoptsLocalArtworkAndPropagatesToAlbumQueue() =
+        runBlocking {
+            val controller = FakeController()
+            val fixture = fixture(controller = controller, attachController = true)
+            try {
+                val remote1 =
+                    PlayableItem.remoteFrom(
+                        identity =
+                            TrackIdentity(
+                                title = "Airbag",
+                                artist = "Radiohead",
+                                album = "OK Computer",
+                                artworkUri = "https://i.ytimg.com/vi/airbag/hqdefault.jpg",
+                            ),
+                        youtubeQueryOrId = "vidAirbag123",
+                    )
+                val remote2 =
+                    PlayableItem.remoteFrom(
+                        identity =
+                            TrackIdentity(
+                                title = "Paranoid Android",
+                                artist = "Radiohead",
+                                album = "OK Computer",
+                                artworkUri = "https://i.ytimg.com/vi/paranoid/hqdefault.jpg",
+                            ),
+                        youtubeQueryOrId = "vidParanoid456",
+                    )
+                fixture.runtime.addPlayableBatch(listOf(remote1, remote2))
+
+                val downloadedAirbag =
+                    song(101, "Airbag").copy(
+                        artist = "Radiohead",
+                        album = "OK Computer",
+                        artworkUri = "file:///storage/ok_computer_local.jpg",
+                    )
+                fixture.runtime.upgradeMatchingRemoteQueueEntries(downloadedAirbag)
+
+                val queue = fixture.runtime.queue.value
+                assertEquals(2, queue.size)
+                // Downloaded item is upgraded to Local and adopted the local artwork
+                assertTrue(queue[0] is PlayableItem.Local)
+                assertEquals("file:///storage/ok_computer_local.jpg", queue[0].artworkUri)
+
+                // Other track in same album in queue also adopted local artwork
+                assertTrue(queue[1] is PlayableItem.Remote)
+                assertEquals("file:///storage/ok_computer_local.jpg", queue[1].artworkUri)
+            } finally {
+                fixture.close()
+            }
+        }
+
+    @Test
+    fun updateAlbumArtworkInQueue_updatesBothLocalAndRemoteItemsInQueue() =
+        runBlocking {
+            val controller = FakeController()
+            val fixture = fixture(controller = controller, attachController = true)
+            try {
+                val localItem = PlayableItem.Local(song(1, "Airbag").copy(album = "OK Computer", artworkUri = null))
+                val remoteItem =
+                    PlayableItem.remoteFrom(
+                        identity =
+                            TrackIdentity(
+                                title = "Paranoid Android",
+                                artist = "Radiohead",
+                                album = "OK Computer",
+                                artworkUri = "https://i.ytimg.com/vi/paranoid/hqdefault.jpg",
+                            ),
+                        youtubeQueryOrId = "vidParanoid456",
+                    )
+                fixture.runtime.addPlayableBatch(listOf(localItem, remoteItem))
+
+                fixture.runtime.updateAlbumArtworkInQueue("OK Computer", "file:///storage/okc_art.jpg")
+
+                val queue = fixture.runtime.queue.value
+                assertEquals("file:///storage/okc_art.jpg", queue[0].artworkUri)
+                assertEquals("file:///storage/okc_art.jpg", queue[1].artworkUri)
+            } finally {
+                fixture.close()
+            }
+        }
+
+    @Test
     fun skipToQueueIndex_offline_skipsUnresolvedRemoteWithoutResolving() =
         runBlocking {
             var resolveCalled = false

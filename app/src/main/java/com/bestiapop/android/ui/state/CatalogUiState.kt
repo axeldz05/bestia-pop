@@ -9,6 +9,14 @@ import com.bestiapop.android.data.model.CatalogPlaylist
 import com.bestiapop.android.data.model.CatalogTrackCandidate
 import com.bestiapop.android.data.model.IdentifySearchFilters
 import com.bestiapop.android.data.model.OnlineCatalogTrack
+import com.bestiapop.android.data.model.PlayableItem
+import com.bestiapop.android.data.model.Song
+import com.bestiapop.android.data.model.firstArtworkUri
+import com.bestiapop.android.data.model.isLocalArtworkUri
+import com.bestiapop.android.data.network.YouTubeExtractor
+import com.bestiapop.android.domain.util.IdentifyRanking
+import com.bestiapop.android.domain.util.TrackMatchKeys
+import com.bestiapop.android.domain.util.albumIdentityKey
 
 @Immutable
 data class CatalogSearchUiState(
@@ -80,19 +88,32 @@ data class CatalogCollectionUiState(
 }
 
 /** Level 2: translates candidate list to PlayableItems, resolving available local tracks against the index. */
-fun List<CatalogTrackCandidate>.toPlayableItems(
-    localLibraryIndex: Map<String, com.bestiapop.android.data.model.Song>,
-): List<com.bestiapop.android.data.model.PlayableItem> =
-    map { candidate ->
-        val track = candidate.effectiveTrack
-        val ytQuery =
-            com.bestiapop.android.data.network.YouTubeExtractor
-                .resolveYouTubeQueryOrId(track)
-        com.bestiapop.android.data.model.PlayableItem.fromLibraryOrRemote(
-            local =
-                com.bestiapop.android.domain.util.TrackMatchKeys
-                    .lookupLocalSong(localLibraryIndex, candidate.identity),
-            identity = candidate.identity,
-            youtubeQueryOrId = ytQuery.takeIf { it.isNotBlank() },
-        )
+fun List<CatalogTrackCandidate>.toPlayableItems(localLibraryIndex: Map<String, Song>): List<PlayableItem> {
+    val items =
+        map { candidate ->
+            val track = candidate.effectiveTrack
+            val ytQuery = YouTubeExtractor.resolveYouTubeQueryOrId(track)
+            PlayableItem.fromLibraryOrRemote(
+                local = TrackMatchKeys.lookupLocalSong(localLibraryIndex, candidate.identity),
+                identity = candidate.identity,
+                youtubeQueryOrId = ytQuery.takeIf { it.isNotBlank() },
+            )
+        }
+    val localArtByAlbum =
+        items
+            .filter { !IdentifyRanking.isGenericAlbum(it.album) }
+            .groupBy { albumIdentityKey(it.album) }
+            .mapValues { (_, albumItems) -> albumItems.firstArtworkUri() }
+
+    return items.map { item ->
+        val albumArt = localArtByAlbum[albumIdentityKey(item.album)]
+        if (isLocalArtworkUri(albumArt) && !isLocalArtworkUri(item.artworkUri)) {
+            when (item) {
+                is PlayableItem.Local -> item.copy(resolvedArtworkUri = albumArt)
+                is PlayableItem.Remote -> item.copy(identity = item.identity.copy(artworkUri = albumArt))
+            }
+        } else {
+            item
+        }
     }
+}

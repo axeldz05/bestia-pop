@@ -5,9 +5,13 @@ import com.bestiapop.android.data.model.AlbumOverride
 import com.bestiapop.android.data.model.Artist
 import com.bestiapop.android.data.model.GenreGroup
 import com.bestiapop.android.data.model.Song
+import com.bestiapop.android.data.model.isLocalArtworkUri
 import com.bestiapop.android.data.model.isStreamHistory
+import com.bestiapop.android.data.model.isYouTubeArtworkUri
 import com.bestiapop.android.data.util.PlaybackDiagnostics
 import com.bestiapop.android.domain.usecase.GetLibrarySongsUseCase
+import com.bestiapop.android.domain.util.albumArtistKey
+import com.bestiapop.android.domain.util.albumIdentityKey
 import com.bestiapop.android.domain.util.deduplicateLocalOverRemote
 import com.bestiapop.android.ui.SortDirection
 import com.bestiapop.android.ui.SortOption
@@ -228,13 +232,27 @@ class LibraryProjectionState internal constructor(
     val albumArtworkMap: StateFlow<Map<String, String>> =
         albums
             .map { albumList ->
-                val map = HashMap<String, String>(albumList.size * 3)
+                val map = HashMap<String, String>(albumList.size * 4)
                 for (album in albumList) {
                     val art = album.artworkUri
                     if (!art.isNullOrBlank()) {
-                        map[album.groupingKey] = art
-                        map[album.name] = art
-                        map[album.displayName] = art
+                        fun putPrioritizingLocal(
+                            key: String,
+                            newArt: String,
+                        ) {
+                            val existing = map[key]
+                            if (existing == null ||
+                                (!isLocalArtworkUri(existing) && isLocalArtworkUri(newArt)) ||
+                                (isYouTubeArtworkUri(existing) && !isYouTubeArtworkUri(newArt))
+                            ) {
+                                map[key] = newArt
+                            }
+                        }
+                        val artistAlbumKey = albumArtistKey(album.artist, album.name)
+                        putPrioritizingLocal(artistAlbumKey, art)
+                        putPrioritizingLocal(album.groupingKey, art)
+                        putPrioritizingLocal(album.name, art)
+                        putPrioritizingLocal(album.displayName, art)
                     }
                 }
                 map
@@ -248,12 +266,20 @@ class LibraryProjectionState internal constructor(
             return song.artworkUri
         }
         val map = albumArtworkMap.value
-        return map[song.album]
-            ?: map[
-                com.bestiapop.android.domain.util
-                    .albumIdentityKey(song.album),
-            ]
-            ?: song.artworkUri
+        val artistAlbumKey = albumArtistKey(song.artist, song.album)
+        val albumArt =
+            map[artistAlbumKey]
+                ?: map[song.album]
+                ?: map[albumIdentityKey(song.album)]
+        val songArt = song.artworkUri
+        return when {
+            isLocalArtworkUri(albumArt) -> albumArt
+            isLocalArtworkUri(songArt) -> songArt
+            !albumArt.isNullOrBlank() && !isYouTubeArtworkUri(albumArt) -> albumArt
+            !songArt.isNullOrBlank() && !isYouTubeArtworkUri(songArt) -> songArt
+            !albumArt.isNullOrBlank() -> albumArt
+            else -> songArt
+        }
     }
 
     val artists: StateFlow<List<Artist>> =

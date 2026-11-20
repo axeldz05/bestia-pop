@@ -35,7 +35,7 @@ import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 
-internal const val LIBRARY_SEARCH_DEBOUNCE_MS = 25L
+internal const val LIBRARY_SEARCH_DEBOUNCE_MS = 150L
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryProjectionState internal constructor(

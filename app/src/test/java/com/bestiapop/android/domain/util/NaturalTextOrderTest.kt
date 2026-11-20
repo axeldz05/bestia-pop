@@ -83,4 +83,14 @@ class NaturalTextOrderTest {
         val descending = titles.sortedWith(NaturalTextOrder.comparator(ascending = false) { it })
         assertEquals(ascending.reversed(), descending)
     }
+
+    @Test
+    fun toSortKey_cachingConsistency() {
+        NaturalTextOrder.clearCaches()
+        val k1 = NaturalTextOrder.toSortKey("Ángel")
+        val k2 = NaturalTextOrder.toSortKey("Ángel")
+        assertEquals(k1, k2)
+        assertEquals(0, k1.compareTo(k2))
+        NaturalTextOrder.clearCaches()
+    }
 }

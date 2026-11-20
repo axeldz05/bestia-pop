@@ -202,6 +202,13 @@ fun HomeScreen(
                 val cleanQuery = searchQuery.trim()
                 val normQuery = TrackMatchKeys.normalize(cleanQuery)
                 val tokens = normQuery.split(' ').filter { it.isNotEmpty() }
+                val foldedNormQuery = if (normQuery.length >= 3) PhoneticMatchHelper.fold(normQuery) else ""
+                val foldedTokens =
+                    if (foldedNormQuery.isNotEmpty()) {
+                        foldedNormQuery.split(' ').filter { it.length >= 2 }
+                    } else {
+                        emptyList()
+                    }
 
                 val matchingSongs = viewModel.filterLocalSongs(allSongs, cleanQuery)
 
@@ -226,10 +233,18 @@ fun HomeScreen(
                             val words = TrackMatchKeys.normalize(haystack).split(' ').filter { it.isNotEmpty() }
                             tokens.all { qToken -> words.any { word -> PhoneticMatchHelper.matchesFuzzyToken(qToken, word) } } ||
                                 (
-                                    normQuery.length >= 3 &&
+                                    foldedNormQuery.isNotEmpty() &&
                                         (
-                                            PhoneticMatchHelper.matchesPhonetically(normQuery, "${album.name} ${album.artist}") ||
-                                                PhoneticMatchHelper.matchesPhonetically(normQuery, album.name)
+                                            PhoneticMatchHelper.matchesPhoneticallyFolded(
+                                                foldedNormQuery,
+                                                "${album.name} ${album.artist}",
+                                                queryTokens = foldedTokens,
+                                            ) ||
+                                                PhoneticMatchHelper.matchesPhoneticallyFolded(
+                                                    foldedNormQuery,
+                                                    album.name,
+                                                    queryTokens = foldedTokens,
+                                                )
                                         )
                                 )
                         }
@@ -255,7 +270,14 @@ fun HomeScreen(
                         artists.filter { artist ->
                             val words = TrackMatchKeys.normalize(artist.name).split(' ').filter { it.isNotEmpty() }
                             tokens.all { qToken -> words.any { word -> PhoneticMatchHelper.matchesFuzzyToken(qToken, word) } } ||
-                                (normQuery.length >= 3 && PhoneticMatchHelper.matchesPhonetically(normQuery, artist.name))
+                                (
+                                    foldedNormQuery.isNotEmpty() &&
+                                        PhoneticMatchHelper.matchesPhoneticallyFolded(
+                                            foldedNormQuery,
+                                            artist.name,
+                                            queryTokens = foldedTokens,
+                                        )
+                                )
                         }
                     } else {
                         emptyList()
@@ -280,7 +302,14 @@ fun HomeScreen(
                         playlists.filter { playlist ->
                             val words = TrackMatchKeys.normalize(playlist.name).split(' ').filter { it.isNotEmpty() }
                             tokens.all { qToken -> words.any { word -> PhoneticMatchHelper.matchesFuzzyToken(qToken, word) } } ||
-                                (normQuery.length >= 3 && PhoneticMatchHelper.matchesPhonetically(normQuery, playlist.name))
+                                (
+                                    foldedNormQuery.isNotEmpty() &&
+                                        PhoneticMatchHelper.matchesPhoneticallyFolded(
+                                            foldedNormQuery,
+                                            playlist.name,
+                                            queryTokens = foldedTokens,
+                                        )
+                                )
                         }
                     } else {
                         emptyList()
@@ -304,27 +333,41 @@ fun HomeScreen(
             }
         }
 
-    val deduplicatedTracks =
-        remember(isSearchActive, catalogSearch.tracks, localResult.songs) {
-            if (!isSearchActive || catalogSearch.tracks.isEmpty()) {
-                emptyList()
-            } else {
+    val deduplicatedTracks by produceState(
+        initialValue = emptyList<OnlineCatalogTrack>(),
+        isSearchActive,
+        catalogSearch.tracks,
+        localResult.songs,
+    ) {
+        if (!isSearchActive || catalogSearch.tracks.isEmpty()) {
+            value = emptyList()
+            return@produceState
+        }
+        value =
+            withContext(Dispatchers.Default) {
                 catalogSearch.tracks.filterNot { remote ->
                     viewModel.findLocalSongFor(remote.identity) != null
                 }
             }
-        }
+    }
 
-    val deduplicatedAlbums =
-        remember(isSearchActive, catalogSearch.albums, albums) {
-            if (!isSearchActive || catalogSearch.albums.isEmpty()) {
-                emptyList()
-            } else {
+    val deduplicatedAlbums by produceState(
+        initialValue = emptyList<CatalogAlbum>(),
+        isSearchActive,
+        catalogSearch.albums,
+        albums,
+    ) {
+        if (!isSearchActive || catalogSearch.albums.isEmpty()) {
+            value = emptyList()
+            return@produceState
+        }
+        value =
+            withContext(Dispatchers.Default) {
                 catalogSearch.albums.filterNot { catAlb ->
                     viewModel.getAlbumLibraryStatus(catAlb.title, catAlb.artist) == ItemLibraryStatus.DOWNLOADED
                 }
             }
-        }
+    }
 
     // Prepare Speed Dial items
     val speedDialItems =

@@ -75,4 +75,49 @@ class PhoneticMatchHelperTest {
         assertTrue(PhoneticMatchHelper.matchesFuzzyToken("piggy", "peggy"))
         assertTrue(PhoneticMatchHelper.matchesFuzzyToken("dane", "dance"))
     }
+
+    @Test
+    fun matchesPhoneticallyFolded_matchesPreFoldedQuery() {
+        val query = "gans an rous"
+        val queryFolded = PhoneticMatchHelper.fold(query)
+        val tokens = queryFolded.split(' ').filter { it.length >= 2 }
+
+        assertTrue(
+            PhoneticMatchHelper.matchesPhoneticallyFolded(
+                queryFolded = queryFolded,
+                targetText = "Guns N' Roses",
+                queryTokens = tokens,
+            ),
+        )
+        assertTrue(
+            PhoneticMatchHelper.matchesPhoneticallyFolded(
+                queryFolded = queryFolded,
+                targetText = "guns and roses",
+            ),
+        )
+        org.junit.Assert.assertFalse(
+            PhoneticMatchHelper.matchesPhoneticallyFolded(
+                queryFolded = queryFolded,
+                targetText = "Led Zeppelin",
+            ),
+        )
+    }
+
+    @Test
+    fun fold_cachingConsistency() {
+        PhoneticMatchHelper.clearCaches()
+        val f1 = PhoneticMatchHelper.fold("Michael Jackson")
+        val f2 = PhoneticMatchHelper.fold("Michael Jackson")
+        org.junit.Assert.assertEquals(f1, f2)
+        PhoneticMatchHelper.clearCaches()
+    }
+
+    @Test
+    fun levenshtein_computesCorrectDistanceBothWays() {
+        org.junit.Assert.assertEquals(1, PhoneticMatchHelper.levenshtein("dane", "dance"))
+        org.junit.Assert.assertEquals(1, PhoneticMatchHelper.levenshtein("dance", "dane"))
+        org.junit.Assert.assertEquals(0, PhoneticMatchHelper.levenshtein("bestia", "bestia"))
+        org.junit.Assert.assertEquals(6, PhoneticMatchHelper.levenshtein("", "bestia"))
+        org.junit.Assert.assertEquals(6, PhoneticMatchHelper.levenshtein("bestia", ""))
+    }
 }

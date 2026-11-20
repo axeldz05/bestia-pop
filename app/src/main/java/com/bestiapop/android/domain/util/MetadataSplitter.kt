@@ -79,6 +79,23 @@ object MetadataSplitter {
     private val dynamicCanonicalKeys = ConcurrentHashMap<String, String>()
     private val dynamicArtistAliases = ConcurrentHashMap<String, CopyOnWriteArraySet<String>>()
 
+    private const val MAX_ARTIST_KEY_CACHE_SIZE = 2048
+    private const val MAX_GENRE_KEY_CACHE_SIZE = 1024
+
+    private val artistKeyCache: MutableMap<String, String> =
+        java.util.Collections.synchronizedMap(
+            object : java.util.LinkedHashMap<String, String>(256, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > MAX_ARTIST_KEY_CACHE_SIZE
+            },
+        )
+
+    private val genreKeyCache: MutableMap<String, String> =
+        java.util.Collections.synchronizedMap(
+            object : java.util.LinkedHashMap<String, String>(128, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > MAX_GENRE_KEY_CACHE_SIZE
+            },
+        )
+
     private val PARENTHESIS_ALIAS_REGEX =
         Regex("""^([^\(\[\{]+?)\s*[\(\[\{]([^\)\]\}]+)[\)\]\}]$""")
 
@@ -115,18 +132,27 @@ object MetadataSplitter {
             return
         }
 
+        val cNorm = cleanCanonical.lowercase()
+        val cCompact = cNorm.replace(" ", "")
+        val aNorm = cleanAlias.lowercase()
+        val aCompact = aNorm.replace(" ", "")
+
+        // Avoid clearing the cache and repeating registration if alias is already registered
+        if (dynamicCanonicalKeys[aNorm] != null &&
+            dynamicArtistAliases[cNorm]?.contains(cleanAlias) == true
+        ) {
+            return
+        }
+
         if (dynamicArtistAliases.size >= MAX_DYNAMIC_ARTIST_ALIASES ||
             dynamicCanonicalKeys.size >= MAX_DYNAMIC_ARTIST_ALIASES
         ) {
             clearDynamicArtistAliases()
         }
 
-        val key = artistIdentityKey(cleanCanonical)
+        artistKeyCache.clear()
 
-        val cNorm = cleanCanonical.lowercase()
-        val cCompact = cNorm.replace(" ", "")
-        val aNorm = cleanAlias.lowercase()
-        val aCompact = aNorm.replace(" ", "")
+        val key = artistIdentityKey(cleanCanonical)
 
         dynamicCanonicalKeys[cNorm] = key
         dynamicCanonicalKeys[cCompact] = key
@@ -152,11 +178,20 @@ object MetadataSplitter {
     }
 
     /**
-     * Clears all dynamically registered artist aliases.
+     * Clears all dynamically registered artist aliases and artist key cache.
      */
     fun clearDynamicArtistAliases() {
         dynamicCanonicalKeys.clear()
         dynamicArtistAliases.clear()
+        artistKeyCache.clear()
+    }
+
+    /**
+     * Clears bounded identity-key caches for artists and genres.
+     */
+    fun clearCaches() {
+        artistKeyCache.clear()
+        genreKeyCache.clear()
     }
 
     /**
@@ -263,13 +298,25 @@ object MetadataSplitter {
      */
     fun artistIdentityKey(name: String): String {
         val trimmed = name.trim()
+        if (trimmed.isEmpty()) return ""
+        artistKeyCache[trimmed]?.let { return it }
+
         val compactKey = trimmed.lowercase().replace(" ", "")
-        dynamicCanonicalKeys[compactKey]?.let { return it }
-        dynamicCanonicalKeys[trimmed.lowercase()]?.let { return it }
-        dynamicCanonicalKeys[trimmed]?.let { return it }
+        dynamicCanonicalKeys[compactKey]?.let {
+            artistKeyCache[trimmed] = it
+            return it
+        }
+        dynamicCanonicalKeys[trimmed.lowercase()]?.let {
+            artistKeyCache[trimmed] = it
+            return it
+        }
+        dynamicCanonicalKeys[trimmed]?.let {
+            artistKeyCache[trimmed] = it
+            return it
+        }
 
         val folded =
-            foldDiacritics(name)
+            foldDiacritics(trimmed)
                 .lowercase()
                 .replace(CONNECTORS, " ")
                 .replace(HYPHENS_DASHES, " ")
@@ -277,26 +324,30 @@ object MetadataSplitter {
                 .trim()
         // For mixed-script names, use the Latin portion as canonical key
         val latinContent = extractLatinContent(folded)
-        if (latinContent.length >= 3 && latinContent != folded) {
-            return latinContent
-        }
-
-        // For phonetic alphabetic scripts (Cyrillic, Greek), transliterate to Latin
-        if (isTransliteratableScript(folded)) {
-            val phonetic = transliterateCyrillicPhonetic(folded)
-            val transliterated =
-                foldDiacritics(NaturalTextOrder.transliterateToLatin(phonetic))
-                    .lowercase()
-                    .replace(CONNECTORS, " ")
-                    .replace(HYPHENS_DASHES, " ")
-                    .replace(WHITESPACE, " ")
-                    .trim()
-            if (transliterated.isNotBlank() && transliterated != folded) {
-                return transliterated
+        val result =
+            if (latinContent.length >= 3 && latinContent != folded) {
+                latinContent
+            } else if (isTransliteratableScript(folded)) {
+                // For phonetic alphabetic scripts (Cyrillic, Greek), transliterate to Latin
+                val phonetic = transliterateCyrillicPhonetic(folded)
+                val transliterated =
+                    foldDiacritics(NaturalTextOrder.transliterateToLatin(phonetic))
+                        .lowercase()
+                        .replace(CONNECTORS, " ")
+                        .replace(HYPHENS_DASHES, " ")
+                        .replace(WHITESPACE, " ")
+                        .trim()
+                if (transliterated.isNotBlank() && transliterated != folded) {
+                    transliterated
+                } else {
+                    folded
+                }
+            } else {
+                folded
             }
-        }
 
-        return folded
+        artistKeyCache[trimmed] = result
+        return result
     }
 
     /**
@@ -308,8 +359,12 @@ object MetadataSplitter {
      * `Pop Rock`, `Rock & Pop`, `rock pop`, and `pop-rock` all collapse to the same key.
      */
     fun genreIdentityKey(name: String): String {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return ""
+        genreKeyCache[trimmed]?.let { return it }
+
         val folded =
-            foldDiacritics(name)
+            foldDiacritics(trimmed)
                 .lowercase()
                 .replace(CONNECTORS, " ")
                 .replace(HYPHENS_DASHES, " ")
@@ -319,7 +374,9 @@ object MetadataSplitter {
                 .trim()
         val tokens = folded.split(' ').filter { it.isNotEmpty() }
         val stemmed = tokens.map { stemGenreToken(it) }
-        return stemmed.sorted().joinToString(" ")
+        val result = stemmed.sorted().joinToString(" ")
+        genreKeyCache[trimmed] = result
+        return result
     }
 
     // --- Display-name selectors -----------------------------------------------

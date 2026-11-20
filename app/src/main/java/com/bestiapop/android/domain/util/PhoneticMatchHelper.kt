@@ -10,6 +10,29 @@ import kotlin.math.max
 object PhoneticMatchHelper {
     private val CONNECTOR_REGEX = Regex("""\s+(?:an|and|y|und|\&)\s+""")
 
+    private const val MAX_FOLD_CACHE_SIZE = 2048
+
+    private val foldCache: MutableMap<String, String> =
+        java.util.Collections.synchronizedMap(
+            object : java.util.LinkedHashMap<String, String>(256, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > MAX_FOLD_CACHE_SIZE
+            },
+        )
+
+    /**
+     * Clears the internal folded-representation cache.
+     */
+    fun clearFoldCache() {
+        foldCache.clear()
+    }
+
+    /**
+     * Clears phonetic helper caches.
+     */
+    fun clearCaches() {
+        clearFoldCache()
+    }
+
     /**
      * Folds a text string into a normalized phonetic representation.
      * Merges homophones in Spanish/English listening:
@@ -21,8 +44,14 @@ object PhoneticMatchHelper {
      * - common diphthongs: ee/ea -> i, oo/ou -> u, etc.
      */
     fun fold(raw: String): String {
+        if (raw.isEmpty()) return ""
+        foldCache[raw]?.let { return it }
+
         val base = TrackMatchKeys.normalize(raw)
-        if (base.isEmpty()) return ""
+        if (base.isEmpty()) {
+            foldCache[raw] = ""
+            return ""
+        }
 
         var s = " $base "
 
@@ -73,7 +102,9 @@ object PhoneticMatchHelper {
             }
         }
 
-        return deduplicated.toString().trim()
+        val result = deduplicated.toString().trim()
+        foldCache[raw] = result
+        return result
     }
 
     /**
@@ -122,21 +153,21 @@ object PhoneticMatchHelper {
     ): Double = similarityFolded(fold(a), fold(b))
 
     /**
-     * Determines whether [query] phonetically matches [targetText] above [threshold].
+     * Determines whether [queryFolded] phonetically matches [targetText] above [threshold].
+     * Passing a pre-folded query avoids recomputing [fold] inside loops.
      */
-    fun matchesPhonetically(
-        query: String,
+    fun matchesPhoneticallyFolded(
+        queryFolded: String,
         targetText: String,
         threshold: Double = 0.65,
+        queryTokens: List<String> = queryFolded.split(' ').filter { it.length >= 2 },
     ): Boolean {
-        if (query.isBlank() || targetText.isBlank()) return false
-        val queryFolded = fold(query)
+        if (queryFolded.isBlank() || targetText.isBlank()) return false
         val targetFolded = fold(targetText)
         val score = similarityFolded(queryFolded, targetFolded)
         if (score >= threshold) return true
 
         // Also test token-by-token for multi-word queries (e.g. "gans" in "guns n roses")
-        val queryTokens = queryFolded.split(' ').filter { it.length >= 2 }
         if (queryTokens.isNotEmpty()) {
             val targetTokens = targetFolded.split(' ')
             val allTokensMatch =
@@ -148,6 +179,18 @@ object PhoneticMatchHelper {
         }
 
         return false
+    }
+
+    /**
+     * Determines whether [query] phonetically matches [targetText] above [threshold].
+     */
+    fun matchesPhonetically(
+        query: String,
+        targetText: String,
+        threshold: Double = 0.65,
+    ): Boolean {
+        if (query.isBlank() || targetText.isBlank()) return false
+        return matchesPhoneticallyFolded(fold(query), targetText, threshold)
     }
 
     private fun bitPacked2Grams(s: String): IntArray {
@@ -169,18 +212,20 @@ object PhoneticMatchHelper {
         if (a == b) return 0
         if (a.isEmpty()) return b.length
         if (b.isEmpty()) return a.length
-        val prev = IntArray(b.length + 1) { it }
-        val cur = IntArray(b.length + 1)
-        for (i in 1..a.length) {
+        val s1 = if (a.length < b.length) b else a
+        val s2 = if (a.length < b.length) a else b
+        val prev = IntArray(s2.length + 1) { it }
+        val cur = IntArray(s2.length + 1)
+        for (i in 1..s1.length) {
             cur[0] = i
-            val ca = a[i - 1]
-            for (j in 1..b.length) {
-                val cost = if (ca == b[j - 1]) 0 else 1
+            val ca = s1[i - 1]
+            for (j in 1..s2.length) {
+                val cost = if (ca == s2[j - 1]) 0 else 1
                 cur[j] = minOf(cur[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost)
             }
             for (j in prev.indices) prev[j] = cur[j]
         }
-        return prev[b.length]
+        return prev[s2.length]
     }
 
     /**

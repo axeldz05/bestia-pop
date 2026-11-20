@@ -427,4 +427,33 @@ class MetadataSplitterTest {
         assertEquals(2, deduplicated.size)
         assertEquals(setOf("Queen", "David Bowie"), deduplicated.map { it.name }.toSet())
     }
+
+    @Test
+    fun identityKey_cachingAndInvalidation() {
+        MetadataSplitter.clearDynamicArtistAliases()
+
+        val artist1 = MetadataSplitter.artistIdentityKey("Charly García")
+        val artist2 = MetadataSplitter.artistIdentityKey("Charly García")
+        assertEquals("charly garcia", artist1)
+        assertEquals(artist1, artist2)
+
+        val genre1 = MetadataSplitter.genreIdentityKey("Rock & Pop")
+        val genre2 = MetadataSplitter.genreIdentityKey("Rock & Pop")
+        assertEquals("pop rock", genre1)
+        assertEquals(genre1, genre2)
+
+        // When dynamic alias is registered, cache is cleared and alias resolves to canonical
+        MetadataSplitter.registerArtistAlias("Charly García", "Say No More")
+        assertEquals("charly garcia", MetadataSplitter.artistIdentityKey("Say No More"))
+
+        // Registering an existing alias repeatedly should be idempotent and not cause thrashing
+        val cachedBefore = MetadataSplitter.artistIdentityKey("Say No More")
+        MetadataSplitter.registerArtistAlias("Charly García", "Say No More")
+        val cachedAfter = MetadataSplitter.artistIdentityKey("Say No More")
+        assertEquals(cachedBefore, cachedAfter)
+
+        // Clear caches empties both caches
+        MetadataSplitter.clearCaches()
+        MetadataSplitter.clearDynamicArtistAliases()
+    }
 }

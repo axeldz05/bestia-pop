@@ -873,4 +873,31 @@ class IdentifyRankingTest {
         assertFalse(IdentifyRanking.titleCollidesWithArtistOrAlbum("Creep", "Radiohead", "Pablo Honey"))
         assertFalse(IdentifyRanking.titleCollidesWithArtistOrAlbum("Radiohead", "Unknown Artist", "Unknown Album"))
     }
+
+    @Test
+    fun queryCleanFields_andStripTitleNoiseCaching() {
+        val q =
+            IdentifyRanking.Query(
+                artist = "Radiohead",
+                title = "Creep (Official Video)",
+                sourceTitle = "Creep (Live at Glastonbury)",
+                filenameTitle = "01 Creep",
+            )
+        assertEquals("creep", q.cleanTitle)
+        assertEquals("radiohead creep", q.cleanCombinedAll)
+        assertEquals("creep live at glastonbury", q.cleanSourceTitle)
+        assertEquals("01 creep", q.cleanFilenameTitle)
+        assertFalse(q.isUninformativeTitle)
+        assertEquals("radiohead", q.cleanArtist)
+        assertEquals("creep live at glastonbury", q.cleanSourceAll)
+        assertTrue(q.queryMarkers.isEmpty())
+
+        // stripTitleNoise repeated call returns cached result
+        val s1 = IdentifyRanking.stripTitleNoise("Creep (Official Music Video) [HD]")
+        val s2 = IdentifyRanking.stripTitleNoise("Creep (Official Music Video) [HD]")
+        assertEquals("creep", s1)
+        assertEquals(s1, s2)
+
+        IdentifyRanking.clearCaches()
+    }
 }

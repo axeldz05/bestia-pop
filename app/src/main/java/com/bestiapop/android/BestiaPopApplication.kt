@@ -256,6 +256,14 @@ class BestiaPopApplication :
             .clearAlbumNameCaches()
         com.bestiapop.android.domain.util.MetadataSplitter
             .clearDynamicArtistAliases()
+        com.bestiapop.android.domain.util.MetadataSplitter
+            .clearCaches()
+        com.bestiapop.android.domain.util.NaturalTextOrder
+            .clearCaches()
+        com.bestiapop.android.domain.util.PhoneticMatchHelper
+            .clearCaches()
+        com.bestiapop.android.domain.util.IdentifyRanking
+            .clearCaches()
         com.bestiapop.android.domain.util.TrackMatchKeys
             .clearCaches()
         com.bestiapop.android.data.network.MetadataFetcher

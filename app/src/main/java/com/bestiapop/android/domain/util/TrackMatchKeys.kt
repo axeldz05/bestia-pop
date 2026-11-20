@@ -723,8 +723,15 @@ object TrackMatchKeys {
                 return false
             }
 
+            // Loop invariants: computed once for meta before scanning
+            val normMetaTitle = normalize(meta.title)
+            val transMeta = normalize(NaturalTextOrder.transliterateToLatin(meta.title))
+            val foldedMeta = foldRomajiVowels(transMeta).replace(" ", "")
+
+            val seenSongIds = HashSet<Long>(index.size)
+
             for (song in index.values) {
-                if (song.isRemote) continue
+                if (song.isRemote || !seenSongIds.add(song.id)) continue
                 if (!artistMatches(song)) continue
 
                 val hasTrackNumbers = meta.trackNumber > 0 && song.trackNumber > 0
@@ -746,18 +753,16 @@ object TrackMatchKeys {
                 }
 
                 // Match 2: Transliterated non-Latin title match with compatible duration (±3.5s)
-                val transMeta = normalize(NaturalTextOrder.transliterateToLatin(meta.title))
-                val transSong = normalize(NaturalTextOrder.transliterateToLatin(song.title))
-                val foldedMeta = foldRomajiVowels(transMeta).replace(" ", "")
-                val foldedSong = foldRomajiVowels(transSong).replace(" ", "")
-                if (transMeta.isNotEmpty() &&
-                    (
-                        transMeta == transSong || transMeta == normalize(song.title) || transSong == normalize(meta.title) ||
-                            (foldedMeta.isNotEmpty() && foldedMeta == foldedSong)
-                    )
-                ) {
-                    if (!hasDuration || durationDiff <= 3500L) {
-                        return song
+                if (transMeta.isNotEmpty()) {
+                    val transSong = normalize(NaturalTextOrder.transliterateToLatin(song.title))
+                    val foldedSong = foldRomajiVowels(transSong).replace(" ", "")
+                    if (
+                        transMeta == transSong || transMeta == normalize(song.title) || transSong == normMetaTitle ||
+                        (foldedMeta.isNotEmpty() && foldedMeta == foldedSong)
+                    ) {
+                        if (!hasDuration || durationDiff <= 3500L) {
+                            return song
+                        }
                     }
                 }
 

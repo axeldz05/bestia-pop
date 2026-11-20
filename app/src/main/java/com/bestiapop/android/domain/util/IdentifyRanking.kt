@@ -60,9 +60,60 @@ object IdentifyRanking {
         val sourceAlbum: String? = null,
         /** Optional refine year from identify filters / song tag. */
         val preferYear: Int = 0,
-    )
+    ) {
+        val cleanTitle: String by lazy(LazyThreadSafetyMode.NONE) { stripTitleNoise(title) }
+        val cleanCombinedAll: String by lazy(LazyThreadSafetyMode.NONE) {
+            val qArtist = if (artistIsPlaceholder) "" else artist
+            stripTitleNoise("$qArtist $title")
+        }
+        val cleanSourceTitle: String by lazy(LazyThreadSafetyMode.NONE) {
+            sourceTitle?.let { stripTitleNoise(it) }.orEmpty()
+        }
+        val cleanFilenameTitle: String by lazy(LazyThreadSafetyMode.NONE) {
+            filenameTitle?.let { stripTitleNoise(it) }.orEmpty()
+        }
+        val isUninformativeTitle: Boolean by lazy(LazyThreadSafetyMode.NONE) {
+            titleUninformative(this)
+        }
+        val queryMarkers: Set<String> by lazy(LazyThreadSafetyMode.NONE) {
+            strongVersionMarkers(title) + strongVersionMarkers(filenameTitle.orEmpty())
+        }
+        val cleanArtist: String by lazy(LazyThreadSafetyMode.NONE) {
+            if (artistIsPlaceholder) "" else TrackMatchKeys.normalize(artist)
+        }
+        val cleanHintArtist: String by lazy(LazyThreadSafetyMode.NONE) {
+            filenameArtist?.let { TrackMatchKeys.normalize(it) }.orEmpty()
+        }
+        val cleanSourceArtist: String by lazy(LazyThreadSafetyMode.NONE) {
+            sourceArtist?.trim().orEmpty()
+        }
+        val cleanSourceAlbum: String by lazy(LazyThreadSafetyMode.NONE) {
+            sourceAlbum?.trim().orEmpty()
+        }
+        val cleanSourceAll: String by lazy(LazyThreadSafetyMode.NONE) {
+            val sa = cleanSourceArtist.takeUnless { isPlaceholderArtist(it) }.orEmpty()
+            val st = sourceTitle.orEmpty()
+            if (sa.isEmpty() && st.isEmpty()) "" else stripTitleNoise("$sa $st")
+        }
+    }
+
+    private val titleNoiseCache: MutableMap<String, String> =
+        java.util.Collections.synchronizedMap(
+            object : java.util.LinkedHashMap<String, String>(256, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 1024
+            },
+        )
+
+    /**
+     * Clears internal noise stripping caches.
+     */
+    fun clearCaches() {
+        titleNoiseCache.clear()
+    }
 
     fun stripTitleNoise(raw: String): String {
+        if (raw.isEmpty()) return ""
+        titleNoiseCache[raw]?.let { return it }
         var t = raw
         t = FEAT_PAREN.replace(t, " ")
         var prev = ""
@@ -75,7 +126,9 @@ object IdentifyRanking {
             t = EMPTY_PARENS_BRACKETS.replace(t, " ")
             t = t.replace(WHITESPACE, " ").trim()
         }
-        return TrackMatchKeys.normalize(t)
+        val result = TrackMatchKeys.normalize(t)
+        titleNoiseCache[raw] = result
+        return result
     }
 
     /**
@@ -436,15 +489,14 @@ object IdentifyRanking {
         val reasons = ArrayList<String>(4)
         var total = 0f
 
-        val qTitle = stripTitleNoise(query.title)
+        val qTitle = query.cleanTitle
         val cTitle = stripTitleNoise(track.title)
-        val qArtistForBag = if (query.artistIsPlaceholder) "" else query.artist
-        val qAll = stripTitleNoise("$qArtistForBag ${query.title}")
+        val qAll = query.cleanCombinedAll
         val cAll = stripTitleNoise("${track.artist} ${track.title}")
         val combinedSim = fieldSimilarity(qAll, cAll)
         val titleSim = titleFieldSimilarity(qTitle, cTitle)
         val identityBagMatch = combinedSim >= SOURCE_AGREE_SIM
-        val uninformativeTitle = titleUninformative(query)
+        val uninformativeTitle = query.isUninformativeTitle
 
         if (uninformativeTitle) {
             total += UNINFORMATIVE_TITLE_WEIGHT * titleSim
@@ -467,7 +519,7 @@ object IdentifyRanking {
         val cArtist = TrackMatchKeys.normalize(track.artist)
         if (!identityBagMatch) {
             if (!query.artistIsPlaceholder) {
-                val qArtist = TrackMatchKeys.normalize(query.artist)
+                val qArtist = query.cleanArtist
                 val artistSim = fieldSimilarity(qArtist, cArtist)
                 total += 0.30f * artistSim
                 when {
@@ -475,7 +527,7 @@ object IdentifyRanking {
                     artistSim >= 0.70f -> reasons.add("artista similar")
                 }
             } else {
-                val hintArtist = query.filenameArtist?.let { TrackMatchKeys.normalize(it) }.orEmpty()
+                val hintArtist = query.cleanHintArtist
                 if (hintArtist.isNotEmpty()) {
                     val hintSim = fieldSimilarity(hintArtist, cArtist)
                     total += 0.30f * hintSim
@@ -518,7 +570,7 @@ object IdentifyRanking {
             isGenericAlbum(album) -> total -= 0.03f
         }
 
-        val srcAlbum = query.sourceAlbum?.trim().orEmpty()
+        val srcAlbum = query.cleanSourceAlbum
         if (srcAlbum.isNotEmpty() && !isGenericAlbum(srcAlbum) &&
             album.isNotBlank() && !isGenericAlbum(album)
         ) {
@@ -539,12 +591,9 @@ object IdentifyRanking {
             }
         }
 
-        val srcArtist = query.sourceArtist?.trim().orEmpty()
-        val srcTitle = query.sourceTitle?.let { stripTitleNoise(it) }.orEmpty()
-        val srcAll =
-            stripTitleNoise(
-                "${srcArtist.takeUnless { isPlaceholderArtist(it) }.orEmpty()} ${query.sourceTitle.orEmpty()}",
-            )
+        val srcArtist = query.cleanSourceArtist
+        val srcTitle = query.cleanSourceTitle
+        val srcAll = query.cleanSourceAll
         val srcCombined = if (srcAll.isNotEmpty()) fieldSimilarity(srcAll, cAll) else 0f
         // A first-underscore split (`Anibal` / `Troilo Barrio de Tango`) is not a real
         // artist/title conflict when the concatenated tags match the candidate.
@@ -574,7 +623,7 @@ object IdentifyRanking {
             isYouTubeProvider(track.provider) -> total -= 0.02f
         }
 
-        val hintTitle = query.filenameTitle?.let { stripTitleNoise(it) }.orEmpty()
+        val hintTitle = query.cleanFilenameTitle
         if (hintTitle.isNotEmpty()) {
             val hintSim = max(titleFieldSimilarity(hintTitle, cTitle), fieldSimilarity(hintTitle, cAll))
             if (hintSim >= 0.85f) {
@@ -598,10 +647,7 @@ object IdentifyRanking {
             }
         }
 
-        val queryMarkers =
-            strongVersionMarkers(query.title) +
-                strongVersionMarkers(query.filenameTitle.orEmpty())
-        val extraMarkers = strongVersionMarkers(track.title) - queryMarkers
+        val extraMarkers = strongVersionMarkers(track.title) - query.queryMarkers
         if (extraMarkers.isNotEmpty()) {
             total -= VERSION_MISMATCH_PENALTY
             val label = extraMarkers.first()
@@ -650,17 +696,20 @@ object IdentifyRanking {
             if (TrackMatchKeys.normalize(track.artist).isEmpty()) continue
             val (s, reasons) = score(query, track)
             val key = dedupeKey(track.artist, track.title, track.album)
-            val candidate = toCandidate(track, s, reasons)
             val existing = bestByKey[key]
-            if (existing == null || candidate.score > existing.score) {
-                bestByKey[key] = candidate
-            }
+            if (existing != null && s <= existing.score) continue
+            val candidate = toCandidate(track, s, reasons)
+            bestByKey[key] = candidate
         }
 
+        val markerCounts = java.util.IdentityHashMap<IdentifyCandidate, Int>(bestByKey.size)
+        for (c in bestByKey.values) {
+            markerCounts[c] = strongVersionMarkers(c.title).size
+        }
         val ranked =
             bestByKey.values.sortedWith(
                 compareByDescending<IdentifyCandidate> { it.score }
-                    .thenBy { strongVersionMarkers(it.title).size },
+                    .thenBy { markerCounts[it] ?: 0 },
             )
         if (ranked.isEmpty()) return emptyList()
 
@@ -741,7 +790,7 @@ object IdentifyRanking {
         query: Query,
         track: OnlineCatalogTrack,
     ): Boolean {
-        val src = stripTitleNoise(query.sourceTitle ?: query.title)
+        val src = query.sourceTitle?.let { query.cleanSourceTitle } ?: query.cleanTitle
         if (src.isEmpty()) return false
         val cAll = stripTitleNoise("${track.artist} ${track.title}")
         return fieldSimilarity(src, cAll) >= SOURCE_AGREE_SIM
@@ -764,11 +813,11 @@ object IdentifyRanking {
         query: Query,
         track: OnlineCatalogTrack,
     ): Boolean {
-        val qTitle = stripTitleNoise(query.title)
+        val qTitle = query.cleanTitle
         val cTitle = stripTitleNoise(track.title)
         if (qTitle.isEmpty() || cTitle.isEmpty()) return false
         if (titleFieldSimilarity(qTitle, cTitle) >= TITLE_OVERLAP) return true
-        val hint = query.filenameTitle?.let { stripTitleNoise(it) }.orEmpty()
+        val hint = query.cleanFilenameTitle
         return hint.isNotEmpty() && titleFieldSimilarity(hint, cTitle) >= TITLE_OVERLAP
     }
 

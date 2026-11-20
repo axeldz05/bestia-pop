@@ -78,6 +78,21 @@ object NaturalTextOrder {
             },
         )
 
+    private val sortKeyCache: MutableMap<String, NaturalSortKey> =
+        java.util.Collections.synchronizedMap(
+            object : java.util.LinkedHashMap<String, NaturalSortKey>(256, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, NaturalSortKey>?): Boolean = size > 2048
+            },
+        )
+
+    /**
+     * Clears transliteration and natural sort key caches.
+     */
+    fun clearCaches() {
+        transliterateCache.clear()
+        sortKeyCache.clear()
+    }
+
     private val transliteratorLock = Any()
 
     /**
@@ -224,6 +239,7 @@ object NaturalTextOrder {
         if (raw.isNullOrBlank()) {
             return NaturalSortKey(SectionType.SYMBOL, "", "")
         }
+        sortKeyCache[raw]?.let { return it }
         val parsed = extractRomanizedOrParsed(raw)
         val normalized = normalizeToLatinBase(parsed)
         val type =
@@ -232,7 +248,9 @@ object NaturalTextOrder {
                 in '0'..'9' -> SectionType.NUMBER
                 else -> SectionType.SYMBOL
             }
-        return NaturalSortKey(type, normalized, raw)
+        val result = NaturalSortKey(type, normalized, raw)
+        sortKeyCache[raw] = result
+        return result
     }
 
     /**

@@ -396,11 +396,25 @@ class GetLibrarySongsUseCase {
 
         // 4. Acoustic phonetic fallback: Handles homophones (only for queries length >= 4)
         if (textTokens.isNotEmpty() && normalizedQuery.length >= 4) {
+            val queryFolded = PhoneticMatchHelper.fold(effectiveTextQuery)
+            val queryTokens = queryFolded.split(' ').filter { it.length >= 2 }
             val phoneticMatches =
                 songs.filter { song ->
-                    PhoneticMatchHelper.matchesPhonetically(effectiveTextQuery, "${song.artist} ${song.title}") ||
-                        PhoneticMatchHelper.matchesPhonetically(effectiveTextQuery, song.title) ||
-                        PhoneticMatchHelper.matchesPhonetically(effectiveTextQuery, song.artist)
+                    PhoneticMatchHelper.matchesPhoneticallyFolded(
+                        queryFolded,
+                        "${song.artist} ${song.title}",
+                        queryTokens = queryTokens,
+                    ) ||
+                        PhoneticMatchHelper.matchesPhoneticallyFolded(
+                            queryFolded,
+                            song.title,
+                            queryTokens = queryTokens,
+                        ) ||
+                        PhoneticMatchHelper.matchesPhoneticallyFolded(
+                            queryFolded,
+                            song.artist,
+                            queryTokens = queryTokens,
+                        )
                 }
             if (phoneticMatches.isNotEmpty()) return phoneticMatches
         }

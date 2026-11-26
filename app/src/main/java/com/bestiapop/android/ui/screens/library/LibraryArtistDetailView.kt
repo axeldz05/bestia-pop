@@ -45,8 +45,8 @@ fun LibraryArtistDetailView(
     initialTopTracks: List<CatalogTrackCandidate> = emptyList(),
     isLoading: Boolean = false,
 ) {
-    val allSongs by viewModel.libraryProjection.songs.collectAsStateWithLifecycle()
-    val allAlbums by viewModel.libraryProjection.albums.collectAsStateWithLifecycle()
+    val allSongs by viewModel.libraryProjection.unfilteredSongs.collectAsStateWithLifecycle()
+    val allAlbums by viewModel.libraryProjection.unfilteredAlbums.collectAsStateWithLifecycle()
     val currentItem by viewModel.currentItem.collectAsStateWithLifecycle()
     val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
     val isOfflineMode by viewModel.isOfflineMode.collectAsStateWithLifecycle()

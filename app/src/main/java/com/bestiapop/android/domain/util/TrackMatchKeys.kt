@@ -698,6 +698,7 @@ object TrackMatchKeys {
     fun lookupLocalSong(
         index: Map<String, Song>,
         meta: TrackMeta,
+        allowRemote: Boolean = false,
     ): Song? {
         var remoteFallback: Song? = null
         for (candidate in candidateMatchKeys(meta)) {
@@ -731,7 +732,7 @@ object TrackMatchKeys {
             val seenSongIds = HashSet<Long>(index.size)
 
             for (song in index.values) {
-                if (song.isRemote || !seenSongIds.add(song.id)) continue
+                if ((!allowRemote && song.isRemote) || !seenSongIds.add(song.id)) continue
                 if (!artistMatches(song)) continue
 
                 val hasTrackNumbers = meta.trackNumber > 0 && song.trackNumber > 0

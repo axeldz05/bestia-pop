@@ -9,6 +9,7 @@ import com.bestiapop.android.data.model.DownloadPhase
 import com.bestiapop.android.data.model.DuplicateSongException
 import com.bestiapop.android.data.model.OnlineCatalogTrack
 import com.bestiapop.android.data.model.Song
+import com.bestiapop.android.data.model.SongPlayStat
 import com.bestiapop.android.data.model.TrackIdentity
 import com.bestiapop.android.data.model.firstArtworkUri
 import com.bestiapop.android.data.model.isLocalArtworkUri
@@ -586,8 +587,8 @@ internal class OnlineTrackDownloadOperator(
                 val matchingRemote =
                     if (remoteSongs.isNotEmpty()) {
                         val remoteIndex = TrackMatchKeys.buildLibraryIndex(remoteSongs)
-                        TrackMatchKeys.lookupLocalSong(remoteIndex, savedSong)
-                            ?: TrackMatchKeys.lookupLocalSong(remoteIndex, track.identity)
+                        TrackMatchKeys.lookupLocalSong(remoteIndex, savedSong, allowRemote = true)
+                            ?: TrackMatchKeys.lookupLocalSong(remoteIndex, track.identity, allowRemote = true)
                             ?: remoteSongs.firstOrNull { remote ->
                                 val remoteKey = TrackMatchKeys.matchKey(remote.artist, remote.title)
                                 remoteKey.isNotEmpty() && (
@@ -605,8 +606,23 @@ internal class OnlineTrackDownloadOperator(
                             musicDao.deleteSongFromPlaylists(matchingRemote.id, keepPlaylists)
                         }
                         musicDao.remapPlaylistSongId(matchingRemote.id, insertedId)
-                        musicDao.deletePlayStatsForSongs(listOf(matchingRemote.id))
-                        musicDao.deleteSong(matchingRemote.id)
+                        val remoteStat = musicDao.getSongPlayStat(matchingRemote.id)
+                        if (remoteStat != null && (remoteStat.playCount > 0 || remoteStat.lastPlayedAt > 0L)) {
+                            val localStat = musicDao.getSongPlayStat(insertedId)
+                            val mergedCount = (localStat?.playCount ?: 0) + remoteStat.playCount
+                            val mergedLastPlayed = maxOf(localStat?.lastPlayedAt ?: 0L, remoteStat.lastPlayedAt)
+                            musicDao.upsertSongPlayStat(
+                                SongPlayStat(
+                                    songId = insertedId,
+                                    lastPlayedAt = mergedLastPlayed,
+                                    playCount = mergedCount,
+                                ),
+                            )
+                        }
+                        if (matchingRemote.id != insertedId) {
+                            musicDao.deletePlayStatsForSongs(listOf(matchingRemote.id))
+                            musicDao.deleteSong(matchingRemote.id)
+                        }
                     }
                     identityCache.invalidate()
                 }

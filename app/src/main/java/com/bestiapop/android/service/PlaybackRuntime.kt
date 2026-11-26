@@ -255,6 +255,12 @@ class PlaybackRuntime internal constructor(
             },
             onAddPlayableBatch = ::addPlayableBatch,
             onPrefetchAround = ::prefetchAround,
+            onPausePlayback = {
+                playWhenReadyIntent = false
+                _isBuffering.value = false
+                cancelPendingPlayIntent()
+                controller?.pause()
+            },
         )
     val radioActive = radioCoordinator.radioActive
     val radioLoading = radioCoordinator.radioLoading
@@ -1153,6 +1159,7 @@ class PlaybackRuntime internal constructor(
     }
 
     fun clearQueue() {
+        timelineSynchronizer.clearDeferredTimelineItems()
         queueCoordinator.clearQueue()
     }
 

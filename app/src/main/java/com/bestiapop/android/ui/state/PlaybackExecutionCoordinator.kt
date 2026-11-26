@@ -128,7 +128,7 @@ class PlaybackExecutionCoordinator(
         startShuffled: Boolean = false,
     ) {
         executeGroupPlayback(
-            getLibrarySongsUseCase.songsForAlbum(libraryProjection.songs.value, albumName),
+            getLibrarySongsUseCase.songsForAlbum(libraryProjection.unfilteredSongs.value, albumName),
             if (startShuffled) GroupPlaybackAction.PLAY_SHUFFLED else GroupPlaybackAction.PLAY,
         )
     }
@@ -140,7 +140,7 @@ class PlaybackExecutionCoordinator(
 
     fun playAlbumNext(albumName: String) {
         executeGroupPlayback(
-            getLibrarySongsUseCase.songsForAlbum(libraryProjection.songs.value, albumName),
+            getLibrarySongsUseCase.songsForAlbum(libraryProjection.unfilteredSongs.value, albumName),
             GroupPlaybackAction.PLAY_NEXT,
         )
     }
@@ -149,7 +149,7 @@ class PlaybackExecutionCoordinator(
 
     fun enqueueAlbum(albumName: String) {
         executeGroupPlayback(
-            getLibrarySongsUseCase.songsForAlbum(libraryProjection.songs.value, albumName),
+            getLibrarySongsUseCase.songsForAlbum(libraryProjection.unfilteredSongs.value, albumName),
             GroupPlaybackAction.ENQUEUE,
         )
     }
@@ -161,21 +161,21 @@ class PlaybackExecutionCoordinator(
         startShuffled: Boolean = false,
     ) {
         executeGroupPlayback(
-            getLibrarySongsUseCase.songsForArtist(libraryProjection.songs.value, artistName),
+            getLibrarySongsUseCase.songsForArtist(libraryProjection.unfilteredSongs.value, artistName),
             if (startShuffled) GroupPlaybackAction.PLAY_SHUFFLED else GroupPlaybackAction.PLAY,
         )
     }
 
     fun playArtistNext(artistName: String) {
         executeGroupPlayback(
-            getLibrarySongsUseCase.songsForArtist(libraryProjection.songs.value, artistName),
+            getLibrarySongsUseCase.songsForArtist(libraryProjection.unfilteredSongs.value, artistName),
             GroupPlaybackAction.PLAY_NEXT,
         )
     }
 
     fun enqueueArtist(artistName: String) {
         executeGroupPlayback(
-            getLibrarySongsUseCase.songsForArtist(libraryProjection.songs.value, artistName),
+            getLibrarySongsUseCase.songsForArtist(libraryProjection.unfilteredSongs.value, artistName),
             GroupPlaybackAction.ENQUEUE,
         )
     }
@@ -185,21 +185,21 @@ class PlaybackExecutionCoordinator(
         startShuffled: Boolean = false,
     ) {
         executeGroupPlayback(
-            getLibrarySongsUseCase.songsMatchingGenre(libraryProjection.songs.value, genreName),
+            getLibrarySongsUseCase.songsMatchingGenre(libraryProjection.unfilteredSongs.value, genreName),
             if (startShuffled) GroupPlaybackAction.PLAY_SHUFFLED else GroupPlaybackAction.PLAY,
         )
     }
 
     fun playGenreNext(genreName: String) {
         executeGroupPlayback(
-            getLibrarySongsUseCase.songsMatchingGenre(libraryProjection.songs.value, genreName),
+            getLibrarySongsUseCase.songsMatchingGenre(libraryProjection.unfilteredSongs.value, genreName),
             GroupPlaybackAction.PLAY_NEXT,
         )
     }
 
     fun enqueueGenre(genreName: String) {
         executeGroupPlayback(
-            getLibrarySongsUseCase.songsMatchingGenre(libraryProjection.songs.value, genreName),
+            getLibrarySongsUseCase.songsMatchingGenre(libraryProjection.unfilteredSongs.value, genreName),
             GroupPlaybackAction.ENQUEUE,
         )
     }
@@ -270,7 +270,7 @@ class PlaybackExecutionCoordinator(
 
                 else -> {
                     libraryProjection.songList.value.songsVisual.ifEmpty {
-                        libraryProjection.songs.value
+                        libraryProjection.unfilteredSongs.value
                     }
                 }
             }

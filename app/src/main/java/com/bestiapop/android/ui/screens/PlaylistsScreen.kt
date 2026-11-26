@@ -366,6 +366,21 @@ private data class DisplayPlaylistTrack(
     val song: Song,
 )
 
+private sealed interface DisplayPlaylistItem {
+    val position: Int
+
+    data class Local(
+        override val position: Int,
+        val localIndex: Int,
+        val item: DisplayPlaylistTrack,
+    ) : DisplayPlaylistItem
+
+    data class Pending(
+        override val position: Int,
+        val pending: PlaylistPendingTrack,
+    ) : DisplayPlaylistItem
+}
+
 /**
  * Level 2: Playlist detail screen accepting bundled dialog actions.
  */
@@ -439,15 +454,46 @@ private fun PlaylistDetailScreen(
         }
     }
 
-    val allPlayables =
-        remember(localSongs, pendingTracks) {
-            val locals = localSongs.map { it.song.toPlayableItem(artworkUri = viewModel.resolveAlbumArtwork(it.song)) }
-            val remotes =
-                pendingTracks.map { pending ->
-                    val local = viewModel.findLocalSongFor(pending.identity)
-                    pending.toPlayableItem(local)
+    val displayItems =
+        remember(localSongs, pendingTracks, isReorderMode) {
+            if (isReorderMode || pendingTracks.isEmpty()) {
+                localSongs.mapIndexed { idx, it -> DisplayPlaylistItem.Local(idx, idx, it) }
+            } else if (localSongs.isEmpty()) {
+                pendingTracks.sortedBy { it.position }.map { DisplayPlaylistItem.Pending(it.position, it) }
+            } else {
+                val pendingQueue = ArrayDeque(pendingTracks.sortedBy { it.position })
+                val localQueue = ArrayDeque(localSongs.mapIndexed { idx, it -> idx to it })
+                val result = ArrayList<DisplayPlaylistItem>(localSongs.size + pendingTracks.size)
+                var pos = 0
+                while (pendingQueue.isNotEmpty() || localQueue.isNotEmpty()) {
+                    val nextPending = pendingQueue.firstOrNull()
+                    if (nextPending != null && (localQueue.isEmpty() || nextPending.position <= pos)) {
+                        result.add(DisplayPlaylistItem.Pending(pos, pendingQueue.removeFirst()))
+                    } else if (localQueue.isNotEmpty()) {
+                        val (localIdx, item) = localQueue.removeFirst()
+                        result.add(DisplayPlaylistItem.Local(pos, localIdx, item))
+                    }
+                    pos++
                 }
-            locals + remotes
+                result
+            }
+        }
+
+    val allPlayables =
+        remember(displayItems) {
+            displayItems.map { entry ->
+                when (entry) {
+                    is DisplayPlaylistItem.Local -> {
+                        val song = entry.item.song
+                        song.toPlayableItem(artworkUri = viewModel.resolveAlbumArtwork(song))
+                    }
+
+                    is DisplayPlaylistItem.Pending -> {
+                        val local = viewModel.findLocalSongFor(entry.pending.identity)
+                        entry.pending.toPlayableItem(local)
+                    }
+                }
+            }
         }
     val totalCount = localSongs.size + pendingTracks.size
     val gestureSettings by viewModel.submenuGestureSettings.collectAsStateWithLifecycle()
@@ -630,53 +676,65 @@ private fun PlaylistDetailScreen(
                             }
                         } else {
                             itemsIndexed(
-                                items = localSongs,
-                                key = { _, item -> item.entryId },
-                                contentType = { _, _ -> "song" },
-                            ) { index, item ->
-                                val song = item.song
-                                SongListItem(
-                                    song = song,
-                                    actions = playlistSongActions,
-                                    artworkUri = viewModel.resolveAlbumArtwork(song),
-                                    isCurrentPlaying = isCurrentPlaying(currentItem ?: currentSong?.toPlayableItem(), song),
-                                    isReorderMode = isReorderMode,
-                                    index = index,
-                                    reorderCount = localSongs.size,
-                                    onReorder = onReorder,
-                                    onClick = { viewModel.playPlayableCollection(allPlayables, startIndex = index) },
-                                )
-                            }
-                            itemsIndexed(
-                                items = pendingTracks,
-                                key = { _, it -> "pending-${it.id}" },
-                                contentType = { _, _ -> "pending" },
-                            ) { pendingIndex, pending ->
-                                PlaylistPendingTrackItem(
-                                    pending = pending,
-                                    download = downloadIndex[pending],
-                                    highlighted =
-                                        isCurrentPlaying(
-                                            currentItem ?: currentSong?.toPlayableItem(),
-                                            pending.artist,
-                                            pending.title,
-                                        ),
-                                    onClick = {
-                                        viewModel.playPlayableCollection(allPlayables, startIndex = localSongs.size + pendingIndex)
-                                    },
-                                    onDownload = {
-                                        val playable = pending.toPlayableItem()
-                                        if (playable is PlayableItem.Remote) {
-                                            viewModel.downloadRemoteItem(playable)
-                                        }
-                                    },
-                                    onSwipeAction = {
-                                        viewModel.executeSubmenuActionForPlayables(
-                                            gestureSettings.swipeLeftAction,
-                                            listOf(pending.toPlayableItem()),
+                                items = displayItems,
+                                key = { _, entry ->
+                                    when (entry) {
+                                        is DisplayPlaylistItem.Local -> entry.item.entryId
+                                        is DisplayPlaylistItem.Pending -> "pending-${entry.pending.id}"
+                                    }
+                                },
+                                contentType = { _, entry ->
+                                    when (entry) {
+                                        is DisplayPlaylistItem.Local -> "song"
+                                        is DisplayPlaylistItem.Pending -> "pending"
+                                    }
+                                },
+                            ) { visualIndex, entry ->
+                                when (entry) {
+                                    is DisplayPlaylistItem.Local -> {
+                                        val song = entry.item.song
+                                        SongListItem(
+                                            song = song,
+                                            actions = playlistSongActions,
+                                            artworkUri = viewModel.resolveAlbumArtwork(song),
+                                            isCurrentPlaying = isCurrentPlaying(currentItem ?: currentSong?.toPlayableItem(), song),
+                                            isReorderMode = isReorderMode,
+                                            index = entry.localIndex,
+                                            reorderCount = localSongs.size,
+                                            onReorder = onReorder,
+                                            onClick = { viewModel.playPlayableCollection(allPlayables, startIndex = visualIndex) },
                                         )
-                                    },
-                                )
+                                    }
+
+                                    is DisplayPlaylistItem.Pending -> {
+                                        val pending = entry.pending
+                                        PlaylistPendingTrackItem(
+                                            pending = pending,
+                                            download = downloadIndex[pending],
+                                            highlighted =
+                                                isCurrentPlaying(
+                                                    currentItem ?: currentSong?.toPlayableItem(),
+                                                    pending.artist,
+                                                    pending.title,
+                                                ),
+                                            onClick = {
+                                                viewModel.playPlayableCollection(allPlayables, startIndex = visualIndex)
+                                            },
+                                            onDownload = {
+                                                val playable = pending.toPlayableItem()
+                                                if (playable is PlayableItem.Remote) {
+                                                    viewModel.downloadRemoteItem(playable)
+                                                }
+                                            },
+                                            onSwipeAction = {
+                                                viewModel.executeSubmenuActionForPlayables(
+                                                    gestureSettings.swipeLeftAction,
+                                                    listOf(pending.toPlayableItem()),
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

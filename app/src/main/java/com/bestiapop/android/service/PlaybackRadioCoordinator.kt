@@ -33,6 +33,7 @@ internal class PlaybackRadioCoordinator(
     private val onPlayPlayableCollection: (List<PlayableItem>, fromRadio: Boolean, rotate: Boolean) -> Unit,
     private val onAddPlayableBatch: (List<PlayableItem>) -> Unit,
     private val onPrefetchAround: (Int) -> Unit,
+    private val onPausePlayback: () -> Unit = {},
 ) {
     private val _radioActive = MutableStateFlow(false)
     val radioActive = _radioActive.asStateFlow()
@@ -102,19 +103,17 @@ internal class PlaybackRadioCoordinator(
     ) {
         val seed =
             seedSong?.toPlayableItem() ?: seedPlayable ?: getCurrentItem() ?: run {
-                if (!auto) {
-                    val message = "Elegí una canción para iniciar la radio"
-                    _radioError.value = message
-                    onEmitEvent(message)
-                }
+                val message = "Elegí una canción para iniciar la radio"
+                _radioError.value = message
+                onEmitEvent(message)
+                if (auto) onPausePlayback()
                 return
             }
         if (seed.artist.isBlank() || seed.title.isBlank()) {
-            if (!auto) {
-                val message = "La canción seleccionada no tiene metadatos para la radio"
-                _radioError.value = message
-                onEmitEvent(message)
-            }
+            val message = "La canción seleccionada no tiene metadatos para la radio"
+            _radioError.value = message
+            onEmitEvent(message)
+            if (auto) onPausePlayback()
             return
         }
         if (_radioLoading.value) return
@@ -160,8 +159,9 @@ internal class PlaybackRadioCoordinator(
                                 "No encontré canciones parecidas"
                             }
                         _radioError.value = message
-                        if (!auto) {
-                            onEmitEvent(message)
+                        onEmitEvent(message)
+                        if (auto) {
+                            onPausePlayback()
                         }
                         return@launch
                     }
@@ -199,7 +199,8 @@ internal class PlaybackRadioCoordinator(
                             "Error al iniciar la radio"
                         }
                     _radioError.value = message
-                    if (!auto) onEmitEvent(message)
+                    onEmitEvent(message)
+                    if (auto) onPausePlayback()
                 } finally {
                     _radioLoading.value = false
                 }

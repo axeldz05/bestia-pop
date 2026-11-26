@@ -218,8 +218,24 @@ class LibraryProjectionState internal constructor(
             .map { it.projection.albums }
             .stateInUi(scope, emptyList())
 
+    val unfilteredAlbums: StateFlow<List<Album>> =
+        combine(
+            catalogSongs,
+            overridesByAlbum,
+            sortCriteria,
+            prefsReady,
+        ) { songList, overrides, sort, ready ->
+            if (!ready) {
+                null
+            } else {
+                useCase.extractAlbums(songList, overrides, sort.option, sort.direction)
+            }
+        }.filterNotNull()
+            .flowOn(projectionDispatcher)
+            .stateInUi(scope, emptyList())
+
     val albumArtworkMap: StateFlow<Map<String, String>> =
-        albums
+        unfilteredAlbums
             .map { albumList ->
                 val map = HashMap<String, String>(albumList.size * 4)
                 for (album in albumList) {
@@ -281,6 +297,16 @@ class LibraryProjectionState internal constructor(
         }.flowOn(projectionDispatcher)
             .stateInUi(scope, emptyList())
 
+    val unfilteredArtists: StateFlow<List<Artist>> =
+        combine(
+            unfilteredSongs,
+            artistPhotos,
+            sortCriteria,
+        ) { songList, photos, sort ->
+            useCase.extractArtists(songList, photos, sort.option, sort.direction)
+        }.flowOn(projectionDispatcher)
+            .stateInUi(scope, emptyList())
+
     val genres: StateFlow<List<GenreGroup>> =
         combine(
             songs,
@@ -305,6 +331,15 @@ class LibraryProjectionState internal constructor(
             if (paused) null else useCase.recentSongs(list, query, stats)
         }.filterNotNull()
             .flowOn(projectionDispatcher)
+            .stateInUi(scope, emptyList())
+
+    val unfilteredRecentSongs: StateFlow<List<Song>> =
+        combine(
+            catalogSongs,
+            playStats,
+        ) { list, stats ->
+            useCase.recentSongs(list, query = "", stats)
+        }.flowOn(projectionDispatcher)
             .stateInUi(scope, emptyList())
 
     val recentList: StateFlow<LibraryListModel> =

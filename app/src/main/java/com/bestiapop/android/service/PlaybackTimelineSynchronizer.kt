@@ -1,5 +1,6 @@
 package com.bestiapop.android.service
 
+import androidx.media3.common.Player
 import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.playback.PlaybackChangeHint
 import kotlinx.coroutines.CoroutineScope
@@ -45,7 +46,7 @@ internal class PlaybackTimelineSynchronizer(
     var timelineMaterialized = false
     var suppressPlaylistMutationCallbacks = false
 
-    private val pendingDeferredTimelineItems = mutableMapOf<Int, PlayableItem>()
+    private val pendingDeferredTimelineItems = mutableMapOf<String, PlayableItem>()
     private var queueAppendJob: Job? = null
 
     val isQueueAppendActive: Boolean
@@ -81,16 +82,23 @@ internal class PlaybackTimelineSynchronizer(
     ) {
         val player = getController()
         val currentIndex = player?.currentMediaItemIndex ?: -1
+        val currentQueueEntryId = getCurrentItem()?.queueEntryId
         mutateMaterializedTimeline(syncShuffle = false) { p ->
+            val playerItems = p.items()
+            val playerIndexByEntryId = playerItems.mapIndexed { idx, it -> it.queueEntryId to idx }.toMap()
             newQueue.forEachIndexed { index, item ->
                 val oldItem = oldQueue.getOrNull(index)
                 if (item !== oldItem) {
                     val isRemoteToLocalUpgrade = oldItem is PlayableItem.Remote && item is PlayableItem.Local
-                    if (index == currentIndex && isRemoteToLocalUpgrade) {
-                        pendingDeferredTimelineItems[index] = item
+                    val isCurrent = (index == currentIndex) || (currentQueueEntryId != null && item.queueEntryId == currentQueueEntryId)
+                    if (isCurrent && isRemoteToLocalUpgrade) {
+                        pendingDeferredTimelineItems[item.queueEntryId] = item
                     } else {
-                        pendingDeferredTimelineItems.remove(index)
-                        p.replaceMediaItem(index, item)
+                        pendingDeferredTimelineItems.remove(item.queueEntryId)
+                        val targetIndex = playerIndexByEntryId[item.queueEntryId]
+                        if (targetIndex != null && targetIndex in 0 until p.mediaItemCount) {
+                            p.replaceMediaItem(targetIndex, item)
+                        }
                     }
                 }
             }
@@ -101,15 +109,34 @@ internal class PlaybackTimelineSynchronizer(
         if (pendingDeferredTimelineItems.isEmpty()) return
         val player = getController() ?: return
         mutateMaterializedTimeline(syncShuffle = false) { p ->
+            val isRepeatOne = p.repeatMode == Player.REPEAT_MODE_ONE
+            val playerItems = p.items()
+            val playerIndexByEntryId = playerItems.mapIndexed { idx, it -> it.queueEntryId to idx }.toMap()
+            val currentEntryId =
+                if (newIndex in 0 until p.mediaItemCount) {
+                    playerItems.getOrNull(newIndex)?.queueEntryId ?: getCurrentItem()?.queueEntryId
+                } else {
+                    null
+                }
             val iterator = pendingDeferredTimelineItems.entries.iterator()
             while (iterator.hasNext()) {
-                val (index, item) = iterator.next()
-                if (index != newIndex && index in 0 until p.mediaItemCount) {
-                    p.replaceMediaItem(index, item)
+                val (entryId, item) = iterator.next()
+                val targetIndex = playerIndexByEntryId[entryId]
+                if (targetIndex == null) {
                     iterator.remove()
+                } else if (targetIndex in 0 until p.mediaItemCount) {
+                    val isCurrentPlaying = (targetIndex == newIndex || entryId == currentEntryId)
+                    if (!isCurrentPlaying || isRepeatOne) {
+                        p.replaceMediaItem(targetIndex, item)
+                        iterator.remove()
+                    }
                 }
             }
         }
+    }
+
+    fun clearDeferredTimelineItems() {
+        pendingDeferredTimelineItems.clear()
     }
 
     fun rebuildPlayerQueueAroundCurrent(newOrder: List<PlayableItem>): Boolean {

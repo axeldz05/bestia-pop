@@ -203,7 +203,7 @@ fun NowPlayingScreen(
         if (!actionsMenuExpanded) {
             flowOf(null)
         } else {
-            viewModel.libraryProjection.albums
+            viewModel.libraryProjection.unfilteredAlbums
                 .map { list ->
                     item.album.takeIf { it.isNotBlank() }?.let { albumName ->
                         findMatchingAlbum(list, albumName, item.artist)
@@ -216,7 +216,7 @@ fun NowPlayingScreen(
         if (!actionsMenuExpanded) {
             flowOf(null)
         } else {
-            viewModel.libraryProjection.artists
+            viewModel.libraryProjection.unfilteredArtists
                 .map { list ->
                     item.artist.takeIf { it.isNotBlank() }?.let { artistName ->
                         list.firstOrNull { it.name.equals(artistName, ignoreCase = true) }

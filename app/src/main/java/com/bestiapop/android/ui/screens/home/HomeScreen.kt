@@ -154,11 +154,11 @@ fun HomeScreen(
 
     // --- HOME FEED & SEARCH ---
     val allSongs by viewModel.libraryProjection.catalogSongs.collectAsStateWithLifecycle(emptyList())
-    val albums by viewModel.libraryProjection.albums.collectAsStateWithLifecycle()
-    val artists by viewModel.libraryProjection.artists.collectAsStateWithLifecycle()
+    val albums by viewModel.libraryProjection.unfilteredAlbums.collectAsStateWithLifecycle()
+    val artists by viewModel.libraryProjection.unfilteredArtists.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle(emptyList())
     val frequentSongs by viewModel.frequentSongs.collectAsStateWithLifecycle()
-    val recentSongs by viewModel.libraryProjection.recentSongs.collectAsStateWithLifecycle()
+    val recentSongs by viewModel.libraryProjection.unfilteredRecentSongs.collectAsStateWithLifecycle()
     val currentItem by viewModel.currentItem.collectAsStateWithLifecycle()
     val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
     val libraryBlobsSettings by viewModel.libraryBlobsSettings.collectAsStateWithLifecycle()

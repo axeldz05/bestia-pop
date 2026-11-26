@@ -251,6 +251,14 @@ interface IMusicRepository {
         songId: Long,
     )
 
+    suspend fun addSongToPlaylist(
+        playlistId: Long,
+        songId: Long,
+        position: Int,
+    ) {
+        addSongToPlaylist(playlistId, songId)
+    }
+
     suspend fun addSongsToPlaylist(
         playlistId: Long,
         songIds: List<Long>,
@@ -295,7 +303,7 @@ interface IMusicRepository {
         items.forEachIndexed { index, item ->
             when (item) {
                 is PlayableItem.Local -> {
-                    addSongToPlaylist(playlistId, item.song.id)
+                    addSongToPlaylist(playlistId, item.song.id, position = index)
                 }
 
                 is PlayableItem.Remote -> {

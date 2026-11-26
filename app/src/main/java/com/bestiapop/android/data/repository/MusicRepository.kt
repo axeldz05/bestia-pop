@@ -375,6 +375,12 @@ class MusicRepository private constructor(
         songId: Long,
     ) = playlistRepositoryOperator.addSongToPlaylist(playlistId, songId)
 
+    override suspend fun addSongToPlaylist(
+        playlistId: Long,
+        songId: Long,
+        position: Int,
+    ) = playlistRepositoryOperator.addSongToPlaylist(playlistId, songId, position)
+
     override suspend fun addSongsToPlaylist(
         playlistId: Long,
         songIds: List<Long>,
@@ -403,9 +409,23 @@ class MusicRepository private constructor(
     override suspend fun getPlaylistPlayables(playlistId: Long): List<PlayableItem> {
         val songs = getPlaylistSongsOrdered(playlistId)
         val pending = getPlaylistPendingTracks(playlistId)
-        val localPlayables = songs.toPlayableItems()
-        val remotePlayables = pending.map { it.toPlayableItem() }
-        return localPlayables + remotePlayables
+        if (pending.isEmpty()) return songs.toPlayableItems()
+        if (songs.isEmpty()) return pending.map { it.toPlayableItem() }
+
+        val pendingQueue = ArrayDeque(pending.sortedBy { it.position })
+        val localQueue = ArrayDeque(songs)
+        val result = ArrayList<PlayableItem>(songs.size + pending.size)
+        var pos = 0
+        while (pendingQueue.isNotEmpty() || localQueue.isNotEmpty()) {
+            val nextPending = pendingQueue.firstOrNull()
+            if (nextPending != null && (localQueue.isEmpty() || nextPending.position <= pos)) {
+                result.add(pendingQueue.removeFirst().toPlayableItem())
+            } else if (localQueue.isNotEmpty()) {
+                result.add(localQueue.removeFirst().toPlayableItem())
+            }
+            pos++
+        }
+        return result
     }
 
     override suspend fun addPlaylistPendingTracks(tracks: List<PlaylistPendingTrack>) =

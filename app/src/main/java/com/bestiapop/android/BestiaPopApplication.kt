@@ -46,7 +46,18 @@ class BestiaPopApplication :
             context = this,
             scope = processScope,
             onPlaylistTargetCompleted = { target, song ->
-                musicRepository.addSongToPlaylist(target.playlistId, song.id)
+                val pendingTracks = musicRepository.getPlaylistPendingTracks(target.playlistId)
+                val pendingPosition =
+                    pendingTracks
+                        .firstOrNull {
+                            it.artist.equals(target.identity.artist, ignoreCase = true) &&
+                                it.title.equals(target.identity.title, ignoreCase = true)
+                        }?.position
+                if (pendingPosition != null) {
+                    musicRepository.addSongToPlaylist(target.playlistId, song.id, position = pendingPosition)
+                } else {
+                    musicRepository.addSongToPlaylist(target.playlistId, song.id)
+                }
                 musicRepository.removePlaylistPendingTrack(
                     playlistId = target.playlistId,
                     artist = target.identity.artist,

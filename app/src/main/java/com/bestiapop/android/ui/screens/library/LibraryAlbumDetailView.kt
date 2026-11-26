@@ -49,8 +49,8 @@ fun LibraryAlbumDetailView(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val allSongs by viewModel.libraryProjection.songs.collectAsStateWithLifecycle()
-    val albums by viewModel.libraryProjection.albums.collectAsStateWithLifecycle()
+    val allSongs by viewModel.libraryProjection.unfilteredSongs.collectAsStateWithLifecycle()
+    val albums by viewModel.libraryProjection.unfilteredAlbums.collectAsStateWithLifecycle()
     val currentSongId by viewModel.currentSongId.collectAsStateWithLifecycle()
     val currentItem by viewModel.currentItem.collectAsStateWithLifecycle()
     val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()

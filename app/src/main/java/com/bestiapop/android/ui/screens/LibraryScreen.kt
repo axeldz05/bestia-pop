@@ -161,7 +161,7 @@ fun LibraryScreen(
     val resolveAlbumByKey: (String) -> Album? =
         remember(viewModel) {
             { albumKey: String ->
-                findMatchingAlbum(viewModel.libraryProjection.albums.value, albumKey)
+                findMatchingAlbum(viewModel.libraryProjection.unfilteredAlbums.value, albumKey)
             }
         }
 

@@ -104,8 +104,18 @@ internal class PlaylistRepositoryOperator(
     suspend fun addSongToPlaylist(
         playlistId: Long,
         songId: Long,
-    ) {
-        addSongsToPlaylist(playlistId, listOf(songId))
+        position: Int? = null,
+    ) = withContext(Dispatchers.IO) {
+        if (position != null) {
+            musicDao.addSongToPlaylist(
+                PlaylistSongCrossRef(playlistId = playlistId, songId = songId, position = position),
+            )
+        } else {
+            val startPos = (musicDao.getMaxPositionInPlaylist(playlistId) ?: -1) + 1
+            musicDao.addSongToPlaylist(
+                PlaylistSongCrossRef(playlistId = playlistId, songId = songId, position = startPos),
+            )
+        }
     }
 
     suspend fun addSongsToPlaylist(

@@ -1009,7 +1009,7 @@ class MusicPlayerViewModel(
                 }
             },
             toast = ::toast,
-            getLibrarySongs = { libraryProjection.songs.value },
+            getLibrarySongs = { libraryProjection.unfilteredSongs.value },
             resolveAlbumArtwork = { libraryProjection.resolveAlbumArtwork(it) },
             getLocalSongsByMatchKey = { libraryLookupIndex.value.localSongsByMatchKey },
             getAllSongsByMatchKey = { libraryLookupIndex.value.allSongsByMatchKey },
@@ -2039,7 +2039,7 @@ class MusicPlayerViewModel(
 
     fun identifyAlbum(album: Album) =
         runIfOnline {
-            val albumSongs = songsForAlbum(libraryProjection.songs.value, album.name)
+            val albumSongs = songsForAlbum(libraryProjection.unfilteredSongs.value, album.name)
             if (albumSongs.isNotEmpty()) {
                 openIdentifySetup(albumSongs, contextTitle = "Álbum: ${album.displayName}")
             }
@@ -2047,14 +2047,14 @@ class MusicPlayerViewModel(
 
     fun identifyAlbum(albumName: String) =
         runIfOnline {
-            val album = findMatchingAlbum(libraryProjection.albums.value, albumName)
+            val album = findMatchingAlbum(libraryProjection.unfilteredAlbums.value, albumName)
             if (album != null) {
-                val albumSongs = songsForAlbum(libraryProjection.songs.value, album.name)
+                val albumSongs = songsForAlbum(libraryProjection.unfilteredSongs.value, album.name)
                 if (albumSongs.isNotEmpty()) {
                     openIdentifySetup(albumSongs, contextTitle = "Álbum: ${album.displayName}")
                 }
             } else {
-                val albumSongs = songsForAlbum(libraryProjection.songs.value, albumName)
+                val albumSongs = songsForAlbum(libraryProjection.unfilteredSongs.value, albumName)
                 if (albumSongs.isNotEmpty()) {
                     openIdentifySetup(albumSongs, contextTitle = "Álbum: $albumName")
                 }
@@ -2264,7 +2264,7 @@ class MusicPlayerViewModel(
         commitActiveSearchToHistory()
         _activeRadioTargetKey.value = "artist:$artistName"
         toast("Iniciando radio de $artistName…")
-        val artistSongs = songsForArtist(libraryProjection.songs.value, artistName)
+        val artistSongs = songsForArtist(libraryProjection.unfilteredSongs.value, artistName)
         if (artistSongs.isNotEmpty()) {
             startRadio(seedSong = artistSongs.random())
         } else {
@@ -2304,7 +2304,7 @@ class MusicPlayerViewModel(
         commitActiveSearchToHistory()
         _activeRadioTargetKey.value = "album:${album.artist}|${album.title}"
         toast("Iniciando radio de ${album.title}…")
-        val allAlbumSongs = songsForAlbum(libraryProjection.songs.value, album.title)
+        val allAlbumSongs = songsForAlbum(libraryProjection.unfilteredSongs.value, album.title)
         val albumSongs =
             allAlbumSongs.filter { it.artist.equals(album.artist, ignoreCase = true) }.ifEmpty { allAlbumSongs }
         if (albumSongs.isNotEmpty()) {
@@ -2604,7 +2604,7 @@ class MusicPlayerViewModel(
 
     private suspend fun pruneRestoredLibraryStack() {
         val songs =
-            libraryProjection.songs.value.ifEmpty {
+            libraryProjection.unfilteredSongs.value.ifEmpty {
                 repository.allSongsFlow.first()
             }
         uiNavigationCoordinator.pruneRestoredLibraryStack(songs)
@@ -3203,8 +3203,8 @@ class MusicPlayerViewModel(
         artist: String = "",
     ): Album? =
         findMatchingAlbum(
-            libraryProjection.albums.value,
-            libraryProjection.songs.value,
+            libraryProjection.unfilteredAlbums.value,
+            libraryProjection.unfilteredSongs.value,
             title,
             artist,
         )
@@ -3213,7 +3213,7 @@ class MusicPlayerViewModel(
      * Level 2: Finds a matching local [Artist] in the library by name.
      */
     fun findMatchingLocalArtist(name: String): Artist? =
-        libraryProjection.artists.value.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        libraryProjection.unfilteredArtists.value.firstOrNull { it.name.equals(name, ignoreCase = true) }
 
     /**
      * Level 1: Inspects an album with local library priority.

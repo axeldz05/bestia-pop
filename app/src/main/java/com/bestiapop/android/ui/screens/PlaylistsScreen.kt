@@ -582,10 +582,7 @@ private fun PlaylistDetailScreen(
                         activeDownloads.findTracksDownloadProgress(undownloadedMatchKeys)
                     }
                 val onDownloadAllAction: () -> Unit = {
-                    if (pendingTracks.isNotEmpty()) {
-                        onDownloadPending()
-                    }
-                    remoteSongs.forEach { viewModel.downloadSong(it) }
+                    onDownloadPending()
                 }
 
                 val metadataLabel =

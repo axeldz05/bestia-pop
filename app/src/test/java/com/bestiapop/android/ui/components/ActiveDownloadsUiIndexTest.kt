@@ -148,4 +148,24 @@ class ActiveDownloadsUiIndexTest {
         val notFound = list.findUiDownloadByTrack("David Bowie", "Heroes")
         assertNull("Unmatched track must return null", notFound)
     }
+
+    @Test
+    fun isAlbumDownloading_andFindAlbumProgress_usePrecomputedBuckets() {
+        val track1 = createTrack(id = "t1", artist = "Daft Punk", title = "One More Time", album = "Discovery")
+        val track2 = createTrack(id = "t2", artist = "Daft Punk", title = "Aerodynamic", album = "Discovery")
+        val d1 = createDownload(id = "d1", track = track1)
+        val d2 =
+            createDownload(id = "d2", track = track2).copy(
+                state = CandidateDownloadState.SUCCESS,
+                progressPercent = 100,
+            )
+        val index = listOf(d1, d2).buildUiIndex()
+
+        assertTrue(index.isAlbumDownloading("Discovery", "Daft Punk"))
+        val progress = index.findAlbumProgress("Discovery", "Daft Punk")
+        assertTrue(progress.isDownloading)
+        assertEquals(1, progress.activeCount)
+        assertEquals(1, progress.completedCount)
+        assertEquals(2, progress.totalCount)
+    }
 }

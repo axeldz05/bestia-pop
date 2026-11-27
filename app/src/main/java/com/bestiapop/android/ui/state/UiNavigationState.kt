@@ -54,11 +54,17 @@ data class LibraryBrowseStack(
     }
 }
 
+enum class ActiveDetailLayer {
+    LIBRARY,
+    DISCOVER,
+}
+
 data class UiNavigationState(
     val selectedNavIndex: Int = NAV_LIBRARY,
     val libraryBrowseFilter: LibraryBrowseFilter = LibraryBrowseFilter.SONGS,
     val libraryStack: LibraryBrowseStack = LibraryBrowseStack(),
     val playlistDetail: PlaylistDetailNav = PlaylistDetailNav.None,
+    val activeDetailLayer: ActiveDetailLayer = ActiveDetailLayer.LIBRARY,
 ) {
     fun toSnapshot(persistedNavIndex: Int = selectedNavIndex): UiNavSnapshot =
         UiNavSnapshot(
@@ -73,20 +79,30 @@ data class UiNavigationState(
         )
 
     companion object {
-        fun fromSnapshot(snapshot: UiNavSnapshot): UiNavigationState =
-            UiNavigationState(
+        fun fromSnapshot(snapshot: UiNavSnapshot): UiNavigationState {
+            val playlistDetail = PlaylistDetailNav.fromSnapshot(snapshot)
+            val stack =
+                LibraryBrowseStack(
+                    artistName = snapshot.libraryArtistName,
+                    albumName = snapshot.libraryAlbumName,
+                    genreName = snapshot.libraryGenreName,
+                )
+            val layer =
+                if (playlistDetail is PlaylistDetailNav.ListenBrainz || playlistDetail is PlaylistDetailNav.CfRecommendations) {
+                    ActiveDetailLayer.DISCOVER
+                } else {
+                    ActiveDetailLayer.LIBRARY
+                }
+            return UiNavigationState(
                 selectedNavIndex = snapshot.navIndex,
                 libraryBrowseFilter =
                     LibraryBrowseFilter.entries
                         .find { it.name == snapshot.browseFilterName }
                         ?: LibraryBrowseFilter.SONGS,
-                libraryStack =
-                    LibraryBrowseStack(
-                        artistName = snapshot.libraryArtistName,
-                        albumName = snapshot.libraryAlbumName,
-                        genreName = snapshot.libraryGenreName,
-                    ),
-                playlistDetail = PlaylistDetailNav.fromSnapshot(snapshot),
+                libraryStack = stack,
+                playlistDetail = playlistDetail,
+                activeDetailLayer = layer,
             )
+        }
     }
 }

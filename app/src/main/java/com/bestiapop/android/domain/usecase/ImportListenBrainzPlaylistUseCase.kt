@@ -14,22 +14,22 @@ import com.bestiapop.android.domain.repository.IMusicRepository
 class ImportListenBrainzPlaylistUseCase(
     private val repository: IMusicRepository,
 ) {
+    private val cloneUseCase = ClonePlaylistUseCase(repository)
+
     /**
-     * Creates a playlist with LB title/description, adds matched local songs,
-     * and persists unmatched tracks as [PlaylistPendingTrack] (no CDN URLs).
-     *
-     * @return new playlist id, or null if there is nothing to save and [allowEmpty] is false
+     * Reuses an existing cloned playlist or creates a local playlist with LB title/description,
+     * linking matched local songs and persisting unmatched tracks as [PlaylistPendingTrack].
      */
-    suspend fun createLocalFromMatched(
+    suspend fun cloneOrReuseFromMatched(
         matched: MatchedLbPlaylist,
         allowEmpty: Boolean = false,
-    ): Long? {
+    ): ClonedPlaylistOutcome? {
         val summary = matched.detail.summary
         val name = summary.title.ifBlank { "Para Ti" }
         val resolvedCover =
             summary.coverUrl
                 ?: matched.matches.firstArtworkUri()
-        return repository.createPlaylistWithPlayables(
+        return cloneUseCase.cloneOrReusePlayables(
             name = name,
             items = matched.toPlayableItems(),
             description = summary.description,
@@ -37,6 +37,17 @@ class ImportListenBrainzPlaylistUseCase(
             allowEmpty = allowEmpty,
         )
     }
+
+    /**
+     * Creates a playlist with LB title/description, adds matched local songs,
+     * and persists unmatched tracks as [PlaylistPendingTrack] (no CDN URLs).
+     *
+     * @return new (or reused) playlist id, or null if there is nothing to save and [allowEmpty] is false
+     */
+    suspend fun createLocalFromMatched(
+        matched: MatchedLbPlaylist,
+        allowEmpty: Boolean = false,
+    ): Long? = cloneOrReuseFromMatched(matched, allowEmpty)?.playlistId
 
     fun unmatchedCatalogTracks(matched: MatchedLbPlaylist): List<OnlineCatalogTrack> = matched.matches.unmatchedCatalogTracks()
 }

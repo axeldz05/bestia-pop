@@ -55,42 +55,46 @@ object DynamicThemeEngine {
         val artworkUri: String? = null,
     )
 
-    /**
-     * Level 1 primitive: Extracts a dynamic [CustomTheme] from the given [artworkUri].
-     * Returns a cached theme if available, or derives a new one in [Dispatchers.IO].
-     * If [artworkUri] is null/blank or fails to load, gracefully returns [fallback] or [fallbackTheme].
-     */
-    suspend fun extractDynamicTheme(
+    private suspend fun tryExtractDynamicTheme(
         context: Context,
         artworkUri: String?,
-        isDark: Boolean = true,
-        fallback: CustomTheme? = null,
-    ): CustomTheme {
-        if (artworkUri.isNullOrBlank()) {
-            return fallback ?: fallbackTheme(isDark)
-        }
+        isDark: Boolean,
+    ): CustomTheme? {
+        if (artworkUri.isNullOrBlank()) return null
 
         val cacheKey = "${artworkUri}_${if (isDark) "dark" else "light"}"
         themeCache.get(cacheKey)?.let { return it }
 
         val theme =
             withContext(Dispatchers.IO) {
-                val bitmap = loadThumbnailBitmap(context, artworkUri)
-                if (bitmap != null) {
-                    deriveThemeFromBitmap(bitmap, artworkUri, isDark)
-                } else {
-                    fallback ?: fallbackTheme(isDark)
-                }
-            }
+                val bitmap = loadThumbnailBitmap(context, artworkUri) ?: return@withContext null
+                deriveThemeFromBitmap(bitmap, artworkUri, isDark)
+            } ?: return null
 
         themeCache.put(cacheKey, theme)
         return theme
     }
 
     /**
+     * Level 1 primitive: Extracts a dynamic [CustomTheme] from the given [artworkUri].
+     * Returns a cached theme if available, or derives a new one in [Dispatchers.IO].
+     * If [artworkUri] is null/blank or fails to load, gracefully returns [fallback] or [fallbackTheme]
+     * without caching transient failures.
+     */
+    suspend fun extractDynamicTheme(
+        context: Context,
+        artworkUri: String?,
+        isDark: Boolean = true,
+        fallback: CustomTheme? = null,
+    ): CustomTheme =
+        tryExtractDynamicTheme(context, artworkUri, isDark)
+            ?: fallback
+            ?: fallbackTheme(isDark)
+
+    /**
      * Level 2 compressed wrapper: Resolves transition to next dynamic theme state.
      * If [artworkUri] is non-blank and differs from [currentState], derives a new theme.
-     * If [artworkUri] is null/blank or fails to load, gracefully retains [currentState.theme].
+     * If [artworkUri] is null/blank or fails to load, gracefully retains [currentState].
      */
     suspend fun resolveNextTheme(
         context: Context,
@@ -103,12 +107,11 @@ object DynamicThemeEngine {
             return currentState
         }
         val newTheme =
-            extractDynamicTheme(
+            tryExtractDynamicTheme(
                 context = context,
                 artworkUri = trimmedUri,
                 isDark = isDark,
-                fallback = currentState.theme,
-            )
+            ) ?: return currentState
         return DynamicThemeState(theme = newTheme, artworkUri = trimmedUri)
     }
 

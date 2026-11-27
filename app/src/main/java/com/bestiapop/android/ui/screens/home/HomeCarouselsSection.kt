@@ -1,12 +1,10 @@
 package com.bestiapop.android.ui.screens.home
 
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,12 +14,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Cloud
@@ -63,26 +63,37 @@ fun HomeFeedContent(
     onPlayRecentSong: (Song) -> Unit,
     onPlayFrequentSong: (Song) -> Unit,
     modifier: Modifier = Modifier,
-    scrollState: ScrollState = rememberScrollState(),
-    discoveryContent: (@Composable ColumnScope.() -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState(),
+    discoveryContent: (LazyListScope.() -> Unit)? = null,
 ) {
-    Column(
-        modifier =
-            modifier
-                .verticalScroll(scrollState)
-                .padding(bottom = 80.dp),
+    LazyColumn(
+        state = listState,
+        modifier = modifier,
+        contentPadding = PaddingValues(bottom = 80.dp),
     ) {
-        HomeSpeedDialSection(items = speedDialItems)
+        if (speedDialItems.isNotEmpty()) {
+            item(key = "home-speed-dial") {
+                HomeSpeedDialSection(items = speedDialItems)
+            }
+        }
 
-        RecentSongsCarousel(
-            songs = recentSongs,
-            onPlaySong = onPlayRecentSong,
-        )
+        if (recentSongs.isNotEmpty()) {
+            item(key = "home-recent-songs") {
+                RecentSongsCarousel(
+                    songs = recentSongs,
+                    onPlaySong = onPlayRecentSong,
+                )
+            }
+        }
 
-        FrequentSongsCarousel(
-            songs = frequentSongs,
-            onPlaySong = onPlayFrequentSong,
-        )
+        if (frequentSongs.isNotEmpty()) {
+            item(key = "home-frequent-songs") {
+                FrequentSongsCarousel(
+                    songs = frequentSongs,
+                    onPlaySong = onPlayFrequentSong,
+                )
+            }
+        }
 
         discoveryContent?.invoke(this)
     }

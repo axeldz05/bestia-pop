@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Recommend
 import androidx.compose.material3.CircularProgressIndicator
@@ -306,6 +307,9 @@ internal fun CfRecommendationsDetailScreen(
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
     actions: DiscoverMatchedTrackActions,
+    onSaveAsLocal: () -> Unit = {},
+    onDownloadAll: () -> Unit = {},
+    isSavedInLibrary: Boolean = false,
 ) {
     val matched = state.data
     val coverUri =
@@ -347,6 +351,8 @@ internal fun CfRecommendationsDetailScreen(
             remember(actions.activeDownloads, remoteMatchKeys) {
                 actions.activeDownloads.findTracksDownloadProgress(remoteMatchKeys)
             }
+        val hasMatched = (matched?.matchedCount ?: 0) > 0
+        val hasUnmatched = remoteMatches.isNotEmpty()
 
         MatchedPlaylistContent(
             title = "Recomendados para vos",
@@ -362,14 +368,54 @@ internal fun CfRecommendationsDetailScreen(
             actions = actions,
             emptyMessage = "Aún no hay recomendaciones CF para tu cuenta.",
             actionButtons =
-                if (remoteMatches.isNotEmpty()) {
+                if (hasUnmatched) {
                     {
                         AlbumDownloadStateButton(
                             progress = cfDownloadProgress,
-                            onDownload = {
-                                remoteMatches.forEach { actions.onDownloadRemote(it) }
-                            },
+                            onDownload = onDownloadAll,
                         )
+                    }
+                } else {
+                    null
+                },
+            bannerContent =
+                if (hasMatched || hasUnmatched) {
+                    {
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onSaveAsLocal,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector =
+                                        if (isSavedInLibrary) {
+                                            Icons.Default.BookmarkAdded
+                                        } else {
+                                            Icons.AutoMirrored.Filled.PlaylistAdd
+                                        },
+                                    contentDescription = null,
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (isSavedInLibrary) "En biblioteca" else "Guardar",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (hasUnmatched) {
+                                DownloadMissingTracksButton(
+                                    onClick = onDownloadAll,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
                 } else {
                     null
@@ -394,6 +440,9 @@ internal fun CfRecommendationsDetailScreen(
     queueActions: SongQueueActions,
     onEditLyrics: (Song) -> Unit,
     songItemActions: SongItemActions? = null,
+    onSaveAsLocal: () -> Unit = {},
+    onDownloadAll: () -> Unit = {},
+    isSavedInLibrary: Boolean = false,
 ) = CfRecommendationsDetailScreen(
     state = state,
     onBack = onBack,
@@ -415,6 +464,9 @@ internal fun CfRecommendationsDetailScreen(
                     onEditLyrics = onEditLyrics,
                 ),
         ),
+    onSaveAsLocal = onSaveAsLocal,
+    onDownloadAll = onDownloadAll,
+    isSavedInLibrary = isSavedInLibrary,
 )
 
 @Composable
@@ -468,6 +520,7 @@ internal fun LbPlaylistDetailScreen(
     onSaveAsLocal: () -> Unit,
     onImportWithDownloads: () -> Unit,
     actions: DiscoverMatchedTrackActions,
+    isSavedInLibrary: Boolean = false,
 ) {
     val matchedPlaylist = state.data
     MatchedPlaylistDetailScaffold(
@@ -555,9 +608,21 @@ internal fun LbPlaylistDetailScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Icon(imageVector = Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null)
+                            Icon(
+                                imageVector =
+                                    if (isSavedInLibrary) {
+                                        Icons.Default.BookmarkAdded
+                                    } else {
+                                        Icons.AutoMirrored.Filled.PlaylistAdd
+                                    },
+                                contentDescription = null,
+                            )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Guardar", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = if (isSavedInLibrary) "En biblioteca" else "Guardar",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         if (hasUnmatched) {
                             DownloadMissingTracksButton(
@@ -590,6 +655,7 @@ internal fun LbPlaylistDetailScreen(
     queueActions: SongQueueActions,
     onEditLyrics: (Song) -> Unit,
     songItemActions: SongItemActions? = null,
+    isSavedInLibrary: Boolean = false,
 ) = LbPlaylistDetailScreen(
     state = state,
     onBack = onBack,
@@ -613,6 +679,7 @@ internal fun LbPlaylistDetailScreen(
                     onEditLyrics = onEditLyrics,
                 ),
         ),
+    isSavedInLibrary = isSavedInLibrary,
 )
 
 /**
@@ -640,6 +707,10 @@ fun DiscoverPlaylistDetailHost(
     onImportLbWithDownloads: () -> Unit,
     songItemActions: SongItemActions? = null,
     onSwipeRemote: ((PlayableItem.Remote) -> Unit)? = null,
+    isLbSaved: Boolean = false,
+    isCfSaved: Boolean = false,
+    onSaveCfAsLocal: ((Long) -> Unit) -> Unit = {},
+    onDownloadCfAll: () -> Unit = {},
 ) {
     val makeActions: ((Int) -> Unit) -> DiscoverMatchedTrackActions = { onPlayAt ->
         DiscoverMatchedTrackActions(
@@ -683,6 +754,7 @@ fun DiscoverPlaylistDetailHost(
                         onPlayMatched(matched.toPlayableItems(), matched.toDiscoverOrigin(), index)
                     }
                 },
+            isSavedInLibrary = isLbSaved,
         )
     } else if (cfDetailOpen) {
         val matched = cfRecommendationsState.data
@@ -705,6 +777,9 @@ fun DiscoverPlaylistDetailHost(
                         onPlayMatched(matched.toPlayableItems(), DiscoverPlaybackOrigin.CfRecommendations, index)
                     }
                 },
+            onSaveAsLocal = { onSaveCfAsLocal(onOpenLocalPlaylist) },
+            onDownloadAll = onDownloadCfAll,
+            isSavedInLibrary = isCfSaved,
         )
     }
 }

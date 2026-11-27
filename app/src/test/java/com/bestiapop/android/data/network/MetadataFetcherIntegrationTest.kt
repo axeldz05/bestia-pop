@@ -2,17 +2,23 @@ package com.bestiapop.android.data.network
 
 import com.bestiapop.android.testutil.MediumTest
 import com.bestiapop.android.testutil.MockWebServerRule
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.experimental.categories.Category
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @Category(MediumTest::class)
 class MetadataFetcherIntegrationTest {
@@ -398,6 +404,115 @@ class MetadataFetcherIntegrationTest {
             MetadataFetcher.clearCaches()
             val afterClear = MetadataFetcher.getCachedAlbumTrackCandidates(albumId = "999")
             assertEquals(null, afterClear)
+        }
+
+    @Test
+    fun fetchPlaylistTrackCandidates_paginatesDeezerPlaylistBeyond50() =
+        runBlocking {
+            fun trackArrayJson(
+                startIndex: Int,
+                count: Int,
+            ): String =
+                (startIndex until startIndex + count).joinToString(",") { i ->
+                    """
+                    {
+                      "id": $i,
+                      "title": "Song $i",
+                      "duration": 180,
+                      "artist": {"name": "Artist $i"},
+                      "album": {"title": "Album $i"}
+                    }
+                    """.trimIndent()
+                }
+
+            enqueueJson("""{"data":[${trackArrayJson(1, 60)}],"next":"/playlist/777/tracks?limit=100&index=60"}""")
+            enqueueJson("""{"data":[${trackArrayJson(61, 15)}]}""")
+
+            val candidates = MetadataFetcher.fetchPlaylistTrackCandidates("777", "Big Playlist")
+
+            assertEquals(75, candidates.size)
+            assertEquals("Song 1", candidates.first().title)
+            assertEquals("Song 75", candidates.last().title)
+            val firstReq = server.takeRequest()
+            assertEquals("/playlist/777/tracks", firstReq.requestUrl?.encodedPath)
+            assertEquals("100", firstReq.requestUrl?.queryParameter("limit"))
+            val secondReq = server.takeRequest()
+            assertEquals("60", secondReq.requestUrl?.queryParameter("index"))
+        }
+
+    @Test
+    fun fetchArtistDiscography_singleFlightDeduplicatesConcurrentCalls_andCachesSingles() =
+        runBlocking {
+            val artistSearchCount = AtomicInteger(0)
+            val albumsCount = AtomicInteger(0)
+            val topCount = AtomicInteger(0)
+            server.server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.requestUrl?.encodedPath.orEmpty()
+                        val body =
+                            when {
+                                path.startsWith("/search/artist") -> {
+                                    artistSearchCount.incrementAndGet()
+                                    """{"data":[{"id":888,"name":"Solo Artist"}]}"""
+                                }
+
+                                path == "/artist/888/albums" -> {
+                                    albumsCount.incrementAndGet()
+                                    Thread.sleep(80L)
+                                    """{"data":[{"id":10,"title":"Lonely Single","record_type":"single","nb_tracks":1}]}"""
+                                }
+
+                                path == "/artist/888/top" -> {
+                                    topCount.incrementAndGet()
+                                    """{"data":[]}"""
+                                }
+
+                                path == "/search" -> {
+                                    """{"data":[]}"""
+                                }
+
+                                else -> {
+                                    """{"data":[]}"""
+                                }
+                            }
+                        return MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody(body)
+                    }
+                }
+
+            val results =
+                listOf(
+                    async { MetadataFetcher.fetchArtistDiscography("Solo Artist") },
+                    async { MetadataFetcher.fetchArtistDiscography("solo artist") },
+                ).awaitAll()
+
+            assertEquals(1, artistSearchCount.get())
+            assertEquals(1, albumsCount.get())
+            assertEquals(1, topCount.get())
+            assertEquals(1, results[0].singlesAndEps.size)
+            assertEquals(1, results[1].singlesAndEps.size)
+            assertNotNull(MetadataFetcher.getCachedArtistDiscography("Solo Artist"))
+        }
+
+    @Test
+    fun getJson_retriesHttp429WithoutFailing() =
+        runBlocking {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(429)
+                    .setHeader("Retry-After", "0"),
+            )
+            enqueueJson("""{"ok":true}""")
+
+            val url = server.url("/rate-limited").toString()
+            val json = MetadataFetcher.getJson(url)
+
+            assertNotNull(json)
+            assertTrue(json!!.optBoolean("ok"))
+            assertEquals(2, server.server.requestCount)
         }
 
     private fun enqueueJson(body: String) {

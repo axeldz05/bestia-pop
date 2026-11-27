@@ -9,9 +9,14 @@ import com.bestiapop.android.data.preferences.LyricsPreferencesRepository
 import com.bestiapop.android.testutil.FakeMusicRepository
 import com.bestiapop.android.testutil.MediumTest
 import com.bestiapop.android.testutil.TemporaryPreferencesDataStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -225,5 +230,90 @@ class LyricsCoordinatorTest {
 
             assertEquals(com.bestiapop.android.data.model.OfflineMessages.connectionDisabled, toasted)
             assertFalse(coordinator.translationState.value.isFetchingTranslation)
+        }
+
+    @Test
+    fun ensureLyrics_whenOfflineWithoutForce_allowsRetryOnceOnline() =
+        runTest {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            val storage = TemporaryPreferencesDataStore(context, "lyrics-test-offline-retry")
+            val prefs = LyricsPreferencesRepository(storage.dataStore)
+            val repo = TestLyricsRepo(localLyrics = null, onlineLyrics = "Recovered lyrics")
+            var online = false
+
+            val coordinator =
+                LyricsCoordinator(
+                    scope = CoroutineScope(Dispatchers.Unconfined),
+                    repository = repo,
+                    lyricsPreferences = prefs,
+                    updateCurrentSongLyrics = { _, _ -> },
+                    updateCurrentItemLyrics = {},
+                    isOnline = { online },
+                )
+
+            val song = testSong(301L)
+            coordinator.ensureLyrics(song, force = false)
+            assertNull(repo.updatedLyrics)
+
+            online = true
+            coordinator.ensureLyrics(song, force = false)
+            assertEquals("Recovered lyrics", repo.updatedLyrics)
+        }
+
+    @Test
+    fun ensureLyrics_whenRapidTrackSwitch_cancelsPreviousAndFetchesLatest() =
+        runBlocking {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            val storage = TemporaryPreferencesDataStore(context, "lyrics-test-rapid-switch")
+            val prefs = LyricsPreferencesRepository(storage.dataStore)
+            val firstStarted = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            val repo =
+                object : FakeMusicRepository() {
+                    val savedBySong = mutableMapOf<Long, String?>()
+
+                    override suspend fun fetchSongLyrics(song: Song): String? {
+                        if (song.id == 1L) {
+                            firstStarted.complete(Unit)
+                            gate.await()
+                            return "Lyrics 1"
+                        }
+                        return "Lyrics ${song.id}"
+                    }
+
+                    override suspend fun updateSongLyrics(
+                        songId: Long,
+                        lyrics: String?,
+                    ) {
+                        savedBySong[songId] = lyrics
+                    }
+                }
+
+            val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            try {
+                val coordinator =
+                    LyricsCoordinator(
+                        scope = testScope,
+                        repository = repo,
+                        lyricsPreferences = prefs,
+                        updateCurrentSongLyrics = { _, _ -> },
+                        updateCurrentItemLyrics = {},
+                    )
+
+                coordinator.ensureLyrics(testSong(1L))
+                firstStarted.await()
+                coordinator.ensureLyrics(testSong(2L))
+
+                for (attempt in 0 until 50) {
+                    if (repo.savedBySong.containsKey(2L)) break
+                    delay(10L)
+                }
+                gate.complete(Unit)
+
+                assertEquals("Lyrics 2", repo.savedBySong[2L])
+                assertFalse(coordinator.isFetching.value)
+            } finally {
+                testScope.cancel()
+            }
         }
 }

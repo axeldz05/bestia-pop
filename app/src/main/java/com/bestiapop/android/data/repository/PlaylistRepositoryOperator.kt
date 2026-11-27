@@ -169,7 +169,13 @@ internal class PlaylistRepositoryOperator(
         withContext(Dispatchers.IO) {
             if (tracks.isEmpty()) return@withContext
             musicDao.insertPlaylistPendingTracks(tracks.map { it.toEntity() })
-            enrichPlaylistPendingArtworks(tracks.first().playlistId)
+            val firstExistingArt =
+                tracks.firstNotNullOfOrNull {
+                    it.artworkUri?.takeIf { uri -> uri.isNotBlank() && !uri.equals("null", ignoreCase = true) }
+                }
+            if (firstExistingArt != null) {
+                musicDao.updatePlaylistCoverIfEmpty(tracks.first().playlistId, firstExistingArt)
+            }
         }
 
     suspend fun removePlaylistPendingTrack(
@@ -193,6 +199,7 @@ internal class PlaylistRepositoryOperator(
             if (allPending.isEmpty()) return@withContext
             val library = musicDao.getAllSongs()
             val index = TrackMatchKeys.buildLibraryIndex(library)
+            val existingSongIds = musicDao.getPlaylistSongsOrdered(playlistId).mapTo(HashSet()) { it.id }
             val maxExistingPos = musicDao.getMaxPositionInPlaylist(playlistId) ?: -1
             var nextPos = maxExistingPos + 1
             val refsToAdd = ArrayList<PlaylistSongCrossRef>()
@@ -201,8 +208,10 @@ internal class PlaylistRepositoryOperator(
             for (pending in allPending) {
                 val local = TrackMatchKeys.lookupLocalSong(index, pending.toPendingTrack().identity)
                 if (local != null && !local.isRemote) {
-                    val targetPos = if (pending.position >= 0) pending.position else nextPos++
-                    refsToAdd.add(PlaylistSongCrossRef(playlistId = playlistId, songId = local.id, position = targetPos))
+                    if (existingSongIds.add(local.id)) {
+                        val targetPos = if (pending.position >= 0) pending.position else nextPos++
+                        refsToAdd.add(PlaylistSongCrossRef(playlistId = playlistId, songId = local.id, position = targetPos))
+                    }
                     idsToDelete.add(pending.id)
                 }
             }

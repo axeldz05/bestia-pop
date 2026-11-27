@@ -1,13 +1,16 @@
 package com.bestiapop.android.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -79,11 +83,14 @@ fun ArtistDetailLayout(
     localAppearedOn: List<Album> = emptyList(),
     onlineAppearedOn: List<CatalogAlbum> = emptyList(),
     onlineTopTracks: List<CatalogTrackCandidate> = emptyList(),
+    localSongs: List<Song> = emptyList(),
+    currentSongId: Long? = null,
+    songActions: SongItemActions? = null,
     currentItem: PlayableItem? = null,
     activeDownloads: List<ActiveDownload> = emptyList(),
     isLoading: Boolean = false,
     listState: LazyListState = rememberLazyListState(),
-    playEnabled: Boolean = localAlbums.isNotEmpty() || onlineTopTracks.isNotEmpty(),
+    playEnabled: Boolean = localAlbums.isNotEmpty() || localSongs.isNotEmpty() || onlineTopTracks.isNotEmpty(),
     shuffleEnabled: Boolean = playEnabled,
     headerTrailing: (@Composable RowScope.() -> Unit)? = null,
 ) {
@@ -95,16 +102,13 @@ fun ArtistDetailLayout(
             trailing = { headerTrailing?.invoke(this) },
         )
 
-        if (isLoading && localAlbums.isEmpty() && onlineAlbums.isEmpty() &&
-            onlineSinglesAndEps.isEmpty() && onlineAppearedOn.isEmpty() && onlineTopTracks.isEmpty()
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator()
-            }
-            return
+        if (isLoading) {
+            LinearProgressIndicator(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+            )
         }
 
         val downloadIndex = remember(activeDownloads) { activeDownloads.buildUiIndex() }
@@ -202,6 +206,7 @@ fun ArtistDetailLayout(
                                 onClick = { actions.onSelectOnlineAlbum(album) },
                                 onSave = { actions.onSaveOnlineAlbum(album) },
                                 status = actions.getAlbumStatus(album),
+                                isDownloading = downloadIndex.isAlbumDownloading(album),
                             )
                         }
                     }
@@ -233,6 +238,7 @@ fun ArtistDetailLayout(
                                 onClick = { actions.onSelectOnlineAlbum(album) },
                                 onSave = { actions.onSaveOnlineAlbum(album) },
                                 status = actions.getAlbumStatus(album),
+                                isDownloading = downloadIndex.isAlbumDownloading(album),
                             )
                         }
                     }
@@ -295,8 +301,72 @@ fun ArtistDetailLayout(
                                 onClick = { actions.onSelectOnlineAlbum(album) },
                                 onSave = { actions.onSaveOnlineAlbum(album) },
                                 status = actions.getAlbumStatus(album),
+                                isDownloading = downloadIndex.isAlbumDownloading(album),
                             )
                         }
+                    }
+                }
+            }
+
+            // Section 1b: Canciones en biblioteca
+            if (localSongs.isNotEmpty()) {
+                item(key = "local-songs-header") {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = "Canciones en tu biblioteca (${localSongs.size})",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+
+                itemsIndexed(
+                    items = localSongs,
+                    key = { _, song -> "local-artist-song-${song.id}" },
+                ) { _, song ->
+                    val isPlaying =
+                        currentSongId == song.id ||
+                            isCurrentPlaying(currentItem, song.artist, song.title)
+                    if (songActions != null) {
+                        SongListItem(
+                            song = song,
+                            actions = songActions,
+                            isCurrentPlaying = isPlaying,
+                            showArtwork = true,
+                            onClick = { actions.onPlayLocalSong(song) },
+                        )
+                    } else {
+                        TrackMetaRow(
+                            artworkUri = song.artworkUri,
+                            title = song.title,
+                            subtitle = song.artistAlbumLabel(" • "),
+                            highlighted = isPlaying,
+                            showArtwork = true,
+                            onClick = { actions.onPlayLocalSong(song) },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+
+            if (isLoading && onlineAlbums.isEmpty() && onlineSinglesAndEps.isEmpty() &&
+                onlineAppearedOn.isEmpty() && onlineTopTracks.isEmpty()
+            ) {
+                item(key = "online-discography-loading") {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 20.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Buscando catálogo online…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -375,9 +445,12 @@ fun ArtistDetailLayout(
     localAppearedOn: List<Album> = emptyList(),
     onlineSinglesAndEps: List<CatalogAlbum> = emptyList(),
     onlineAppearedOn: List<CatalogAlbum> = emptyList(),
+    localSongs: List<Song> = emptyList(),
+    currentSongId: Long? = null,
+    songActions: SongItemActions? = null,
     isLoading: Boolean = false,
     listState: LazyListState = rememberLazyListState(),
-    playEnabled: Boolean = localAlbums.isNotEmpty() || onlineTopTracks.isNotEmpty(),
+    playEnabled: Boolean = localAlbums.isNotEmpty() || localSongs.isNotEmpty() || onlineTopTracks.isNotEmpty(),
     shuffleEnabled: Boolean = playEnabled,
     headerTrailing: (@Composable RowScope.() -> Unit)? = null,
 ) = ArtistDetailLayout(
@@ -406,6 +479,9 @@ fun ArtistDetailLayout(
     localAppearedOn = localAppearedOn,
     onlineAppearedOn = onlineAppearedOn,
     onlineTopTracks = onlineTopTracks,
+    localSongs = localSongs,
+    currentSongId = currentSongId,
+    songActions = songActions,
     currentItem = currentItem,
     activeDownloads = activeDownloads,
     isLoading = isLoading,
@@ -443,6 +519,9 @@ fun ArtistDetailContent(
     localAppearedOn: List<Album> = emptyList(),
     onlineSinglesAndEps: List<CatalogAlbum> = emptyList(),
     onlineAppearedOn: List<CatalogAlbum> = emptyList(),
+    localSongs: List<Song> = emptyList(),
+    currentSongId: Long? = null,
+    songActions: SongItemActions? = null,
     isLoading: Boolean = false,
     headerTrailing: (@Composable RowScope.() -> Unit)? = null,
 ) = ArtistDetailLayout(
@@ -469,6 +548,9 @@ fun ArtistDetailContent(
     localAppearedOn = localAppearedOn,
     onlineSinglesAndEps = onlineSinglesAndEps,
     onlineAppearedOn = onlineAppearedOn,
+    localSongs = localSongs,
+    currentSongId = currentSongId,
+    songActions = songActions,
     isLoading = isLoading,
     headerTrailing = headerTrailing,
 )

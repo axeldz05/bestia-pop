@@ -12,7 +12,9 @@ import com.bestiapop.android.data.preferences.LyricsSettings
 import com.bestiapop.android.data.util.LyricsPhoneticProcessor
 import com.bestiapop.android.data.util.SongPathNormalizer
 import com.bestiapop.android.domain.repository.IMusicRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Bundled translation and phonetic status for lyrics displays like [com.bestiapop.android.ui.screens.NowPlayingScreen].
@@ -236,6 +239,10 @@ class LyricsCoordinator(
         _fetchError.value = null
     }
 
+    private var fetchJob: Job? = null
+    private var fetchingSongId: Long? = null
+    private val fetchGeneration = AtomicLong(0L)
+
     fun ensureLyrics(
         song: Song,
         force: Boolean = false,
@@ -244,53 +251,63 @@ class LyricsCoordinator(
         val currentLyrics = song.lyrics?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
         if (currentLyrics != null && !force) return
         if (!force && lyricsLookupAttempted.contains(song.id)) return
-        if (_isFetching.value) return
+        if (!force && fetchingSongId == song.id && fetchJob?.isActive == true) return
 
         val isRemoteStream = song.id < 0L
 
-        lyricsLookupAttempted.add(song.id)
-        scope.launch {
-            _isFetching.value = true
-            _fetchError.value = null
-            try {
-                if (!isRemoteStream) {
-                    val localLyrics =
-                        repository.findLocalLyrics(song)?.trim()?.takeIf {
-                            it.isNotBlank() && !it.equals("null", ignoreCase = true)
+        fetchJob?.cancel()
+        fetchingSongId = song.id
+        val requestGeneration = fetchGeneration.incrementAndGet()
+        fetchJob =
+            scope.launch {
+                _isFetching.value = true
+                _fetchError.value = null
+                try {
+                    if (!isRemoteStream) {
+                        val localLyrics =
+                            repository.findLocalLyrics(song)?.trim()?.takeIf {
+                                it.isNotBlank() && !it.equals("null", ignoreCase = true)
+                            }
+                        if (localLyrics != null) {
+                            lyricsLookupAttempted.add(song.id)
+                            repository.updateSongLyrics(song.id, localLyrics)
+                            updateCurrentSongLyrics(song.id, localLyrics)
+                            return@launch
                         }
-                    if (localLyrics != null) {
-                        repository.updateSongLyrics(song.id, localLyrics)
-                        updateCurrentSongLyrics(song.id, localLyrics)
+                    }
+
+                    if (!isOnline()) {
+                        if (force) _fetchError.value = OfflineMessages.connectionDisabled
                         return@launch
                     }
-                }
 
-                if (!isOnline()) {
-                    if (force) _fetchError.value = OfflineMessages.connectionDisabled
-                    return@launch
-                }
-
-                val onlineLyrics =
-                    repository.fetchSongLyrics(song)?.trim()?.takeIf {
-                        it.isNotBlank() && !it.equals("null", ignoreCase = true)
-                    }
-                if (onlineLyrics != null) {
-                    if (isRemoteStream) {
-                        updateCurrentItemLyrics(onlineLyrics)
+                    val onlineLyrics =
+                        repository.fetchSongLyrics(song)?.trim()?.takeIf {
+                            it.isNotBlank() && !it.equals("null", ignoreCase = true)
+                        }
+                    lyricsLookupAttempted.add(song.id)
+                    if (onlineLyrics != null) {
+                        if (isRemoteStream) {
+                            updateCurrentItemLyrics(onlineLyrics)
+                        } else {
+                            repository.updateSongLyrics(song.id, onlineLyrics)
+                            updateCurrentSongLyrics(song.id, onlineLyrics)
+                            repository.saveCompanionLrc(song, onlineLyrics)
+                        }
                     } else {
-                        repository.updateSongLyrics(song.id, onlineLyrics)
-                        updateCurrentSongLyrics(song.id, onlineLyrics)
-                        repository.saveCompanionLrc(song, onlineLyrics)
+                        _fetchError.value = "No se encontró letra"
                     }
-                } else {
-                    _fetchError.value = "No se encontró letra"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    _fetchError.value = "Error al buscar letra"
+                } finally {
+                    if (fetchGeneration.get() == requestGeneration) {
+                        _isFetching.value = false
+                        fetchingSongId = null
+                    }
                 }
-            } catch (_: Exception) {
-                _fetchError.value = "Error al buscar letra"
-            } finally {
-                _isFetching.value = false
             }
-        }
     }
 
     fun retryFetchLyrics(song: Song) {

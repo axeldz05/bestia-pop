@@ -14,11 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,14 +47,17 @@ import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.ui.MusicPlayerViewModel
 import com.bestiapop.android.ui.components.SearchHistorySheet
 import com.bestiapop.android.ui.components.SongItemActions
+import com.bestiapop.android.ui.components.buildUiIndex
 import com.bestiapop.android.ui.components.rememberSongQueueActions
 import com.bestiapop.android.ui.screens.LibraryScreen
-import com.bestiapop.android.ui.screens.discover.DiscoverCatalogActions
-import com.bestiapop.android.ui.screens.discover.DiscoverHomeFeedView
+import com.bestiapop.android.ui.screens.discover.DiscoverContext
 import com.bestiapop.android.ui.screens.discover.DiscoverListenBrainzActions
 import com.bestiapop.android.ui.screens.discover.DiscoverScreen
 import com.bestiapop.android.ui.screens.discover.DiscoverTopRelatedActions
+import com.bestiapop.android.ui.screens.discover.LocalDiscoverContext
+import com.bestiapop.android.ui.screens.discover.discoverHomeFeedItems
 import com.bestiapop.android.ui.screens.library.rememberSongActionDialogs
+import com.bestiapop.android.ui.state.ActiveDetailLayer
 import com.bestiapop.android.ui.state.ItemLibraryStatus
 import com.bestiapop.android.ui.state.LibraryBrowseFilter
 import com.bestiapop.android.ui.state.PlaylistDetailNav
@@ -88,7 +90,7 @@ fun HomeScreen(
     var searchQuery by rememberSaveable { mutableStateOf(catalogSearch.searchQueryDraft) }
     var isSearchActive by rememberSaveable { mutableStateOf(catalogSearch.searchQueryDraft.isNotBlank()) }
     val searchListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
-    val feedScrollState = rememberScrollState()
+    val feedListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     var isLibraryBrowseOpen by rememberSaveable { mutableStateOf(false) }
     var showSearchHistorySheet by rememberSaveable { mutableStateOf(false) }
 
@@ -113,8 +115,8 @@ fun HomeScreen(
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
             searchListState.scrollToItem(0)
-            if (feedScrollState.value > 0) {
-                feedScrollState.animateScrollTo(0)
+            if (feedListState.firstVisibleItemIndex > 0 || feedListState.firstVisibleItemScrollOffset > 0) {
+                feedListState.animateScrollToItem(0)
             }
         }
     }
@@ -132,12 +134,19 @@ fun HomeScreen(
             navigation.playlistDetail is PlaylistDetailNav.ListenBrainz ||
             navigation.playlistDetail is PlaylistDetailNav.CfRecommendations
 
+    val preferDiscover = navigation.activeDetailLayer == ActiveDetailLayer.DISCOVER && hasRemoteDetail
+
+    if (preferDiscover) {
+        DiscoverScreen(viewModel = viewModel)
+        return
+    }
+
     if (hasLocalDetail || isLibraryBrowseOpen) {
         LibraryScreen(
             viewModel = viewModel,
             onBackToHome = {
                 isLibraryBrowseOpen = false
-                viewModel.clearSelectedCollection()
+                viewModel.clearAllSelectedCollections()
                 viewModel.popLibraryNested()
                 viewModel.closePlaylistDetail()
                 viewModel.setSearchQuery("")
@@ -161,6 +170,7 @@ fun HomeScreen(
     val recentSongs by viewModel.libraryProjection.unfilteredRecentSongs.collectAsStateWithLifecycle()
     val currentItem by viewModel.currentItem.collectAsStateWithLifecycle()
     val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
+    val libraryLookupVersion by viewModel.libraryLookupVersion.collectAsStateWithLifecycle()
     val libraryBlobsSettings by viewModel.libraryBlobsSettings.collectAsStateWithLifecycle()
 
     // Streaming discovery feeds
@@ -536,10 +546,12 @@ fun HomeScreen(
                 isLoadingMoreOnline = catalogSearch.isLoadingMore,
                 artists = unifiedArtists,
                 onSelectArtist =
-                    remember(viewModel, localResult.artists, isOfflineMode) {
+                    remember(viewModel, artists, isOfflineMode) {
                         { artist ->
-                            val isLocal = localResult.artists.any { it.name.equals(artist.name, ignoreCase = true) }
-                            if (isLocal || isOfflineMode) {
+                            val localArtist = viewModel.findMatchingLocalArtist(artist.name)
+                            if (localArtist != null) {
+                                viewModel.openLibraryArtist(localArtist.name)
+                            } else if (isOfflineMode) {
                                 viewModel.openLibraryArtist(artist.name)
                             } else {
                                 viewModel.selectArtistForInspection(artist.name)
@@ -553,82 +565,92 @@ fun HomeScreen(
                 modifier = Modifier.weight(1f),
             )
         } else {
-            HomeFeedContent(
-                speedDialItems = speedDialItems,
-                recentSongs = recentSongs,
-                frequentSongs = frequentSongs,
-                onPlayRecentSong = { song -> viewModel.playCollection(recentSongs, song) },
-                onPlayFrequentSong = { song -> viewModel.playCollection(frequentSongs, song) },
-                modifier = Modifier.weight(1f),
-                scrollState = feedScrollState,
-                discoveryContent = {
-                    if (!isOfflineMode) {
-                        val catalogActions =
-                            remember(viewModel, catalogSearch.isLoadingMore, catalogSearch.canLoadMore) {
-                                DiscoverCatalogActions(
-                                    onPlayTrack = viewModel::playCatalogOrLocalTrack,
-                                    onDownloadTrack = viewModel::downloadOnlineTrack,
-                                    onSelectAlbum = viewModel::openAlbum,
-                                    onSaveAlbum = { album -> viewModel.saveAlbumToLibrary(album) },
-                                    onSelectPlaylist = viewModel::selectPlaylistForInspection,
-                                    onSelectGenre = viewModel::selectGenreForInspection,
-                                    onSearchMore = viewModel::searchMore,
-                                    onSelectArtist = viewModel::selectArtistForInspection,
-                                    isLoadingMore = catalogSearch.isLoadingMore,
-                                    canLoadMore = catalogSearch.canLoadMore,
-                                    onPlayTrackInCollection = viewModel::playCatalogOrLocalTrack,
-                                )
+            val activeDownloadsIndex =
+                remember(activeDownloads) {
+                    activeDownloads.buildUiIndex()
+                }
+            val discoverContext =
+                remember(activeDownloads, activeDownloadsIndex, viewModel, libraryLookupVersion) {
+                    DiscoverContext(
+                        activeDownloads = activeDownloads,
+                        activeDownloadsIndex = activeDownloadsIndex,
+                        getTrackStatus = viewModel::getTrackLibraryStatus,
+                        getAlbumStatus = viewModel::getAlbumLibraryStatus,
+                        onNotifyStatus = { viewModel.toast(it) },
+                    )
+                }
+            val topRelatedActions =
+                remember(viewModel) {
+                    DiscoverTopRelatedActions(
+                        onSelectArtist = viewModel::selectArtistForInspection,
+                        onStartRadioForArtist = viewModel::startRadioForArtist,
+                        onSelectAlbum = viewModel::openAlbum,
+                        onStartRadioForAlbum = viewModel::startRadioForAlbum,
+                        onPlayTrack = { item ->
+                            if (item.localSong != null) {
+                                viewModel.playSong(item.localSong)
+                            } else {
+                                searchQuery = item.title
+                                viewModel.setCatalogSearchDraft(item.title)
+                                viewModel.submitCatalogSearch(item.title)
                             }
+                        },
+                        onStartRadioForTrack = viewModel::startRadioForTrack,
+                        onRefresh = { viewModel.refreshTopRelatedFeed(forceRefresh = true) },
+                    )
+                }
+            val lbActions =
+                remember(viewModel) {
+                    DiscoverListenBrainzActions(
+                        onOpenPlaylist = { viewModel.openListenBrainzPlaylistDetail(it) },
+                        onOpenCfRecommendations = { viewModel.openCfRecommendationsDetail() },
+                    )
+                }
+            val onPlayCatalogInCollection: (OnlineCatalogTrack, List<OnlineCatalogTrack>) -> Unit =
+                remember(viewModel) {
+                    { track, collection -> viewModel.playCatalogOrLocalTrack(track, collection) }
+                }
+            val onDownloadCatalogTrack: (OnlineCatalogTrack) -> Unit =
+                remember(viewModel) {
+                    { track -> viewModel.downloadOnlineTrack(track) }
+                }
+            val onSelectCatalogAlbum: (CatalogAlbum) -> Unit = remember(viewModel) { { viewModel.openAlbum(it) } }
+            val onSaveCatalogAlbum: (CatalogAlbum) -> Unit = remember(viewModel) { { viewModel.saveAlbumToLibrary(it) } }
 
-                        val topRelatedActions =
-                            remember(viewModel) {
-                                DiscoverTopRelatedActions(
-                                    onSelectArtist = viewModel::selectArtistForInspection,
-                                    onStartRadioForArtist = viewModel::startRadioForArtist,
-                                    onSelectAlbum = viewModel::openAlbum,
-                                    onStartRadioForAlbum = viewModel::startRadioForAlbum,
-                                    onPlayTrack = { item ->
-                                        if (item.localSong != null) {
-                                            viewModel.playSong(item.localSong)
-                                        } else {
-                                            searchQuery = item.title
-                                            viewModel.setCatalogSearchDraft(item.title)
-                                            viewModel.submitCatalogSearch(item.title)
-                                        }
-                                    },
-                                    onStartRadioForTrack = viewModel::startRadioForTrack,
-                                    onRefresh = { viewModel.refreshTopRelatedFeed(forceRefresh = true) },
-                                )
-                            }
-
-                        val lbActions =
-                            remember(viewModel) {
-                                DiscoverListenBrainzActions(
-                                    onOpenPlaylist = { viewModel.openListenBrainzPlaylistDetail(it) },
-                                    onOpenCfRecommendations = { viewModel.openCfRecommendationsDetail() },
-                                )
-                            }
-
-                        DiscoverHomeFeedView(
-                            feed = discoverFeed,
-                            isLoading = isLoadingDiscoverFeed,
-                            onRefresh = { viewModel.refreshDiscoverFeed(forceRefresh = true) },
-                            source = discoverSource,
-                            onSourceChange = { src -> viewModel.setDiscoverSource(src) },
-                            topRelatedFeed = topRelatedFeed,
-                            isLoadingTopRelated = isLoadingTopRelated,
-                            topRelatedActions = topRelatedActions,
-                            activeRadioTargetKey = activeRadioTargetKey,
-                            lbDiscoverPlaylists = lbDiscover.data ?: emptyList(),
-                            cfRecommendations = cfRecommendations,
-                            lbActions = lbActions,
-                            showLbSections = discoverSource != DiscoverSourcePreference.DEEZER && lbSettings.enabled,
-                            actions = catalogActions,
-                            scrollState = null,
-                        )
-                    }
-                },
-            )
+            CompositionLocalProvider(LocalDiscoverContext provides discoverContext) {
+                HomeFeedContent(
+                    speedDialItems = speedDialItems,
+                    recentSongs = recentSongs,
+                    frequentSongs = frequentSongs,
+                    onPlayRecentSong = { song -> viewModel.playCollection(recentSongs, song) },
+                    onPlayFrequentSong = { song -> viewModel.playCollection(frequentSongs, song) },
+                    modifier = Modifier.weight(1f),
+                    listState = feedListState,
+                    discoveryContent = {
+                        if (!isOfflineMode) {
+                            discoverHomeFeedItems(
+                                feed = discoverFeed,
+                                isLoading = isLoadingDiscoverFeed,
+                                onRefresh = { viewModel.refreshDiscoverFeed(forceRefresh = true) },
+                                source = discoverSource,
+                                onSourceChange = { src -> viewModel.setDiscoverSource(src) },
+                                topRelatedFeed = topRelatedFeed,
+                                isLoadingTopRelated = isLoadingTopRelated,
+                                topRelatedActions = topRelatedActions,
+                                activeRadioTargetKey = activeRadioTargetKey,
+                                lbDiscoverPlaylists = lbDiscover.data ?: emptyList(),
+                                cfRecommendations = cfRecommendations,
+                                lbActions = lbActions,
+                                showLbSections = discoverSource != DiscoverSourcePreference.DEEZER && lbSettings.enabled,
+                                onPlayTrackInCollection = onPlayCatalogInCollection,
+                                onDownloadTrack = onDownloadCatalogTrack,
+                                onSelectAlbum = onSelectCatalogAlbum,
+                                onSaveAlbum = onSaveCatalogAlbum,
+                            )
+                        }
+                    },
+                )
+            }
         }
     }
 

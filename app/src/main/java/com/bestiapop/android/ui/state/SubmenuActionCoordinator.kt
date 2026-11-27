@@ -10,6 +10,7 @@ import com.bestiapop.android.data.model.toIdentity
 import com.bestiapop.android.data.model.toPlayableItems
 import com.bestiapop.android.data.network.MetadataFetcher
 import com.bestiapop.android.data.preferences.SubmenuSwipeAction
+import com.bestiapop.android.domain.util.MetadataSplitter
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.domain.util.albumNamesMatch
 import com.bestiapop.android.domain.util.findMatchingAlbum
@@ -37,6 +38,7 @@ class SubmenuActionCoordinator(
     private val getAllSongsByMatchKey: () -> Map<String, Song>,
     private val getCatalogCollection: () -> CatalogCollectionUiState,
     private val findLocalSongFor: (TrackMeta) -> Song?,
+    private val getSongsForArtist: (String) -> List<Song> = { emptyList() },
 ) {
     private fun enqueueToastMessage(count: Int): String =
         if (count == 1) "Canción añadida a la cola" else "$count canciones añadidas a la cola"
@@ -130,12 +132,15 @@ class SubmenuActionCoordinator(
         action: SubmenuSwipeAction,
         track: TrackMeta,
         onAddToPlaylist: ((Song) -> Unit)? = null,
+        onAddPendingToPlaylist: ((TrackMeta) -> Unit)? = null,
     ) {
         if (action == SubmenuSwipeAction.DISABLED) return
         val local = if (track is Song) track else findLocalSongFor(track)
         if (action == SubmenuSwipeAction.ADD_TO_PLAYLIST) {
             if (local != null) {
                 onAddToPlaylist?.invoke(local)
+            } else if (onAddPendingToPlaylist != null) {
+                onAddPendingToPlaylist.invoke(track)
             } else {
                 toast("Descarga la canción para añadirla a playlists")
             }
@@ -226,7 +231,17 @@ class SubmenuActionCoordinator(
             return
         }
 
-        val localSongs = getLibrarySongs().filter { it.artist.equals(cleanArtist, ignoreCase = true) }
+        val targetArtistKey = MetadataSplitter.artistIdentityKey(cleanArtist)
+        val localSongs =
+            getSongsForArtist(cleanArtist).ifEmpty {
+                val library = getLibrarySongs()
+                val candidates = MetadataSplitter.buildCandidateArtists(library, artistOf = { it.artist })
+                library.filter { song ->
+                    MetadataSplitter.splitArtists(song.artist, candidates).any {
+                        MetadataSplitter.artistIdentityKey(it) == targetArtistKey
+                    }
+                }
+            }
         if (localSongs.isNotEmpty()) {
             executeForSongs(action, localSongs, onAddToPlaylist)
             return

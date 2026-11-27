@@ -15,6 +15,7 @@ import com.bestiapop.android.data.model.Album
 import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Playlist
 import com.bestiapop.android.data.model.Song
+import com.bestiapop.android.data.model.TrackMeta
 import com.bestiapop.android.data.model.firstArtworkUri
 import com.bestiapop.android.data.preferences.FastScrollSettings
 import com.bestiapop.android.data.preferences.SubmenuSwipeAction
@@ -169,6 +170,7 @@ class SongActionDialogsController(
     val onEditLyrics: (Song) -> Unit,
     val onAddToPlaylist: (Song) -> Unit,
     val onAddManyToPlaylist: (List<Song>) -> Unit = { songs -> songs.firstOrNull()?.let(onAddToPlaylist) },
+    val onAddRemoteToPlaylist: (TrackMeta) -> Unit = {},
     val onDelete: (Song) -> Unit,
     val onDeleteMany: (List<Song>) -> Unit,
     val onIdentify: (Song) -> Unit = {},
@@ -190,18 +192,21 @@ fun rememberSongActionDialogs(
     var editingSong by remember { mutableStateOf<Song?>(null) }
     var editingLyricsSong by remember { mutableStateOf<Song?>(null) }
     var songsForPlaylistAddition by remember { mutableStateOf<List<Song>?>(null) }
+    var pendingTrackForPlaylistAddition by remember { mutableStateOf<TrackMeta?>(null) }
     var songsForDeletion by remember { mutableStateOf<List<Song>?>(null) }
 
     SongActionDialogsHost(
         editingSong = editingSong,
         editingLyricsSong = editingLyricsSong,
         songsForPlaylistAddition = songsForPlaylistAddition,
+        pendingTrackForPlaylistAddition = pendingTrackForPlaylistAddition,
         songsForDeletion = songsForDeletion,
         playlists = playlists,
         viewModel = viewModel,
         onDismissEdit = { editingSong = null },
         onDismissLyrics = { editingLyricsSong = null },
         onDismissPlaylist = { songsForPlaylistAddition = null },
+        onDismissPendingPlaylist = { pendingTrackForPlaylistAddition = null },
         onDismissDelete = { songsForDeletion = null },
         onAfterPlaylistAdd = onAfterPlaylistAdd,
         onAfterDelete = onAfterDelete,
@@ -215,6 +220,7 @@ fun rememberSongActionDialogs(
             onEditLyrics = { editingLyricsSong = it },
             onAddToPlaylist = { songsForPlaylistAddition = listOf(it) },
             onAddManyToPlaylist = { songsForPlaylistAddition = it },
+            onAddRemoteToPlaylist = { pendingTrackForPlaylistAddition = it },
             onDelete = { songsForDeletion = listOf(it) },
             onDeleteMany = { songsForDeletion = it },
             onIdentify = onIdentify ?: { viewModel.identifySongForReview(it) },
@@ -231,12 +237,14 @@ fun SongActionDialogsHost(
     editingLyricsSong: Song?,
     songForPlaylistAddition: Song? = null,
     songsForPlaylistAddition: List<Song>? = songForPlaylistAddition?.let { listOf(it) },
+    pendingTrackForPlaylistAddition: TrackMeta? = null,
     songsForDeletion: List<Song>?,
     playlists: List<Playlist>,
     viewModel: MusicPlayerViewModel,
     onDismissEdit: () -> Unit,
     onDismissLyrics: () -> Unit,
     onDismissPlaylist: () -> Unit,
+    onDismissPendingPlaylist: () -> Unit = {},
     onDismissDelete: () -> Unit,
     onAfterPlaylistAdd: () -> Unit = {},
     onAfterDelete: (List<Song>) -> Unit = {},
@@ -310,6 +318,32 @@ fun SongActionDialogsHost(
                     }
                 }
                 onDismissPlaylist()
+                onAfterPlaylistAdd()
+            },
+        )
+    }
+
+    pendingTrackForPlaylistAddition?.let { pendingTrack ->
+        AddToPlaylistDialog(
+            playlists = playlists,
+            songCount = 1,
+            defaultCoverUri = pendingTrack.artworkUri,
+            onDismiss = onDismissPendingPlaylist,
+            onSelectPlaylist = { playlist, openAfter ->
+                viewModel.addTrackToPlaylist(playlist.id, pendingTrack)
+                if (openAfter) {
+                    viewModel.openLocalPlaylist(playlist.id)
+                }
+                onDismissPendingPlaylist()
+                onAfterPlaylistAdd()
+            },
+            onCreatePlaylist = { name, desc, coverUri, openAfter ->
+                viewModel.createPlaylistWithPendingTrack(name, desc, coverUri, pendingTrack) { newId ->
+                    if (openAfter) {
+                        viewModel.openLocalPlaylist(newId)
+                    }
+                }
+                onDismissPendingPlaylist()
                 onAfterPlaylistAdd()
             },
         )

@@ -348,8 +348,7 @@ fun LibraryScreen(
                 onChangeAlbumCover = { album -> albumForCoverChange = album },
                 onIdentifyAlbum = { album -> viewModel.identifyAlbum(album) },
                 onSwipeAlbum = { album ->
-                    val songs = viewModel.songsForAlbum(viewModel.libraryProjection.songs.value, album.name)
-                    viewModel.executeSubmenuActionForSongs(gestureSettings.swipeLeftAction, songs)
+                    viewModel.executeSubmenuActionForAlbum(gestureSettings.swipeLeftAction, album)
                 },
             )
         }
@@ -366,8 +365,7 @@ fun LibraryScreen(
                     viewModel.playArtist(artist.name, startShuffled = true)
                 },
                 onSwipeAction = { artist ->
-                    val songs = viewModel.songsForArtist(viewModel.libraryProjection.songs.value, artist.name)
-                    viewModel.executeSubmenuActionForSongs(gestureSettings.swipeLeftAction, songs)
+                    viewModel.executeSubmenuActionForArtist(gestureSettings.swipeLeftAction, artist.name)
                 },
             )
         }

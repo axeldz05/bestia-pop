@@ -1,6 +1,5 @@
 package com.bestiapop.android.ui.screens.discover
 
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,10 +14,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Radio
@@ -107,7 +108,7 @@ fun DiscoverHomeFeedView(
     lbActions: DiscoverListenBrainzActions = DiscoverListenBrainzActions(),
     showLbSections: Boolean = false,
     actions: DiscoverCatalogActions,
-    scrollState: ScrollState? = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) },
+    listState: LazyListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() },
     modifier: Modifier = Modifier,
 ) {
     DiscoverHomeFeedView(
@@ -129,7 +130,7 @@ fun DiscoverHomeFeedView(
         onDownloadTrack = actions.onDownloadTrack,
         onSelectAlbum = actions.onSelectAlbum,
         onSaveAlbum = actions.onSaveAlbum,
-        scrollState = scrollState,
+        listState = listState,
         modifier = modifier,
     )
 }
@@ -155,25 +156,62 @@ fun DiscoverHomeFeedView(
     onDownloadTrack: (OnlineCatalogTrack) -> Unit,
     onSelectAlbum: (CatalogAlbum) -> Unit,
     onSaveAlbum: (CatalogAlbum) -> Unit,
-    scrollState: ScrollState? = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) },
+    listState: LazyListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() },
     modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        state = listState,
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 80.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        discoverHomeFeedItems(
+            feed = feed,
+            isLoading = isLoading,
+            onRefresh = onRefresh,
+            source = source,
+            onSourceChange = onSourceChange,
+            topRelatedFeed = topRelatedFeed,
+            isLoadingTopRelated = isLoadingTopRelated,
+            topRelatedActions = topRelatedActions,
+            activeRadioTargetKey = activeRadioTargetKey,
+            lbDiscoverPlaylists = lbDiscoverPlaylists,
+            cfRecommendations = cfRecommendations,
+            lbActions = lbActions,
+            showLbSections = showLbSections,
+            onPlayTrackInCollection = onPlayTrackInCollection,
+            onDownloadTrack = onDownloadTrack,
+            onSelectAlbum = onSelectAlbum,
+            onSaveAlbum = onSaveAlbum,
+        )
+    }
+}
+
+/** Level 1: Lazy items builder for Discover Home feed sections (embeddable inside an outer [LazyColumn]). */
+fun LazyListScope.discoverHomeFeedItems(
+    feed: DiscoverFeed,
+    isLoading: Boolean,
+    onRefresh: () -> Unit,
+    source: DiscoverSourcePreference = DiscoverSourcePreference.BOTH,
+    onSourceChange: (DiscoverSourcePreference) -> Unit = {},
+    topRelatedFeed: TopRelatedFeed = TopRelatedFeed(),
+    isLoadingTopRelated: Boolean = false,
+    topRelatedActions: DiscoverTopRelatedActions = DiscoverTopRelatedActions(),
+    activeRadioTargetKey: String? = null,
+    lbDiscoverPlaylists: List<LbPlaylistSummary> = emptyList(),
+    cfRecommendations: MatchedCfRecommendations? = null,
+    lbActions: DiscoverListenBrainzActions = DiscoverListenBrainzActions(),
+    showLbSections: Boolean = false,
+    onPlayTrackInCollection: (OnlineCatalogTrack, List<OnlineCatalogTrack>) -> Unit,
+    onDownloadTrack: (OnlineCatalogTrack) -> Unit,
+    onSelectAlbum: (CatalogAlbum) -> Unit,
+    onSaveAlbum: (CatalogAlbum) -> Unit,
 ) {
     val isFeedEmpty = feed.recommendedTracks.isEmpty() && feed.recommendedAlbums.isEmpty() && feed.chartTracks.isEmpty()
 
-    val scrollModifier =
-        if (scrollState != null) {
-            Modifier.fillMaxSize().verticalScroll(scrollState).padding(bottom = 80.dp)
-        } else {
-            Modifier.fillMaxWidth()
-        }
-
-    Column(
-        modifier =
-            modifier
-                .then(scrollModifier),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        // Section: Fuente del catálogo (Ambos / Deezer / ListenBrainz)
+    // Section: Fuente del catálogo (Ambos / Deezer / ListenBrainz)
+    item(key = "discover-source-row") {
+        Spacer(modifier = Modifier.height(12.dp))
         ResponsiveActionRow(
             modifier =
                 Modifier
@@ -201,17 +239,23 @@ fun DiscoverHomeFeedView(
                 label = "ListenBrainz",
             )
         }
+    }
 
-        // Section: Buscar más relacionados (Local + ListenBrainz)
+    // Section: Buscar más relacionados (Local + ListenBrainz)
+    item(key = "discover-top-related") {
+        Spacer(modifier = Modifier.height(16.dp))
         DiscoverTopRelatedSection(
             feed = topRelatedFeed,
             isLoading = isLoadingTopRelated,
             actions = topRelatedActions,
             activeRadioTargetKey = activeRadioTargetKey,
         )
+    }
 
-        // Section: Recomendados para vos (CF)
-        if (showLbSections && cfRecommendations != null && cfRecommendations.matches.isNotEmpty()) {
+    // Section: Recomendados para vos (CF)
+    if (showLbSections && cfRecommendations != null && cfRecommendations.matches.isNotEmpty()) {
+        item(key = "discover-cf-section") {
+            Spacer(modifier = Modifier.height(16.dp))
             Column(
                 modifier =
                     Modifier
@@ -231,19 +275,22 @@ fun DiscoverHomeFeedView(
                 )
             }
         }
+    }
 
-        // Section: Playlists Para Ti (ListenBrainz Discover playlists)
-        if (showLbSections && lbDiscoverPlaylists.isNotEmpty()) {
+    // Section: Playlists Para Ti (ListenBrainz Discover playlists)
+    if (showLbSections && lbDiscoverPlaylists.isNotEmpty()) {
+        item(key = "discover-lb-playlists") {
+            Spacer(modifier = Modifier.height(16.dp))
             DiscoverFeedHorizontalSection(
                 title = "Playlists Para Ti",
                 badgeText = "ListenBrainz",
                 badgeColor = MaterialTheme.colorScheme.tertiary,
             ) {
-                items(
+                itemsIndexed(
                     items = lbDiscoverPlaylists,
-                    key = { "feed-lb-${it.mbid}" },
-                    contentType = { "feed-lb-playlist-card" },
-                ) { playlist ->
+                    key = { index, playlist -> "feed-lb-${playlist.mbid}-$index" },
+                    contentType = { _, _ -> "feed-lb-playlist-card" },
+                ) { _, playlist ->
                     Box(modifier = Modifier.width(280.dp)) {
                         LbPlaylistCardItem(
                             playlist = playlist,
@@ -253,17 +300,20 @@ fun DiscoverHomeFeedView(
                 }
             }
         }
+    }
 
-        // Section: Canciones recomendadas (Deezer flow/recommendations)
-        if (feed.recommendedTracks.isNotEmpty()) {
+    // Section: Canciones recomendadas (Deezer flow/recommendations)
+    if (feed.recommendedTracks.isNotEmpty()) {
+        item(key = "discover-recommended-tracks") {
+            Spacer(modifier = Modifier.height(16.dp))
             DiscoverFeedHorizontalSection(
                 title = "Canciones recomendadas",
             ) {
-                items(
+                itemsIndexed(
                     items = feed.recommendedTracks,
-                    key = { "rec-track-${it.id.ifEmpty { "${it.artist}|${it.title}" }}" },
-                    contentType = { "rec-track-card" },
-                ) { track ->
+                    key = { index, track -> "rec-track-${track.id.ifEmpty { "${track.artist}|${track.title}" }}-$index" },
+                    contentType = { _, _ -> "rec-track-card" },
+                ) { _, track ->
                     DiscoverTrackCard(
                         track = track,
                         onPlay = { onPlayTrackInCollection(track, feed.recommendedTracks) },
@@ -272,17 +322,20 @@ fun DiscoverHomeFeedView(
                 }
             }
         }
+    }
 
-        // Section: Recommended Albums
-        if (feed.recommendedAlbums.isNotEmpty()) {
+    // Section: Recommended Albums
+    if (feed.recommendedAlbums.isNotEmpty()) {
+        item(key = "discover-recommended-albums") {
+            Spacer(modifier = Modifier.height(16.dp))
             DiscoverFeedHorizontalSection(
                 title = "Álbumes recomendados",
             ) {
-                items(
+                itemsIndexed(
                     items = feed.recommendedAlbums,
-                    key = { "rec-album-${it.id.ifEmpty { "${it.artist}|${it.title}" }}" },
-                    contentType = { "rec-album-card" },
-                ) { album ->
+                    key = { index, album -> "rec-album-${album.id.ifEmpty { "${album.artist}|${album.title}" }}-$index" },
+                    contentType = { _, _ -> "rec-album-card" },
+                ) { _, album ->
                     DiscoverAlbumCard(
                         album = album,
                         onClick = { onSelectAlbum(album) },
@@ -291,29 +344,37 @@ fun DiscoverHomeFeedView(
                 }
             }
         }
+    }
 
-        // Section: Top Charts
-        if (feed.chartTracks.isNotEmpty()) {
+    // Section: Top Charts
+    if (feed.chartTracks.isNotEmpty()) {
+        item(key = "discover-charts-header") {
+            Spacer(modifier = Modifier.height(16.dp))
             Text(
                 text = "Tendencias y Charts",
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
-
-            feed.chartTracks.take(8).forEach { track ->
-                key("chart-track-${track.id}") {
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
-                        DiscoverTrackListItem(
-                            track = track,
-                            onPlay = { onPlayTrackInCollection(track, feed.chartTracks) },
-                            onDownload = { onDownloadTrack(track) },
-                        )
-                    }
-                }
-            }
         }
 
-        if (isLoading && isFeedEmpty) {
+        val visibleChartTracks = feed.chartTracks.take(8)
+        itemsIndexed(
+            items = visibleChartTracks,
+            key = { index, track -> "chart-track-${track.id}-$index" },
+            contentType = { _, _ -> "chart-track-row" },
+        ) { _, track ->
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)) {
+                DiscoverTrackListItem(
+                    track = track,
+                    onPlay = { onPlayTrackInCollection(track, feed.chartTracks) },
+                    onDownload = { onDownloadTrack(track) },
+                )
+            }
+        }
+    }
+
+    if (isLoading && isFeedEmpty) {
+        item(key = "discover-loading-indicator") {
             Box(
                 modifier =
                     Modifier
@@ -475,11 +536,11 @@ fun DiscoverTopRelatedSection(
                         DiscoverCarouselRow(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = feed.topArtists,
-                                key = { "rel-artist-${it.name}" },
-                                contentType = { "rel-artist-card" },
-                            ) { artist ->
+                                key = { index, artist -> "rel-artist-${artist.name}-$index" },
+                                contentType = { _, _ -> "rel-artist-card" },
+                            ) { _, artist ->
                                 RelatedArtistCard(
                                     artist = artist,
                                     onSelect = { onSelectArtist(artist.name) },
@@ -502,11 +563,11 @@ fun DiscoverTopRelatedSection(
                         DiscoverCarouselRow(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = feed.topAlbums,
-                                key = { "rel-album-${it.artist}|${it.title}" },
-                                contentType = { "rel-album-card" },
-                            ) { album ->
+                                key = { index, album -> "rel-album-${album.artist}|${album.title}-$index" },
+                                contentType = { _, _ -> "rel-album-card" },
+                            ) { _, album ->
                                 RelatedAlbumCard(
                                     album = album,
                                     onSelect = { onSelectAlbum(album) },
@@ -721,7 +782,12 @@ internal fun RelatedAlbumCard(
     isRadioLoading: Boolean = false,
     isAnyRadioLoading: Boolean = false,
     activeDownloads: List<ActiveDownload>? = LocalDiscoverContext.current.activeDownloads,
-    isDownloading: Boolean = activeDownloads?.isAlbumDownloading(album) ?: false,
+    isDownloading: Boolean =
+        if (!LocalDiscoverContext.current.activeDownloadsIndex.isEmpty) {
+            LocalDiscoverContext.current.activeDownloadsIndex.isAlbumDownloading(album)
+        } else {
+            activeDownloads?.isAlbumDownloading(album) ?: false
+        },
     onSwipeAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {

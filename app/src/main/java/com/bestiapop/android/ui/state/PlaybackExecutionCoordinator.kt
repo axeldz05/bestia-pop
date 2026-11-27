@@ -58,6 +58,7 @@ class PlaybackExecutionCoordinator(
     private val isOpenNowPlayingOnPlay: () -> Boolean,
     private val togglePlayPause: () -> Unit,
     private val isPlaying: StateFlow<Boolean>,
+    private val getSongsByArtistKey: () -> Map<String, List<Song>>? = { null },
 ) {
     /** Stable key of the catalog track being previewed inside Add Music (null = no catalog preview). */
     private val _catalogPreviewKey = MutableStateFlow<String?>(null)
@@ -335,7 +336,12 @@ class PlaybackExecutionCoordinator(
 
     /** Returns matched local (non-remote) Song from library index in O(1) time. */
     fun findLocalSongFor(meta: TrackMeta): Song? {
-        val song = TrackMatchKeys.lookupLocalSong(getLocalSongsByMatchKey(), meta)
+        val song =
+            TrackMatchKeys.lookupLocalSong(
+                index = getLocalSongsByMatchKey(),
+                meta = meta,
+                songsByArtistKey = getSongsByArtistKey(),
+            )
         return if (song != null && !song.isRemote) song else null
     }
 

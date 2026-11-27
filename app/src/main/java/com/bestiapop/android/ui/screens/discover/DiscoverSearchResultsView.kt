@@ -15,8 +15,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
@@ -156,11 +156,11 @@ fun DiscoverSearchResultsView(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(
+                    itemsIndexed(
                         items = tracks,
-                        key = { "search-track-${it.id}" },
-                        contentType = { "search-track-item" },
-                    ) { track ->
+                        key = { index, track -> "search-track-${track.id}-$index" },
+                        contentType = { _, _ -> "search-track-item" },
+                    ) { _, track ->
                         val activeDownload = downloadIndex[track]
                         DiscoverTrackListItem(
                             track = track,
@@ -231,11 +231,11 @@ fun DiscoverSearchResultsView(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(
+                    itemsIndexed(
                         items = albums,
-                        key = { "search-album-${it.id.ifEmpty { "${it.artist}|${it.title}" }}" },
-                        contentType = { "search-album-card" },
-                    ) { album ->
+                        key = { index, album -> "search-album-${album.id.ifEmpty { "${album.artist}|${album.title}" }}-$index" },
+                        contentType = { _, _ -> "search-album-card" },
+                    ) { _, album ->
                         DiscoverAlbumCard(
                             album = album,
                             onClick = { onSelectAlbum(album) },
@@ -284,11 +284,11 @@ fun DiscoverSearchResultsView(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(
+                    itemsIndexed(
                         items = playlists,
-                        key = { "search-playlist-${it.id}" },
-                        contentType = { "search-playlist-card" },
-                    ) { playlist ->
+                        key = { index, playlist -> "search-playlist-${playlist.id}-$index" },
+                        contentType = { _, _ -> "search-playlist-card" },
+                    ) { _, playlist ->
                         val subtitle =
                             buildString {
                                 if (playlist.trackCount > 0) {
@@ -318,11 +318,11 @@ fun DiscoverSearchResultsView(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(
+                    itemsIndexed(
                         items = genres,
-                        key = { "search-genre-${it.id}" },
-                        contentType = { "search-genre-card" },
-                    ) { genre ->
+                        key = { index, genre -> "search-genre-${genre.id}-$index" },
+                        contentType = { _, _ -> "search-genre-card" },
+                    ) { _, genre ->
                         Card(
                             onClick = { onSelectGenre(genre) },
                             modifier =

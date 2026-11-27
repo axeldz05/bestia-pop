@@ -55,4 +55,81 @@ class CatalogGenreParseTest {
         assertEquals("Daft Punk", tracks[0].artist)
         assertEquals("3135556", tracks[0].id)
     }
+
+    @Test
+    fun parseDeezerSearchTracks_deduplicatesDuplicateTrackIds() {
+        val data =
+            JSONArray(
+                """
+                [
+                  {
+                    "id": "4392902591",
+                    "title": "Moonlight Shadow",
+                    "duration": 200,
+                    "artist": {"name": "A2O"},
+                    "album": {"title": "Single", "cover_xl": "", "cover_big": ""}
+                  },
+                  {
+                    "id": "4392902591",
+                    "title": "Moonlight Shadow",
+                    "duration": 200,
+                    "artist": {"name": "A2O"},
+                    "album": {"title": "Single", "cover_xl": "", "cover_big": ""}
+                  },
+                  {
+                    "id": "999",
+                    "title": "Other Track",
+                    "duration": 180,
+                    "artist": {"name": "Artist B"},
+                    "album": {"title": "Album B", "cover_xl": "", "cover_big": ""}
+                  }
+                ]
+                """.trimIndent(),
+            )
+        val tracks = MetadataFetcher.parseDeezerSearchTracks(data)
+        assertEquals(listOf("4392902591", "999"), tracks.map { it.id })
+    }
+
+    @Test
+    fun parseItunesSongResults_deduplicatesDuplicateTrackIds() {
+        val results =
+            JSONArray(
+                """
+                [
+                  {"trackId": "101", "trackName": "Song A", "artistName": "Artist A", "collectionName": "Alb A"},
+                  {"trackId": "101", "trackName": "Song A", "artistName": "Artist A", "collectionName": "Alb A"},
+                  {"trackId": "102", "trackName": "Song B", "artistName": "Artist B", "collectionName": "Alb B"}
+                ]
+                """.trimIndent(),
+            )
+        val tracks = MetadataFetcher.parseItunesSongResults(results)
+        assertEquals(listOf("101", "102"), tracks.map { it.id })
+    }
+
+    @Test
+    fun parseDeezerAndItunesAlbums_deduplicatesDuplicateAlbumIds() {
+        val deezerData =
+            JSONArray(
+                """
+                [
+                  {"id": 55, "title": "Alb 1", "artist": {"name": "Art 1"}, "nb_tracks": 10},
+                  {"id": 55, "title": "Alb 1", "artist": {"name": "Art 1"}, "nb_tracks": 10},
+                  {"id": 56, "title": "Alb 2", "artist": {"name": "Art 2"}, "nb_tracks": 8}
+                ]
+                """.trimIndent(),
+            )
+        assertEquals(listOf("55", "56"), MetadataFetcher.parseDeezerAlbums(deezerData).map { it.id })
+
+        val itunesData =
+            JSONArray(
+                """
+                [
+                  {"collectionId": 77, "collectionName": "Alb 1", "artistName": "Art 1", "trackCount": 10},
+                  {"collectionId": 77, "collectionName": "Alb 1", "artistName": "Art 1", "trackCount": 10},
+                  {"collectionId": 78, "collectionName": "Alb 2", "artistName": "Art 2", "trackCount": 8}
+                ]
+                """.trimIndent(),
+            )
+        assertEquals(listOf("77", "78"), MetadataFetcher.parseItunesAlbums(itunesData).map { it.id })
+    }
 }

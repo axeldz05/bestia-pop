@@ -54,6 +54,7 @@ fun LibraryAlbumDetailView(
     val currentSongId by viewModel.currentSongId.collectAsStateWithLifecycle()
     val currentItem by viewModel.currentItem.collectAsStateWithLifecycle()
     val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
+    val libraryLookupVersion by viewModel.libraryLookupVersion.collectAsStateWithLifecycle()
     val isOfflineMode by viewModel.isOfflineMode.collectAsStateWithLifecycle()
     val navigation by viewModel.navigation.collectAsStateWithLifecycle()
     val catalogCollection by viewModel.catalogCollection.collectAsStateWithLifecycle()
@@ -160,22 +161,39 @@ fun LibraryAlbumDetailView(
             null
         }
 
+    val undownloadedMissingCandidates =
+        remember(missingCandidates, libraryLookupVersion) {
+            missingCandidates.filter {
+                viewModel.getTrackLibraryStatus(it.identity) != ItemLibraryStatus.DOWNLOADED
+            }
+        }
     val hasUndownloadedTracks =
-        localSongs.any { it.isRemote } ||
-            missingCandidates.any { viewModel.getTrackLibraryStatus(it.identity) != ItemLibraryStatus.DOWNLOADED }
+        remember(localSongs, undownloadedMissingCandidates) {
+            localSongs.any { it.isRemote } || undownloadedMissingCandidates.isNotEmpty()
+        }
 
     val computedAlbumStatus =
-        when {
-            hasUndownloadedTracks -> {
-                if (localSongs.isNotEmpty()) ItemLibraryStatus.SAVED_REMOTE else ItemLibraryStatus.NOT_IN_LIBRARY
-            }
+        remember(localSongs, hasUndownloadedTracks, albumDisplayName, albumArtist, libraryLookupVersion) {
+            when {
+                hasUndownloadedTracks -> {
+                    if (localSongs.isNotEmpty()) ItemLibraryStatus.SAVED_REMOTE else ItemLibraryStatus.NOT_IN_LIBRARY
+                }
 
-            localSongs.isNotEmpty() -> {
-                ItemLibraryStatus.DOWNLOADED
-            }
+                localSongs.isNotEmpty() -> {
+                    ItemLibraryStatus.DOWNLOADED
+                }
 
-            else -> {
-                viewModel.getAlbumLibraryStatus(albumDisplayName, albumArtist)
+                else -> {
+                    viewModel.getAlbumLibraryStatus(albumDisplayName, albumArtist)
+                }
+            }
+        }
+
+    val trackStatusByCandidateKey =
+        remember(missingCandidates, libraryLookupVersion) {
+            missingCandidates.associate { candidate ->
+                val key = "${candidate.artist}|${candidate.title}|${candidate.trackNumber}"
+                key to viewModel.getTrackLibraryStatus(candidate.identity)
             }
         }
 
@@ -187,12 +205,14 @@ fun LibraryAlbumDetailView(
             localSongs,
             catalogCandidates,
             missingCandidates,
+            undownloadedMissingCandidates,
             actions.songActions,
             albumArtist,
             activeDownloads,
             albumDisplayName,
             hasUndownloadedTracks,
             computedAlbumStatus,
+            trackStatusByCandidateKey,
         ) {
             AlbumDetailActions(
                 onBack = onBack,
@@ -225,10 +245,10 @@ fun LibraryAlbumDetailView(
                 onDownloadAll =
                     if (hasUndownloadedTracks) {
                         {
-                            localSongs.filter { it.isRemote }.forEach { viewModel.downloadSong(it) }
-                            missingCandidates
-                                .filter { viewModel.getTrackLibraryStatus(it.identity) != ItemLibraryStatus.DOWNLOADED }
-                                .forEach { viewModel.downloadCatalogCandidate(it) }
+                            viewModel.downloadMissingAlbumTracks(
+                                localRemoteSongs = localSongs.filter { it.isRemote },
+                                candidates = undownloadedMissingCandidates,
+                            )
                         }
                     } else {
                         null
@@ -237,7 +257,10 @@ fun LibraryAlbumDetailView(
                 songActions = actions.songActions,
                 albumDownloadProgress = activeDownloads.findAlbumDownloadProgress(albumDisplayName, albumArtist),
                 albumStatus = computedAlbumStatus,
-                getTrackStatus = { candidate -> viewModel.getTrackLibraryStatus(candidate.identity) },
+                getTrackStatus = { candidate ->
+                    val key = "${candidate.artist}|${candidate.title}|${candidate.trackNumber}"
+                    trackStatusByCandidateKey[key] ?: ItemLibraryStatus.NOT_IN_LIBRARY
+                },
             )
         }
 

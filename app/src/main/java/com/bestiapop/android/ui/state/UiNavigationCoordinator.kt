@@ -167,7 +167,10 @@ class UiNavigationCoordinator(
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
         if (updateNavigation {
-                it.copy(libraryStack = it.libraryStack.openAlbum(trimmed, fromNestedParent))
+                it.copy(
+                    libraryStack = it.libraryStack.openAlbum(trimmed, fromNestedParent),
+                    activeDetailLayer = ActiveDetailLayer.LIBRARY,
+                )
             }
         ) {
             persistNavSnapshot()
@@ -177,7 +180,13 @@ class UiNavigationCoordinator(
     fun openLibraryArtist(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
-        if (updateNavigation { it.copy(libraryStack = it.libraryStack.openArtist(trimmed)) }) {
+        if (updateNavigation {
+                it.copy(
+                    libraryStack = it.libraryStack.openArtist(trimmed),
+                    activeDetailLayer = ActiveDetailLayer.LIBRARY,
+                )
+            }
+        ) {
             persistNavSnapshot()
         }
     }
@@ -185,7 +194,13 @@ class UiNavigationCoordinator(
     fun openLibraryGenre(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
-        if (updateNavigation { it.copy(libraryStack = it.libraryStack.openGenre(trimmed)) }) {
+        if (updateNavigation {
+                it.copy(
+                    libraryStack = it.libraryStack.openGenre(trimmed),
+                    activeDetailLayer = ActiveDetailLayer.LIBRARY,
+                )
+            }
+        ) {
             persistNavSnapshot()
         }
     }
@@ -226,6 +241,28 @@ class UiNavigationCoordinator(
         }
     }
 
+    fun setActiveDetailLayer(layer: ActiveDetailLayer) {
+        updateNavigation { it.copy(activeDetailLayer = layer) }
+    }
+
+    fun clearLibraryNavigation() {
+        val didUpdate =
+            updateNavigation { state ->
+                val clearedPlaylist =
+                    if (state.playlistDetail is PlaylistDetailNav.Local) {
+                        PlaylistDetailNav.None
+                    } else {
+                        state.playlistDetail
+                    }
+                state.copy(
+                    libraryStack = LibraryBrowseStack.EMPTY,
+                    playlistDetail = clearedPlaylist,
+                    activeDetailLayer = ActiveDetailLayer.DISCOVER,
+                )
+            }
+        if (didUpdate) persistNavSnapshot()
+    }
+
     fun openLocalPlaylist(id: Long) {
         onCloseDiscoverSessionUi()
         onClearSearchQuery()
@@ -237,6 +274,7 @@ class UiNavigationCoordinator(
                 libraryBrowseFilter = LibraryBrowseFilter.PLAYLISTS,
                 libraryStack = LibraryBrowseStack(),
                 playlistDetail = PlaylistDetailNav.Local(id),
+                activeDetailLayer = ActiveDetailLayer.LIBRARY,
             )
         }
         persistNavSnapshot()
@@ -244,14 +282,24 @@ class UiNavigationCoordinator(
 
     fun openListenBrainzPlaylistDetail(mbid: String) {
         onCloseDiscoverSessionUi()
-        updateNavigation { it.copy(playlistDetail = PlaylistDetailNav.ListenBrainz(mbid)) }
+        updateNavigation {
+            it.copy(
+                playlistDetail = PlaylistDetailNav.ListenBrainz(mbid),
+                activeDetailLayer = ActiveDetailLayer.DISCOVER,
+            )
+        }
         persistNavSnapshot()
         onOpenListenBrainzPlaylist(mbid)
     }
 
     fun openCfRecommendationsDetail() {
         onCloseDiscoverSessionUi()
-        updateNavigation { it.copy(playlistDetail = PlaylistDetailNav.CfRecommendations) }
+        updateNavigation {
+            it.copy(
+                playlistDetail = PlaylistDetailNav.CfRecommendations,
+                activeDetailLayer = ActiveDetailLayer.DISCOVER,
+            )
+        }
         persistNavSnapshot()
         onOpenCfRecommendations()
     }

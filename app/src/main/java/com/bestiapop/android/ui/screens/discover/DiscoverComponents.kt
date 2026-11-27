@@ -53,6 +53,7 @@ import com.bestiapop.android.data.model.CatalogAlbum
 import com.bestiapop.android.data.model.OnlineCatalogTrack
 import com.bestiapop.android.data.model.TrackMeta
 import com.bestiapop.android.data.preferences.SubmenuSwipeAction
+import com.bestiapop.android.ui.components.ActiveDownloadsUiIndex
 import com.bestiapop.android.ui.components.ArtworkThumbnail
 import com.bestiapop.android.ui.components.CircleActionBox
 import com.bestiapop.android.ui.components.DownloadStateTrailing
@@ -87,6 +88,7 @@ data class DiscoverSwipeActions(
 data class DiscoverContext(
     val swipeActions: DiscoverSwipeActions = DiscoverSwipeActions(),
     val activeDownloads: List<ActiveDownload> = emptyList(),
+    val activeDownloadsIndex: ActiveDownloadsUiIndex = ActiveDownloadsUiIndex.EMPTY,
     val getTrackStatus: (TrackMeta) -> ItemLibraryStatus = { ItemLibraryStatus.NOT_IN_LIBRARY },
     val getAlbumStatus: (String, String) -> ItemLibraryStatus = { _, _ -> ItemLibraryStatus.NOT_IN_LIBRARY },
     val onNotifyStatus: ((String) -> Unit)? = null,
@@ -538,7 +540,12 @@ fun DiscoverAlbumCard(
     onSave: () -> Unit,
     status: ItemLibraryStatus = LocalDiscoverContext.current.getAlbumStatus(album),
     activeDownloads: List<ActiveDownload>? = LocalDiscoverContext.current.activeDownloads,
-    isDownloading: Boolean = activeDownloads?.isAlbumDownloading(album) ?: false,
+    isDownloading: Boolean =
+        if (!LocalDiscoverContext.current.activeDownloadsIndex.isEmpty) {
+            LocalDiscoverContext.current.activeDownloadsIndex.isAlbumDownloading(album)
+        } else {
+            activeDownloads?.isAlbumDownloading(album) ?: false
+        },
     onNotifyStatus: ((String) -> Unit)? = LocalDiscoverContext.current.onNotifyStatus,
     onAlreadySaved: () -> Unit = {
         status.albumMessage.takeIf { it.isNotBlank() }?.let { onNotifyStatus?.invoke(it) }

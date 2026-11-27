@@ -194,8 +194,38 @@ fun PreviewPlayPauseButton(
  */
 class ActiveDownloadsUiIndex internal constructor(
     private val keyMap: Map<String, ActiveDownload>,
+    private val activeAlbumProgressByKey: Map<String, ActiveAlbumDownloadProgress> = emptyMap(),
+    private val activeDownloadsSnapshot: List<ActiveDownload> = emptyList(),
 ) {
     val isEmpty: Boolean get() = keyMap.isEmpty()
+
+    /** O(1) album-level progress lookup using precomputed album/artist buckets. */
+    fun findAlbumProgress(
+        albumTitle: String,
+        artistName: String = "",
+    ): ActiveAlbumDownloadProgress {
+        if (activeDownloadsSnapshot.isEmpty() || albumTitle.isBlank()) return ActiveAlbumDownloadProgress()
+        val normAlbum = TrackMatchKeys.normalize(albumTitle)
+        if (normAlbum.isEmpty()) return ActiveAlbumDownloadProgress()
+        val normArtist = TrackMatchKeys.normalize(artistName)
+        if (normArtist.isNotEmpty()) {
+            activeAlbumProgressByKey["$normAlbum|$normArtist"]?.let { return it }
+        }
+        return if (normArtist.isEmpty()) {
+            activeAlbumProgressByKey[normAlbum] ?: ActiveAlbumDownloadProgress()
+        } else {
+            activeDownloadsSnapshot.findAlbumDownloadProgress(albumTitle, artistName)
+        }
+    }
+
+    fun isAlbumDownloading(
+        albumTitle: String,
+        artistName: String = "",
+    ): Boolean = findAlbumProgress(albumTitle, artistName).isActive
+
+    fun isAlbumDownloading(album: CatalogAlbum): Boolean = isAlbumDownloading(album.title, album.artist)
+
+    fun isAlbumDownloading(album: RelatedAlbumItem): Boolean = isAlbumDownloading(album.title, album.artist)
 
     /** Level 2: O(1) download lookup using unified [TrackMeta] container without decompression. */
     operator fun get(meta: TrackMeta): ActiveDownload? {
@@ -270,7 +300,58 @@ fun List<ActiveDownload>.buildUiIndex(): ActiveDownloadsUiIndex {
             }
         }
     }
-    return ActiveDownloadsUiIndex(map)
+    val albumBuckets = HashMap<String, MutableList<ActiveDownload>>(size * 2)
+    for (download in this) {
+        val dAlbum = TrackMatchKeys.normalize(download.album)
+        if (dAlbum.isEmpty()) continue
+        albumBuckets.getOrPut(dAlbum) { ArrayList(4) }.add(download)
+        val dArtist = TrackMatchKeys.normalize(download.artist)
+        if (dArtist.isNotEmpty()) {
+            albumBuckets.getOrPut("$dAlbum|$dArtist") { ArrayList(4) }.add(download)
+        }
+    }
+    val albumProgress = HashMap<String, ActiveAlbumDownloadProgress>(albumBuckets.size)
+    for ((bucketKey, matching) in albumBuckets) {
+        albumProgress[bucketKey] = aggregateAlbumProgress(matching)
+    }
+    return ActiveDownloadsUiIndex(map, albumProgress, this)
+}
+
+private fun aggregateAlbumProgress(matching: List<ActiveDownload>): ActiveAlbumDownloadProgress {
+    if (matching.isEmpty()) return ActiveAlbumDownloadProgress()
+    var downloadingCount = 0
+    var queuedCount = 0
+    var successCount = 0
+    var percentSum = 0
+    for (d in matching) {
+        when (d.state) {
+            CandidateDownloadState.DOWNLOADING -> {
+                downloadingCount++
+                percentSum += d.progressPercent
+            }
+
+            CandidateDownloadState.QUEUED -> {
+                queuedCount++
+            }
+
+            CandidateDownloadState.SUCCESS -> {
+                successCount++
+            }
+
+            else -> {
+                Unit
+            }
+        }
+    }
+    val avgPercent = if (downloadingCount > 0) percentSum / downloadingCount else 0
+    return ActiveAlbumDownloadProgress(
+        isDownloading = downloadingCount > 0,
+        isQueued = queuedCount > 0,
+        activeCount = downloadingCount + queuedCount,
+        completedCount = successCount,
+        totalCount = matching.size,
+        progressPercent = avgPercent,
+    )
 }
 
 /** L1 UI lookup by artist+title (claim ownership remains in ProcessDownloadCoordinator). */
@@ -323,23 +404,7 @@ fun List<ActiveDownload>.findAlbumDownloadProgress(
                 )
         }
     if (matching.isEmpty()) return ActiveAlbumDownloadProgress()
-    val downloading = matching.filter { it.state == CandidateDownloadState.DOWNLOADING }
-    val queued = matching.filter { it.state == CandidateDownloadState.QUEUED }
-    val success = matching.filter { it.state == CandidateDownloadState.SUCCESS }
-    val avgPercent =
-        if (downloading.isNotEmpty()) {
-            downloading.map { it.progressPercent }.average().toInt()
-        } else {
-            0
-        }
-    return ActiveAlbumDownloadProgress(
-        isDownloading = downloading.isNotEmpty(),
-        isQueued = queued.isNotEmpty(),
-        activeCount = downloading.size + queued.size,
-        completedCount = success.size,
-        totalCount = matching.size,
-        progressPercent = avgPercent,
-    )
+    return aggregateAlbumProgress(matching)
 }
 
 /** Level 1: Query download progress across active transfers using precomputed match keys. */
@@ -349,24 +414,7 @@ fun List<ActiveDownload>.findTracksDownloadProgress(matchKeys: Set<String>): Act
         filter { d ->
             TrackMatchKeys.candidateMatchKeys(d.artist, d.title).any { it in matchKeys }
         }
-    if (matching.isEmpty()) return ActiveAlbumDownloadProgress()
-    val downloading = matching.filter { it.state == CandidateDownloadState.DOWNLOADING }
-    val queued = matching.filter { it.state == CandidateDownloadState.QUEUED }
-    val success = matching.filter { it.state == CandidateDownloadState.SUCCESS }
-    val avgPercent =
-        if (downloading.isNotEmpty()) {
-            downloading.map { it.progressPercent }.average().toInt()
-        } else {
-            0
-        }
-    return ActiveAlbumDownloadProgress(
-        isDownloading = downloading.isNotEmpty(),
-        isQueued = queued.isNotEmpty(),
-        activeCount = downloading.size + queued.size,
-        completedCount = success.size,
-        totalCount = matching.size,
-        progressPercent = avgPercent,
-    )
+    return aggregateAlbumProgress(matching)
 }
 
 /** Level 1: Query download progress across active transfers for a given list of tracks. */

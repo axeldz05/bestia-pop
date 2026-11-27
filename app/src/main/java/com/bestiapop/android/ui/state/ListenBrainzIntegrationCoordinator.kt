@@ -3,26 +3,38 @@ package com.bestiapop.android.ui.state
 import com.bestiapop.android.data.listenbrainz.LbApiResult
 import com.bestiapop.android.data.listenbrainz.MatchedLbPlaylist
 import com.bestiapop.android.data.listenbrainz.rematchLocals
+import com.bestiapop.android.data.listenbrainz.unmatchedCatalogTracks
 import com.bestiapop.android.data.listenbrainz.withArtwork
 import com.bestiapop.android.data.model.DownloadMessages
 import com.bestiapop.android.data.model.OnlineCatalogTrack
 import com.bestiapop.android.data.model.PlaylistPendingTrack
 import com.bestiapop.android.data.model.Song
+import com.bestiapop.android.data.model.firstArtworkUri
+import com.bestiapop.android.data.model.isRemote
+import com.bestiapop.android.data.model.toIdentity
 import com.bestiapop.android.data.network.ListenBrainzClient
 import com.bestiapop.android.data.network.MetadataFetcher
 import com.bestiapop.android.data.preferences.ListenBrainzPreferencesRepository
 import com.bestiapop.android.domain.repository.IMusicRepository
+import com.bestiapop.android.domain.usecase.ClonePlaylistUseCase
+import com.bestiapop.android.domain.usecase.ClonedPlaylistOutcome
 import com.bestiapop.android.domain.usecase.ImportListenBrainzPlaylistUseCase
 import com.bestiapop.android.domain.usecase.MatchListenBrainzTracksUseCase
 import com.bestiapop.android.service.PlaybackRuntime
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 /**
  * Coordinates ListenBrainz account actions, token validation, settings mutations,
@@ -43,6 +55,7 @@ class ListenBrainzIntegrationCoordinator(
     val tokenValidation: StateFlow<LoadableUiState<String?>> = _tokenValidation.asStateFlow()
 
     private val matchListenBrainzTracksUseCase = MatchListenBrainzTracksUseCase()
+    private val clonePlaylistUseCase = ClonePlaylistUseCase(repository)
     private val importListenBrainzPlaylistUseCase = ImportListenBrainzPlaylistUseCase(repository)
 
     private val _lbPlaylistDetail = MutableStateFlow(LoadableUiState<MatchedLbPlaylist?>(null))
@@ -190,24 +203,39 @@ class ListenBrainzIntegrationCoordinator(
                 .isNullOrBlank()
         if (tracksMissingArt.isEmpty() && !coverMissing) return
 
-        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            kotlinx.coroutines.coroutineScope {
-                tracksMissingArt.forEach { track ->
-                    launch {
-                        val art = MetadataFetcher.fetchTrackArtwork(track.identity)
-                        if (!art.isNullOrBlank()) {
-                            _lbPlaylistDetail.update { state ->
-                                val cur = state.data ?: return@update state
-                                if (cur.detail.summary.mbid != mbid) return@update state
-                                val updatedMatches = cur.matches.withArtwork(track.identity.artist, track.identity.title, art)
-                                val updatedCover = cur.detail.summary.coverUrl ?: art
-                                cur
-                                    .copy(
-                                        detail = cur.detail.copy(summary = cur.detail.summary.copy(coverUrl = updatedCover)),
-                                        matches = updatedMatches,
-                                    ).let { state.copy(data = it) }
-                            }
+        scope.launch(Dispatchers.IO) {
+            val semaphore = Semaphore(4)
+            for (batch in tracksMissingArt.chunked(6)) {
+                val updates =
+                    coroutineScope {
+                        batch
+                            .map { track ->
+                                async {
+                                    semaphore.withPermit {
+                                        val art = MetadataFetcher.fetchTrackArtwork(track.identity)
+                                        if (!art.isNullOrBlank()) track.identity to art else null
+                                    }
+                                }
+                            }.awaitAll()
+                            .filterNotNull()
+                    }
+                if (updates.isNotEmpty()) {
+                    _lbPlaylistDetail.update { state ->
+                        val cur = state.data ?: return@update state
+                        if (cur.detail.summary.mbid != mbid) return@update state
+                        var updatedMatches = cur.matches
+                        var updatedCover = cur.detail.summary.coverUrl
+                        for ((identity, art) in updates) {
+                            updatedMatches = updatedMatches.withArtwork(identity.artist, identity.title, art)
+                            if (updatedCover.isNullOrBlank()) updatedCover = art
                         }
+                        state.copy(
+                            data =
+                                cur.copy(
+                                    detail = cur.detail.copy(summary = cur.detail.summary.copy(coverUrl = updatedCover)),
+                                    matches = updatedMatches,
+                                ),
+                        )
                     }
                 }
             }
@@ -218,65 +246,163 @@ class ListenBrainzIntegrationCoordinator(
         _lbPlaylistDetail.update { it.idle(data = null) }
     }
 
-    /** Saves matched locals + unmatched as pending metadata (no download yet). */
+    /** Saves matched locals + unmatched as pending metadata (cloning or reusing existing local copy). */
     fun saveListenBrainzPlaylistAsLocal(onCreated: ((Long) -> Unit)? = null) {
         val matched = _lbPlaylistDetail.value.data ?: return
         if (matched.matchedCount == 0 && matched.streamCount == 0) return
-        scope.launch {
-            val playlistId =
-                importListenBrainzPlaylistUseCase.createLocalFromMatched(matched)
-                    ?: return@launch
-            toastPlaylistSaved(matched.matchedCount, matched.streamCount)
-            onCreated?.invoke(playlistId)
+        launchSaveClonedPlaylist(onCreated) {
+            importListenBrainzPlaylistUseCase.cloneOrReuseFromMatched(matched)
         }
     }
 
     /**
-     * Creates a local playlist with matched + pending metadata, then enqueues unmatched
-     * downloads via catalog coordinator.
+     * Checks whether this LB playlist is already cloned locally (or clones it first),
+     * then enqueues any missing/pending downloads into that local playlist.
      */
     fun importListenBrainzPlaylistWithDownloads(onCreated: ((Long) -> Unit)? = null) {
         val matched = _lbPlaylistDetail.value.data ?: return
         val unmatched = importListenBrainzPlaylistUseCase.unmatchedCatalogTracks(matched)
         if (unmatched.isEmpty() && matched.matchedCount == 0) return
+        launchCloneAndDownloadPlaylist(unmatched = unmatched, onCreated = onCreated) {
+            importListenBrainzPlaylistUseCase.cloneOrReuseFromMatched(
+                matched = matched,
+                allowEmpty = unmatched.isNotEmpty(),
+            )
+        }
+    }
 
+    /** Clones (or reuses existing) CF recommendations as a local playlist. */
+    fun saveCfRecommendationsAsLocal(onCreated: ((Long) -> Unit)? = null) {
+        val matched = discoverFeedCoordinator.cfRecommendations.value.data ?: return
+        if (matched.matchedCount == 0 && matched.streamCount == 0) return
+        val cover = matched.matches.firstArtworkUri()
+        launchSaveClonedPlaylist(onCreated) {
+            clonePlaylistUseCase.cloneOrReusePlayables(
+                name = CF_RECOMMENDATIONS_PLAYLIST_TITLE,
+                items = matched.toPlayableItems(),
+                description = "Recomendaciones ListenBrainz CF",
+                coverUri = cover,
+            )
+        }
+    }
+
+    /** Clones or reuses CF recommendations playlist and downloads pending tracks in a tracked batch. */
+    fun downloadCfRecommendations(onCreated: ((Long) -> Unit)? = null) {
+        val matched = discoverFeedCoordinator.cfRecommendations.value.data ?: return
+        val unmatched = matched.matches.unmatchedCatalogTracks()
+        if (unmatched.isEmpty() && matched.matchedCount == 0) return
+        val cover = matched.matches.firstArtworkUri()
+        launchCloneAndDownloadPlaylist(unmatched = unmatched, onCreated = onCreated) {
+            clonePlaylistUseCase.cloneOrReusePlayables(
+                name = CF_RECOMMENDATIONS_PLAYLIST_TITLE,
+                items = matched.toPlayableItems(),
+                description = "Recomendaciones ListenBrainz CF",
+                coverUri = cover,
+                allowEmpty = unmatched.isNotEmpty(),
+            )
+        }
+    }
+
+    private fun launchSaveClonedPlaylist(
+        onCreated: ((Long) -> Unit)?,
+        clone: suspend () -> ClonedPlaylistOutcome?,
+    ) {
         scope.launch {
-            val playlistId =
-                importListenBrainzPlaylistUseCase.createLocalFromMatched(
-                    matched = matched,
-                    allowEmpty = unmatched.isNotEmpty(),
-                ) ?: return@launch
+            val outcome = clone() ?: return@launch
+            if (outcome.alreadyExisted) {
+                toast("Playlist ya guardada en biblioteca")
+            } else {
+                toastPlaylistSaved(outcome.matchedLocalCount, outcome.pendingCount)
+                if (outcome.pendingCount > 0) {
+                    launch(Dispatchers.IO) {
+                        repository.enrichPlaylistPendingArtworks(outcome.playlistId)
+                    }
+                }
+            }
+            onCreated?.invoke(outcome.playlistId)
+        }
+    }
 
-            onCreated?.invoke(playlistId)
+    private fun launchCloneAndDownloadPlaylist(
+        unmatched: List<OnlineCatalogTrack>,
+        onCreated: ((Long) -> Unit)?,
+        clone: suspend () -> ClonedPlaylistOutcome?,
+    ) {
+        scope.launch {
+            val outcome = clone() ?: return@launch
+            if (!outcome.alreadyExisted && outcome.pendingCount > 0) {
+                launch(Dispatchers.IO) {
+                    repository.enrichPlaylistPendingArtworks(outcome.playlistId)
+                }
+            }
 
-            if (unmatched.isEmpty()) {
-                toastPlaylistSaved(matched.matchedCount, 0)
+            val tracksToDownload =
+                if (outcome.alreadyExisted) {
+                    val pending = repository.getPlaylistPendingTracks(outcome.playlistId)
+                    if (pending.isNotEmpty()) {
+                        pending.map { it.toOnlineCatalogTrack() }
+                    } else if (outcome.matchedLocalCount > 0) {
+                        emptyList()
+                    } else {
+                        unmatched
+                    }
+                } else {
+                    unmatched
+                }
+
+            onCreated?.invoke(outcome.playlistId)
+
+            if (tracksToDownload.isEmpty()) {
+                if (outcome.alreadyExisted) {
+                    toast(DownloadMessages.noPendingTracks)
+                } else {
+                    toastPlaylistSaved(outcome.matchedLocalCount, 0)
+                }
                 return@launch
             }
 
             enqueuePendingDownloads(
-                playlistId,
-                unmatched,
+                outcome.playlistId,
+                tracksToDownload,
                 true,
             )
         }
     }
 
-    /** Downloads pending metadata tracks for an already-saved local playlist. */
+    /** Downloads pending metadata tracks (and remote songs) for an already-saved local playlist. */
     fun downloadPlaylistPendingTracks(playlistId: Long) {
         if (playlistId <= 0L) return
         scope.launch {
-            val pending = repository.getPlaylistPendingTracksFlow(playlistId).first()
-            if (pending.isEmpty()) {
+            repository.rematchPlaylistPendingTracks(playlistId)
+            val pending = repository.getPlaylistPendingTracks(playlistId)
+            val remoteSongs =
+                repository
+                    .getPlaylistSongsOrdered(playlistId)
+                    .filter { it.isRemote }
+            val tracks =
+                pending.map { it.toOnlineCatalogTrack() } +
+                    remoteSongs.map { song ->
+                        OnlineCatalogTrack(
+                            identity = song.toIdentity(),
+                            id = song.uriString,
+                            audioUrl = song.uriString,
+                            provider = "YouTube",
+                        )
+                    }
+            if (tracks.isEmpty()) {
                 toast(DownloadMessages.noPendingTracks)
                 return@launch
             }
             enqueuePendingDownloads(
                 playlistId,
-                pending.map { it.toOnlineCatalogTrack() },
+                tracks,
                 true,
             )
         }
+    }
+
+    companion object {
+        const val CF_RECOMMENDATIONS_PLAYLIST_TITLE = "Recomendados para vos"
     }
 
     suspend fun rematchDiscoverAfterLibraryChange(extraSong: Song? = null) {

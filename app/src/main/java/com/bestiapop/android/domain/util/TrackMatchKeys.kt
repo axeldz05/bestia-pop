@@ -699,6 +699,7 @@ object TrackMatchKeys {
         index: Map<String, Song>,
         meta: TrackMeta,
         allowRemote: Boolean = false,
+        songsByArtistKey: Map<String, List<Song>>? = null,
     ): Song? {
         var remoteFallback: Song? = null
         for (candidate in candidateMatchKeys(meta)) {
@@ -715,6 +716,23 @@ object TrackMatchKeys {
             val transArtist = normalize(NaturalTextOrder.transliterateToLatin(meta.artist))
             val aliases = MetadataSplitter.artistAliases(meta.artist).map { normalize(it) }
 
+            val candidateSongs: Iterable<Song> =
+                if (songsByArtistKey != null) {
+                    val bucketKeys = LinkedHashSet<String>()
+                    bucketKeys.add(MetadataSplitter.artistIdentityKey(meta.artist))
+                    for (alias in MetadataSplitter.artistAliases(meta.artist)) {
+                        bucketKeys.add(MetadataSplitter.artistIdentityKey(alias))
+                    }
+                    bucketKeys.flatMap { key -> songsByArtistKey[key].orEmpty() }
+                } else {
+                    index.values
+                }
+
+            // Short-circuit immediately when an indexed artist has zero matching local songs
+            if (songsByArtistKey != null && !candidateSongs.iterator().hasNext()) {
+                return remoteFallback
+            }
+
             fun artistMatches(song: Song): Boolean {
                 val sNorm = normalize(song.artist)
                 if (sNorm == normArtist || (transArtist.isNotEmpty() && sNorm == transArtist)) return true
@@ -729,9 +747,9 @@ object TrackMatchKeys {
             val transMeta = normalize(NaturalTextOrder.transliterateToLatin(meta.title))
             val foldedMeta = foldRomajiVowels(transMeta).replace(" ", "")
 
-            val seenSongIds = HashSet<Long>(index.size)
+            val seenSongIds = HashSet<Long>(if (songsByArtistKey != null) 16 else index.size)
 
-            for (song in index.values) {
+            for (song in candidateSongs) {
                 if ((!allowRemote && song.isRemote) || !seenSongIds.add(song.id)) continue
                 if (!artistMatches(song)) continue
 

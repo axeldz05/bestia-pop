@@ -265,4 +265,49 @@ class SubmenuActionCoordinatorTest {
         assertEquals(playable, playedItems?.first())
         assertEquals("Se reproducirá a continuación", toastMessage)
     }
+
+    @Test
+    fun executeForTrack_addToPlaylist_whenRemote_invokesPendingCallback() {
+        var addedPending: TrackMeta? = null
+        val coordinator = createCoordinator()
+        val meta =
+            TrackIdentity(
+                title = "Remote Hit",
+                artist = "Streaming Artist",
+                album = "Streaming Album",
+            )
+
+        coordinator.executeForTrack(
+            action = SubmenuSwipeAction.ADD_TO_PLAYLIST,
+            track = meta,
+            onAddToPlaylist = {},
+            onAddPendingToPlaylist = { addedPending = it },
+        )
+
+        assertEquals("Remote Hit", addedPending?.title)
+        assertEquals("Streaming Artist", addedPending?.artist)
+    }
+
+    @Test
+    fun executeForArtist_matchesCollaborationsUsingSplitArtists() {
+        var enqueuedItems: List<PlayableItem>? = null
+        val collabSong =
+            Song(
+                id = 77L,
+                uriString = "file:///collab.mp3",
+                title = "Get Lucky",
+                artist = "Daft Punk feat. Pharrell Williams",
+                album = "RAM",
+            )
+        val coordinator =
+            createCoordinator(
+                getLibrarySongs = { listOf(collabSong) },
+                addPlayableBatch = { enqueuedItems = it },
+            )
+
+        coordinator.executeForArtist(SubmenuSwipeAction.ENQUEUE_ALL, "Daft Punk")
+
+        assertEquals(1, enqueuedItems?.size)
+        assertEquals("Get Lucky", enqueuedItems?.first()?.title)
+    }
 }

@@ -85,6 +85,7 @@ internal fun DiscoverArtistDetailSection(
         initialAppearedOn = appearedOn,
         initialTopTracks = candidates,
         isLoading = isLoading,
+        fetchOnlineWhenEmpty = false,
     )
 }
 
@@ -201,6 +202,7 @@ fun DiscoverArtistDetailView(
         localAlbums = localAlbums,
         onlineAlbums = albums,
         onlineTopTracks = candidates,
+        localSongs = localSongs,
         currentItem = currentItem,
         activeDownloads = discoverContext.activeDownloads,
         isLoading = isLoading,

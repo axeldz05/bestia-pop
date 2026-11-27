@@ -16,6 +16,7 @@ import com.bestiapop.android.data.util.CrashReporter
 import com.bestiapop.android.data.util.PlaybackDiagnostics
 import com.bestiapop.android.domain.radio.RadioEngine
 import com.bestiapop.android.domain.radio.createBestiaPopRadioEngine
+import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.service.IdentifyExecutionLauncher
 import com.bestiapop.android.service.OnlineDownloadServiceLauncher
 import com.bestiapop.android.service.PlaybackRuntime
@@ -47,21 +48,25 @@ class BestiaPopApplication :
             scope = processScope,
             onPlaylistTargetCompleted = { target, song ->
                 val pendingTracks = musicRepository.getPlaylistPendingTracks(target.playlistId)
-                val pendingPosition =
-                    pendingTracks
-                        .firstOrNull {
-                            it.artist.equals(target.identity.artist, ignoreCase = true) &&
-                                it.title.equals(target.identity.title, ignoreCase = true)
-                        }?.position
-                if (pendingPosition != null) {
-                    musicRepository.addSongToPlaylist(target.playlistId, song.id, position = pendingPosition)
-                } else {
-                    musicRepository.addSongToPlaylist(target.playlistId, song.id)
+                val targetKeys =
+                    (TrackMatchKeys.candidateMatchKeys(target.identity) + TrackMatchKeys.candidateMatchKeys(song)).toSet()
+                val matchedPending =
+                    pendingTracks.firstOrNull { pending ->
+                        TrackMatchKeys.candidateMatchKeys(pending).any { it in targetKeys }
+                    }
+                val existingSongIds =
+                    musicRepository.getPlaylistSongsOrdered(target.playlistId).mapTo(HashSet()) { it.id }
+                if (song.id !in existingSongIds) {
+                    if (matchedPending != null) {
+                        musicRepository.addSongToPlaylist(target.playlistId, song.id, position = matchedPending.position)
+                    } else {
+                        musicRepository.addSongToPlaylist(target.playlistId, song.id)
+                    }
                 }
                 musicRepository.removePlaylistPendingTrack(
                     playlistId = target.playlistId,
-                    artist = target.identity.artist,
-                    title = target.identity.title,
+                    artist = matchedPending?.artist ?: target.identity.artist,
+                    title = matchedPending?.title ?: target.identity.title,
                 )
             },
         )

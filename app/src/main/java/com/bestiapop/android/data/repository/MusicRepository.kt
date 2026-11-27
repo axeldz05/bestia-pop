@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
 import com.bestiapop.android.data.db.AppDatabase
+import com.bestiapop.android.data.db.ArtistEntity
 import com.bestiapop.android.data.model.AlbumOverride
 import com.bestiapop.android.data.model.CatalogAlbum
 import com.bestiapop.android.data.model.CatalogTrackCandidate
@@ -439,6 +440,43 @@ class MusicRepository private constructor(
 
     override suspend fun enrichPlaylistPendingArtworks(playlistId: Long) =
         playlistRepositoryOperator.enrichPlaylistPendingArtworks(playlistId)
+
+    override suspend fun rematchPlaylistPendingTracks(playlistId: Long) =
+        playlistRepositoryOperator.rematchPlaylistPendingTracks(playlistId)
+
+    override suspend fun getPersistedArtistPhotos(): Map<String, String> =
+        withContext(Dispatchers.IO) {
+            val result = LinkedHashMap<String, String>()
+            for (artist in musicDao.getAllArtists()) {
+                val photo = artist.photoUri?.takeIf { it.isNotBlank() } ?: continue
+                result[artist.normalizedName] = photo
+                result[artist.name] = photo
+            }
+            result
+        }
+
+    override suspend fun saveArtistPhotoUri(
+        artistName: String,
+        photoUri: String,
+    ) = withContext(Dispatchers.IO) {
+        val cleanName = artistName.trim()
+        val cleanPhoto = photoUri.trim()
+        if (cleanName.isEmpty() || cleanPhoto.isEmpty()) return@withContext
+        val norm = MetadataSplitter.artistIdentityKey(cleanName)
+        if (norm.isBlank()) return@withContext
+        val existing = musicDao.getArtistByNormalizedName(norm)
+        if (existing != null) {
+            musicDao.setArtistPhotoUri(norm, cleanPhoto)
+        } else {
+            musicDao.insertArtist(
+                ArtistEntity(
+                    name = cleanName,
+                    normalizedName = norm,
+                    photoUri = cleanPhoto,
+                ),
+            )
+        }
+    }
 
     // Songs library queries & CRUD
     override suspend fun getAllSongsSync(): List<Song> =

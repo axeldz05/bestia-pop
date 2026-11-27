@@ -136,6 +136,8 @@ import com.bestiapop.android.domain.util.IdentifyAlbumGroup
 import com.bestiapop.android.domain.util.IdentifyCatalogQuery
 import com.bestiapop.android.domain.util.IdentifyRanking
 import com.bestiapop.android.domain.util.KnownAlbumMatch
+import com.bestiapop.android.domain.util.MetadataSplitter
+import com.bestiapop.android.domain.util.NaturalTextOrder
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.domain.util.albumArtistKey
 import com.bestiapop.android.domain.util.albumGroupKey
@@ -143,6 +145,7 @@ import com.bestiapop.android.domain.util.albumIdentityKey
 import com.bestiapop.android.domain.util.albumNamesMatch
 import com.bestiapop.android.domain.util.assignUniqueKnownAlbumMatches
 import com.bestiapop.android.domain.util.clusterIdentifyAlbumGroups
+import com.bestiapop.android.domain.util.deduplicateLocalOverRemote
 import com.bestiapop.android.domain.util.findAlbumMergeTarget
 import com.bestiapop.android.domain.util.findMatchingAlbum
 import com.bestiapop.android.domain.util.gapApplyFields
@@ -157,6 +160,7 @@ import com.bestiapop.android.service.ProcessDownloadRequest
 import com.bestiapop.android.service.ProcessIdentifyEvent
 import com.bestiapop.android.service.WebServerService
 import com.bestiapop.android.ui.identify.IdentifyReviewCoordinator
+import com.bestiapop.android.ui.state.ActiveDetailLayer
 import com.bestiapop.android.ui.state.AudioVolumeCoordinator
 import com.bestiapop.android.ui.state.CatalogCollectionKind
 import com.bestiapop.android.ui.state.CatalogCollectionUiState
@@ -247,7 +251,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -428,12 +434,16 @@ class MusicPlayerViewModel(
     val identifySetup: StateFlow<IdentifySetupState?> = identifyCoordinator.identifySetup
 
     private data class LibraryLookupIndex(
+        val version: Int = 0,
         val localSongsByMatchKey: Map<String, Song> = emptyMap(),
         val allSongsByMatchKey: Map<String, Song> = emptyMap(),
         val allSongsById: Map<Long, Song> = emptyMap(),
         val albumStatusByArtistAndAlbum: Map<String, ItemLibraryStatus> = emptyMap(),
         val albumStatusByTitle: Map<String, ItemLibraryStatus> = emptyMap(),
+        val songsByArtistKey: Map<String, List<Song>> = emptyMap(),
     )
+
+    private val libraryIndexSeq = AtomicInteger(0)
 
     private val libraryLookupIndex: StateFlow<LibraryLookupIndex> =
         rawSongs
@@ -447,6 +457,35 @@ class MusicPlayerViewModel(
                 val albumCapacity = (songs.size * 2).coerceAtLeast(16)
                 val albumStatusByArtistAndAlbum = HashMap<String, ItemLibraryStatus>(albumCapacity)
                 val albumStatusByTitle = HashMap<String, ItemLibraryStatus>(albumCapacity)
+                val byArtistKey = HashMap<String, MutableList<Song>>(songs.size.coerceAtLeast(16))
+                val catalogSongs = songs.filter { !it.isStreamHistory }.deduplicateLocalOverRemote()
+                val candidateArtists =
+                    MetadataSplitter.buildCandidateArtists(
+                        catalogSongs,
+                        { it.artist },
+                        IdentifyRanking::isPlaceholderArtist,
+                    )
+
+                for (song in catalogSongs) {
+                    val tokens = MetadataSplitter.splitArtists(song.artist, candidateArtists)
+                    val songBucketKeys = LinkedHashSet<String>()
+                    val rawKey = MetadataSplitter.artistIdentityKey(song.artist)
+                    if (rawKey.isNotBlank()) songBucketKeys.add(rawKey)
+                    for (token in tokens) {
+                        val tokenKey = MetadataSplitter.artistIdentityKey(token)
+                        if (tokenKey.isNotBlank()) songBucketKeys.add(tokenKey)
+                        for (alias in MetadataSplitter.artistAliases(token)) {
+                            val aliasKey = MetadataSplitter.artistIdentityKey(alias)
+                            if (aliasKey.isNotBlank()) songBucketKeys.add(aliasKey)
+                            val transAliasKey =
+                                MetadataSplitter.artistIdentityKey(NaturalTextOrder.transliterateToLatin(alias))
+                            if (transAliasKey.isNotBlank()) songBucketKeys.add(transAliasKey)
+                        }
+                    }
+                    for (bucketKey in songBucketKeys) {
+                        byArtistKey.getOrPut(bucketKey) { ArrayList(4) }.add(song)
+                    }
+                }
 
                 for (song in songs) {
                     if (song.id > 0L) {
@@ -493,17 +532,28 @@ class MusicPlayerViewModel(
                 }
 
                 LibraryLookupIndex(
+                    version = libraryIndexSeq.incrementAndGet(),
                     localSongsByMatchKey = localByMatchKey,
                     allSongsByMatchKey = allByMatchKey,
                     allSongsById = byId,
                     albumStatusByArtistAndAlbum = albumStatusByArtistAndAlbum,
                     albumStatusByTitle = albumStatusByTitle,
+                    songsByArtistKey = byArtistKey,
                 )
             }.flowOn(Dispatchers.Default)
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.Eagerly,
                 initialValue = LibraryLookupIndex(),
+            )
+
+    val libraryLookupVersion: StateFlow<Int> =
+        libraryLookupIndex
+            .map { it.version }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.Eagerly,
+                initialValue = 0,
             )
 
     /** Level 2: Resolves an iterable of song IDs into the corresponding Songs in O(1) per song. */
@@ -534,7 +584,7 @@ class MusicPlayerViewModel(
             onClearSearchQuery = { setSearchQuery("") },
             onCloseDiscoverSessionUi = { closeDiscoverSessionUi() },
             onResetHomeExternal = {
-                catalogInspectionCoordinator.clearSelectedCollection()
+                catalogInspectionCoordinator.clearAllSelectedCollections()
                 catalogSearchCoordinator.setDraft("")
                 catalogSearchCoordinator.cancelSearch()
             },
@@ -863,6 +913,7 @@ class MusicPlayerViewModel(
             isOpenNowPlayingOnPlay = { playbackSettings.value.openNowPlayingOnPlay },
             togglePlayPause = { togglePlayPause() },
             isPlaying = isPlaying,
+            getSongsByArtistKey = { libraryLookupIndex.value.songsByArtistKey },
         )
     val catalogPreviewKey: StateFlow<String?> = playbackExecutionCoordinator.catalogPreviewKey
     val openNowPlayingEvents: SharedFlow<Unit> = playbackExecutionCoordinator.openNowPlayingEvents
@@ -1015,6 +1066,10 @@ class MusicPlayerViewModel(
             getAllSongsByMatchKey = { libraryLookupIndex.value.allSongsByMatchKey },
             getCatalogCollection = { catalogInspectionCoordinator.catalogCollection.value },
             findLocalSongFor = ::findLocalSongFor,
+            getSongsForArtist = { artistName ->
+                val key = MetadataSplitter.artistIdentityKey(artistName)
+                if (key.isNotBlank()) libraryLookupIndex.value.songsByArtistKey[key].orEmpty() else emptyList()
+            },
         )
 
     val activeDownloads: StateFlow<List<ActiveDownload>> = processDownloadRuntime.downloads
@@ -1529,12 +1584,19 @@ class MusicPlayerViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             genreTaxonomyRepository.initialize()
             awaitFirstCatalogLoaded()
-            repository.allSongsFlow.collectLatest { songs ->
-                if (songs.isNotEmpty()) {
-                    val genres = songs.map { it.genre }.filter { it.isNotBlank() && it != Song.UNKNOWN_GENRE }
-                    genreTaxonomyRepository.resolveUnknownGenres(genres)
+            repository.allSongsFlow
+                .map { songs ->
+                    songs
+                        .asSequence()
+                        .map { it.genre.trim() }
+                        .filter { it.isNotBlank() && it != Song.UNKNOWN_GENRE }
+                        .toSet()
+                }.distinctUntilChanged()
+                .collectLatest { genres ->
+                    if (genres.isNotEmpty()) {
+                        genreTaxonomyRepository.resolveUnknownGenres(genres.toList())
+                    }
                 }
-            }
         }
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -1645,25 +1707,73 @@ class MusicPlayerViewModel(
         // rawSongs, not libraryProjection.songs: the latter also re-emits on every search keystroke and sort
         // change, which restarted these network passes over the whole library each time.
         viewModelScope.launch(Dispatchers.IO) {
+            val persisted = runCatching { repository.getPersistedArtistPhotos() }.getOrDefault(emptyMap())
+            if (persisted.isNotEmpty()) {
+                artistPhotos.update { persisted + it }
+                for (key in persisted.keys) {
+                    val normKey = MetadataSplitter.artistIdentityKey(key)
+                    if (normKey.isNotBlank()) artistPhotoAttempted.add(normKey)
+                }
+            }
             awaitFirstLibraryIdle()
             rawSongs
-                .map { songs -> songs.mapTo(LinkedHashSet()) { it.artist } }
-                .distinctUntilChanged()
-                .collect { artists ->
-                    val newPhotos = mutableMapOf<String, String>()
-                    val unattempted =
-                        artists.filter {
-                            !IdentifyRanking.isPlaceholderArtist(it) && it !in artistPhotoAttempted
-                        }
-                    for (artist in unattempted) {
-                        artistPhotoAttempted.add(artist)
-                        val photoUrl = MetadataFetcher.fetchArtistPhotoUrl(artist)
-                        if (!photoUrl.isNullOrEmpty()) {
-                            newPhotos[artist] = photoUrl
+                .map { songs ->
+                    val candidates =
+                        MetadataSplitter.buildCandidateArtists(
+                            songs,
+                            { it.artist },
+                            IdentifyRanking::isPlaceholderArtist,
+                        )
+                    val uniqueByNorm = LinkedHashMap<String, String>()
+                    for (song in songs) {
+                        for (token in MetadataSplitter.splitArtists(song.artist, candidates)) {
+                            if (IdentifyRanking.isPlaceholderArtist(token)) continue
+                            val norm = MetadataSplitter.artistIdentityKey(token)
+                            if (norm.isNotBlank()) {
+                                uniqueByNorm.putIfAbsent(norm, token)
+                            }
                         }
                     }
-                    if (newPhotos.isNotEmpty()) {
-                        artistPhotos.update { it + newPhotos }
+                    uniqueByNorm
+                }.distinctUntilChanged()
+                .collect { artistByNorm ->
+                    val currentMap = artistPhotos.value
+                    val unattempted =
+                        artistByNorm.entries.filter { (norm, name) ->
+                            norm !in artistPhotoAttempted &&
+                                currentMap[norm].isNullOrBlank() &&
+                                currentMap[name].isNullOrBlank()
+                        }
+                    if (unattempted.isEmpty()) return@collect
+                    val semaphore = Semaphore(4)
+                    for (chunk in unattempted.chunked(8)) {
+                        val fetched =
+                            coroutineScope {
+                                chunk
+                                    .map { (norm, name) ->
+                                        artistPhotoAttempted.add(norm)
+                                        async {
+                                            semaphore.withPermit {
+                                                val photoUrl = MetadataFetcher.fetchArtistPhotoUrl(name)
+                                                if (!photoUrl.isNullOrEmpty()) {
+                                                    Triple(norm, name, photoUrl)
+                                                } else {
+                                                    null
+                                                }
+                                            }
+                                        }
+                                    }.awaitAll()
+                                    .filterNotNull()
+                            }
+                        if (fetched.isNotEmpty()) {
+                            val newPhotos = LinkedHashMap<String, String>(fetched.size * 2)
+                            for ((norm, name, photoUrl) in fetched) {
+                                newPhotos[norm] = photoUrl
+                                newPhotos[name] = photoUrl
+                                runCatching { repository.saveArtistPhotoUri(name, photoUrl) }
+                            }
+                            artistPhotos.update { it + newPhotos }
+                        }
                     }
                 }
         }
@@ -1891,9 +2001,13 @@ class MusicPlayerViewModel(
 
     /** Returns status of track in library (DOWNLOADED, SAVED_REMOTE, or NOT_IN_LIBRARY) in O(1). */
     fun getTrackLibraryStatus(meta: TrackMeta): ItemLibraryStatus {
+        val index = libraryLookupIndex.value
         val song =
-            TrackMatchKeys.lookupLocalSong(libraryLookupIndex.value.allSongsByMatchKey, meta)
-                ?: return ItemLibraryStatus.NOT_IN_LIBRARY
+            TrackMatchKeys.lookupLocalSong(
+                index = index.allSongsByMatchKey,
+                meta = meta,
+                songsByArtistKey = index.songsByArtistKey,
+            ) ?: return ItemLibraryStatus.NOT_IN_LIBRARY
         return if (song.isRemote) ItemLibraryStatus.SAVED_REMOTE else ItemLibraryStatus.DOWNLOADED
     }
 
@@ -2264,37 +2378,49 @@ class MusicPlayerViewModel(
         commitActiveSearchToHistory()
         _activeRadioTargetKey.value = "artist:$artistName"
         toast("Iniciando radio de $artistName…")
-        val artistSongs = songsForArtist(libraryProjection.unfilteredSongs.value, artistName)
-        if (artistSongs.isNotEmpty()) {
-            startRadio(seedSong = artistSongs.random())
-        } else {
-            val feedTrack =
-                topRelatedFeed.value.topTracks.firstOrNull {
-                    it.artist.equals(artistName, ignoreCase = true)
+        val targetKey = MetadataSplitter.artistIdentityKey(artistName)
+        val indexedSongs =
+            if (targetKey.isNotBlank()) libraryLookupIndex.value.songsByArtistKey[targetKey].orEmpty() else emptyList()
+        if (indexedSongs.isNotEmpty()) {
+            startRadio(seedSong = indexedSongs.random())
+            return
+        }
+        val feedTrack =
+            topRelatedFeed.value.topTracks.firstOrNull {
+                it.artist.equals(artistName, ignoreCase = true)
+            }
+        if (feedTrack != null) {
+            startRadioForTrack(feedTrack)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val artistSongs =
+                withContext(Dispatchers.Default) {
+                    songsForArtist(libraryProjection.unfilteredSongs.value, artistName)
                 }
-            if (feedTrack != null) {
-                startRadioForTrack(feedTrack)
-            } else {
-                viewModelScope.launch(Dispatchers.IO) {
-                    val onlineTracks =
-                        runCatching {
-                            MetadataFetcher.fetchArtistTopTracks(artistName)
-                        }.getOrDefault(emptyList())
-                    val candidate =
-                        onlineTracks.firstOrNull()
-                            ?: runCatching { MetadataFetcher.fetchItunesArtistSongs(artistName, limit = 5) }
-                                .getOrDefault(emptyList())
-                                .firstOrNull()
-                    withContext(Dispatchers.Main) {
-                        if (candidate != null) {
-                            val remote = PlayableItem.remoteFrom(identity = candidate.toIdentity())
-                            startRadio(seedPlayable = remote)
-                        } else {
-                            _activeRadioTargetKey.value = null
-                            toast("No se encontraron canciones para $artistName")
-                            selectArtistForInspection(artistName)
-                        }
-                    }
+            if (artistSongs.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    startRadio(seedSong = artistSongs.random())
+                }
+                return@launch
+            }
+            val onlineTracks =
+                runCatching {
+                    MetadataFetcher.fetchArtistTopTracks(artistName)
+                }.getOrDefault(emptyList())
+            val candidate =
+                onlineTracks.firstOrNull()
+                    ?: runCatching { MetadataFetcher.fetchItunesArtistSongs(artistName, limit = 5) }
+                        .getOrDefault(emptyList())
+                        .firstOrNull()
+            withContext(Dispatchers.Main) {
+                if (candidate != null) {
+                    val remote = PlayableItem.remoteFrom(identity = candidate.toIdentity())
+                    startRadio(seedPlayable = remote)
+                } else {
+                    _activeRadioTargetKey.value = null
+                    toast("No se encontraron canciones para $artistName")
+                    selectArtistForInspection(artistName)
                 }
             }
         }
@@ -2304,44 +2430,51 @@ class MusicPlayerViewModel(
         commitActiveSearchToHistory()
         _activeRadioTargetKey.value = "album:${album.artist}|${album.title}"
         toast("Iniciando radio de ${album.title}…")
-        val allAlbumSongs = songsForAlbum(libraryProjection.unfilteredSongs.value, album.title)
-        val albumSongs =
-            allAlbumSongs.filter { it.artist.equals(album.artist, ignoreCase = true) }.ifEmpty { allAlbumSongs }
-        if (albumSongs.isNotEmpty()) {
-            startRadio(seedSong = albumSongs.random())
-        } else {
+        viewModelScope.launch(Dispatchers.IO) {
+            val allAlbumSongs =
+                withContext(Dispatchers.Default) {
+                    songsForAlbum(libraryProjection.unfilteredSongs.value, album.title)
+                }
+            val albumSongs =
+                allAlbumSongs.filter { it.artist.equals(album.artist, ignoreCase = true) }.ifEmpty { allAlbumSongs }
+            if (albumSongs.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    startRadio(seedSong = albumSongs.random())
+                }
+                return@launch
+            }
             val feedTrack =
                 topRelatedFeed.value.topTracks.firstOrNull {
                     it.album.equals(album.title, ignoreCase = true) ||
                         it.artist.equals(album.artist, ignoreCase = true)
                 }
             if (feedTrack != null) {
-                startRadioForTrack(feedTrack)
-            } else {
-                viewModelScope.launch(Dispatchers.IO) {
-                    val tracks =
-                        runCatching {
-                            MetadataFetcher.fetchAlbumTrackCandidates(
-                                albumId = "",
-                                albumTitle = album.title,
-                                artistName = album.artist,
-                                albumCoverUrl = album.artworkUri,
-                            )
-                        }.getOrDefault(emptyList())
-                    val candidate =
-                        tracks.firstOrNull {
-                            it.artist.equals(album.artist, ignoreCase = true)
-                        } ?: tracks.firstOrNull()
-                    withContext(Dispatchers.Main) {
-                        if (candidate != null) {
-                            val remote = PlayableItem.remoteFrom(identity = candidate.toIdentity())
-                            startRadio(seedPlayable = remote)
-                        } else {
-                            _activeRadioTargetKey.value = null
-                            toast("No se encontraron canciones para ${album.title}")
-                            selectAlbumForInspection(album)
-                        }
-                    }
+                withContext(Dispatchers.Main) {
+                    startRadioForTrack(feedTrack)
+                }
+                return@launch
+            }
+            val tracks =
+                runCatching {
+                    MetadataFetcher.fetchAlbumTrackCandidates(
+                        albumId = "",
+                        albumTitle = album.title,
+                        artistName = album.artist,
+                        albumCoverUrl = album.artworkUri,
+                    )
+                }.getOrDefault(emptyList())
+            val candidate =
+                tracks.firstOrNull {
+                    it.artist.equals(album.artist, ignoreCase = true)
+                } ?: tracks.firstOrNull()
+            withContext(Dispatchers.Main) {
+                if (candidate != null) {
+                    val remote = PlayableItem.remoteFrom(identity = candidate.toIdentity())
+                    startRadio(seedPlayable = remote)
+                } else {
+                    _activeRadioTargetKey.value = null
+                    toast("No se encontraron canciones para ${album.title}")
+                    selectAlbumForInspection(album)
                 }
             }
         }
@@ -2354,7 +2487,13 @@ class MusicPlayerViewModel(
         if (track.localSong != null) {
             startRadio(seedSong = track.localSong)
         } else {
-            val local = TrackMatchKeys.lookupLocalSong(libraryLookupIndex.value.allSongsByMatchKey, track)
+            val index = libraryLookupIndex.value
+            val local =
+                TrackMatchKeys.lookupLocalSong(
+                    index = index.allSongsByMatchKey,
+                    meta = track,
+                    songsByArtistKey = index.songsByArtistKey,
+                )
             if (local != null) {
                 startRadio(seedSong = local)
             } else {
@@ -2575,7 +2714,12 @@ class MusicPlayerViewModel(
 
     fun closePlaylistDetail() = uiNavigationCoordinator.closePlaylistDetail()
 
-    fun dismissDiscoverDetails() = uiNavigationCoordinator.dismissDiscoverDetails()
+    fun dismissDiscoverDetails() {
+        catalogInspectionCoordinator.clearAllSelectedCollections()
+        uiNavigationCoordinator.dismissDiscoverDetails()
+    }
+
+    fun clearLibraryNavigation() = uiNavigationCoordinator.clearLibraryNavigation()
 
     fun updateNavigation(transform: (UiNavigationState) -> UiNavigationState): Boolean = uiNavigationCoordinator.updateNavigation(transform)
 
@@ -2748,6 +2892,19 @@ class MusicPlayerViewModel(
         song: Song,
     ) = playlistCoordinator.addSongToPlaylist(playlistId, song)
 
+    fun addTrackToPlaylist(
+        playlistId: Long,
+        track: TrackMeta,
+    ) = playlistCoordinator.addTrackToPlaylist(playlistId, track)
+
+    fun createPlaylistWithPendingTrack(
+        name: String,
+        description: String? = null,
+        coverUri: String? = null,
+        track: TrackMeta,
+        onCreated: ((Long) -> Unit)? = null,
+    ) = playlistCoordinator.createPlaylistWithPendingTrack(name, description, coverUri, track, onCreated)
+
     fun removeSongFromPlaylist(
         playlistId: Long,
         songId: Long,
@@ -2839,16 +2996,30 @@ class MusicPlayerViewModel(
 
     fun closeListenBrainzPlaylist(): Unit = listenBrainzIntegrationCoordinator.closeListenBrainzPlaylist()
 
-    /** Saves matched locals + unmatched as pending metadata (no download yet). */
+    /** Saves matched locals + unmatched as pending metadata (cloning or reusing existing copy). */
     fun saveListenBrainzPlaylistAsLocal(onCreated: ((Long) -> Unit)? = null) =
         listenBrainzIntegrationCoordinator.saveListenBrainzPlaylistAsLocal(onCreated)
 
     /**
-     * Creates a local playlist with matched + pending metadata, then enqueues unmatched
-     * downloads via catalog coordinator.
+     * Checks if LB playlist is already cloned locally (or clones first), then enqueues
+     * missing downloads via catalog coordinator.
      */
     fun importListenBrainzPlaylistWithDownloads(onCreated: ((Long) -> Unit)? = null) =
         listenBrainzIntegrationCoordinator.importListenBrainzPlaylistWithDownloads(onCreated)
+
+    fun saveCfRecommendationsAsLocal(onCreated: ((Long) -> Unit)? = null) =
+        listenBrainzIntegrationCoordinator.saveCfRecommendationsAsLocal(onCreated)
+
+    fun downloadCfRecommendations(onCreated: ((Long) -> Unit)? = null) =
+        listenBrainzIntegrationCoordinator.downloadCfRecommendations(onCreated)
+
+    fun saveCatalogPlaylistAsLocal(onSaved: ((Long) -> Unit)? = null) =
+        catalogDownloadCoordinator.saveCatalogPlaylistAsLocal(catalogCollection.value, onSaved)
+
+    fun downloadMissingAlbumTracks(
+        localRemoteSongs: List<Song>,
+        candidates: List<CatalogTrackCandidate>,
+    ) = catalogDownloadCoordinator.downloadMissingAlbumTracks(localRemoteSongs, candidates)
 
     /** Downloads pending metadata tracks for an already-saved local playlist. */
     fun downloadPlaylistPendingTracks(playlistId: Long) = listenBrainzIntegrationCoordinator.downloadPlaylistPendingTracks(playlistId)
@@ -2998,9 +3169,10 @@ class MusicPlayerViewModel(
         action: SubmenuSwipeAction,
         track: TrackMeta,
         onAddToPlaylist: ((Song) -> Unit)? = null,
+        onAddPendingToPlaylist: ((TrackMeta) -> Unit)? = null,
     ) {
         commitActiveSearchToHistory()
-        submenuActionCoordinator.executeForTrack(action, track, onAddToPlaylist)
+        submenuActionCoordinator.executeForTrack(action, track, onAddToPlaylist, onAddPendingToPlaylist)
     }
 
     /** Level 2: Execute submenu action for a [CatalogAlbum]. */
@@ -3210,10 +3382,17 @@ class MusicPlayerViewModel(
         )
 
     /**
-     * Level 2: Finds a matching local [Artist] in the library by name.
+     * Level 2: Finds a matching local [Artist] in the library by name or normalized identity key.
      */
-    fun findMatchingLocalArtist(name: String): Artist? =
-        libraryProjection.unfilteredArtists.value.firstOrNull { it.name.equals(name, ignoreCase = true) }
+    fun findMatchingLocalArtist(name: String): Artist? {
+        val target = name.trim()
+        if (target.isEmpty()) return null
+        val list = libraryProjection.unfilteredArtists.value
+        list.firstOrNull { it.name.equals(target, ignoreCase = true) }?.let { return it }
+        val targetKey = MetadataSplitter.artistIdentityKey(target)
+        if (targetKey.isEmpty()) return null
+        return list.firstOrNull { MetadataSplitter.artistIdentityKey(it.name) == targetKey }
+    }
 
     /**
      * Level 1: Inspects an album with local library priority.
@@ -3242,6 +3421,8 @@ class MusicPlayerViewModel(
         )
         if (localAlbum != null) {
             openLibraryAlbum(localAlbum.name, fromNestedParent = fromNestedParent)
+        } else {
+            uiNavigationCoordinator.setActiveDetailLayer(ActiveDetailLayer.DISCOVER)
         }
     }
 
@@ -3271,16 +3452,19 @@ class MusicPlayerViewModel(
 
     fun selectPlaylistForInspection(playlist: CatalogPlaylist) {
         commitActiveSearchToHistory()
+        uiNavigationCoordinator.setActiveDetailLayer(ActiveDetailLayer.DISCOVER)
         catalogInspectionCoordinator.selectPlaylistForInspection(playlist)
     }
 
     fun selectGenreForInspection(genre: CatalogGenre) {
         commitActiveSearchToHistory()
+        uiNavigationCoordinator.setActiveDetailLayer(ActiveDetailLayer.DISCOVER)
         catalogInspectionCoordinator.selectGenreForInspection(genre)
     }
 
     fun selectArtistForInspection(artistName: String) {
         commitActiveSearchToHistory()
+        uiNavigationCoordinator.setActiveDetailLayer(ActiveDetailLayer.DISCOVER)
         catalogInspectionCoordinator.selectArtistForInspection(artistName)
     }
 
@@ -3291,6 +3475,8 @@ class MusicPlayerViewModel(
     fun toggleAllTrackCandidatesSelection() = catalogInspectionCoordinator.toggleAllTrackCandidatesSelection()
 
     fun clearSelectedCollection() = catalogInspectionCoordinator.clearSelectedCollection()
+
+    fun clearAllSelectedCollections() = catalogInspectionCoordinator.clearAllSelectedCollections()
 
     fun searchMore() {
         catalogSearchCoordinator.searchMore()

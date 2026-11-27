@@ -19,7 +19,16 @@ import com.bestiapop.android.domain.util.MetadataSplitter
 import com.bestiapop.android.domain.util.NaturalTextOrder
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -44,6 +53,7 @@ internal data class MetadataFetcherEndpoints(
 object MetadataFetcher {
     private val AUDIO_EXTENSIONS_REGEX = Regex("\\.(mp3|flac|m4a|wav|ogg|aac)$", RegexOption.IGNORE_CASE)
     private val NON_ALPHANUMERIC_REGEX = Regex("[^\\p{L}\\p{Nd}]+")
+    private val PLAYLIST_NEXT_INDEX_REGEX = Regex("[?&]index=(\\d+)")
 
     private val defaultClient =
         HttpClients.api
@@ -125,12 +135,13 @@ object MetadataFetcher {
             ?: coverBig?.ifBlank { null }
             ?: coverXl?.ifBlank { null }
 
-    fun getJson(
+    suspend fun getJson(
         url: String,
         userAgent: String = "BestiaPop/1.0",
     ): JSONObject? {
         var attempts = 0
         while (attempts < 3) {
+            currentCoroutineContext().ensureActive()
             attempts++
             try {
                 val request =
@@ -146,17 +157,13 @@ object MetadataFetcher {
                     }
                 if (statusCode == 429 && attempts < 3) {
                     val waitMs = (retryAfterSec?.times(1000L) ?: 500L).coerceIn(250L, 1500L)
-                    Thread.sleep(waitMs)
+                    delay(waitMs)
                     continue
                 }
                 if (bodyString == null) return null
                 return JSONObject(bodyString)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (e is InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return null
-                }
                 if (e is java.net.UnknownHostException) {
                     // Host cannot be resolved / offline; fail fast without sleeping or retrying
                     return null
@@ -242,14 +249,16 @@ object MetadataFetcher {
     ): List<OnlineCatalogTrack> {
         if (data == null || data.length() == 0) return emptyList()
         val tracks = ArrayList<OnlineCatalogTrack>(data.length())
+        val seenIds = HashSet<String>(data.length())
         for (i in 0 until data.length()) {
             val obj = data.getJSONObject(i)
             val identity = obj.toDeezerTrackIdentity() ?: continue
-            val isrc = obj.optString("isrc").trim().takeIf { it.isNotBlank() }
+            val id = obj.optString("id").ifBlank { "${identity.youtubeSearchQuery()}#$i" }
+            if (!seenIds.add(id)) continue
             tracks.add(
                 OnlineCatalogTrack(
                     identity = identity,
-                    id = obj.optString("id").ifBlank { "${identity.youtubeSearchQuery()}#$i" },
+                    id = id,
                     audioUrl = identity.youtubeSearchQuery(),
                     provider = provider,
                     year = parseReleaseYear(obj.optJSONObject("album")?.optString("release_date")),
@@ -269,17 +278,20 @@ object MetadataFetcher {
     ): List<OnlineCatalogTrack> {
         if (results == null || results.length() == 0 || limit <= 0) return emptyList()
         val tracks = ArrayList<OnlineCatalogTrack>(minOf(limit, results.length()))
+        val seenIds = HashSet<String>(minOf(limit, results.length()))
         for (i in 0 until results.length()) {
             if (tracks.size >= limit) break
             val obj = results.getJSONObject(i)
             val identity = obj.toItunesTrackIdentity(defaultTitle, defaultArtist, defaultAlbum)
+            val id =
+                obj.optString("trackId").ifBlank {
+                    "${identity.youtubeSearchQuery()}#${obj.optString("collectionId", "$i")}"
+                }
+            if (!seenIds.add(id)) continue
             tracks.add(
                 OnlineCatalogTrack(
                     identity = identity,
-                    id =
-                        obj.optString("trackId").ifBlank {
-                            "${identity.youtubeSearchQuery()}#${obj.optString("collectionId", "$i")}"
-                        },
+                    id = id,
                     audioUrl = identity.youtubeSearchQuery(),
                     provider = provider,
                     year = parseReleaseYear(obj.optString("releaseDate")),
@@ -298,8 +310,11 @@ object MetadataFetcher {
     ): List<CatalogAlbum> {
         if (data == null || data.length() == 0) return emptyList()
         val albums = ArrayList<CatalogAlbum>(data.length())
+        val seenIds = HashSet<String>(data.length())
         for (i in 0 until data.length()) {
             val obj = data.getJSONObject(i)
+            val id = obj.optLong("id").toString()
+            if (!seenIds.add(id)) continue
             val title = obj.optString("title", "").trim().ifEmpty { obj.optString("name", "Álbum") }
             val artistObj = obj.optJSONObject("artist")
             val artistFromJson = artistObj?.optString("name", "")?.trim()?.takeIf { it.isNotEmpty() }
@@ -309,7 +324,7 @@ object MetadataFetcher {
             val year = releaseDate.take(4).takeIf { it.length == 4 } ?: ""
             albums.add(
                 CatalogAlbum(
-                    id = obj.optLong("id").toString(),
+                    id = id,
                     title = title,
                     artist = artist,
                     coverUrl = pickCoverUrl(obj.optString("cover_xl"), obj.optString("cover_big")),
@@ -328,14 +343,17 @@ object MetadataFetcher {
     ): List<CatalogAlbum> {
         if (results == null || results.length() == 0 || limit <= 0) return emptyList()
         val albums = ArrayList<CatalogAlbum>(minOf(limit, results.length()))
+        val seenIds = HashSet<String>(minOf(limit, results.length()))
         for (i in 0 until results.length()) {
             if (albums.size >= limit) break
             val obj = results.getJSONObject(i)
+            val id = obj.optLong("collectionId").toString()
+            if (!seenIds.add(id)) continue
             val releaseDate = obj.optString("releaseDate", "")
             val year = releaseDate.take(4).takeIf { it.length == 4 } ?: ""
             albums.add(
                 CatalogAlbum(
-                    id = obj.optLong("collectionId").toString(),
+                    id = id,
                     title = obj.optString("collectionName", "Álbum"),
                     artist = obj.optString("artistName", "Artista"),
                     coverUrl = normalizeItunesArtwork(obj.optString("artworkUrl100")),
@@ -356,6 +374,8 @@ object MetadataFetcher {
     private val albumTracksCache = java.util.concurrent.ConcurrentHashMap<String, List<CatalogTrackCandidate>>()
     private val playlistTracksCache = java.util.concurrent.ConcurrentHashMap<String, List<CatalogTrackCandidate>>()
     private val artistDiscographyCache = java.util.concurrent.ConcurrentHashMap<String, ArtistDiscography>()
+    private val inFlightArtistDiscographies = java.util.concurrent.ConcurrentHashMap<String, Deferred<ArtistDiscography>>()
+    private val singleFlightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun getCachedAlbumTrackCandidates(
         albumId: String = "",
@@ -405,6 +425,8 @@ object MetadataFetcher {
         albumTracksCache.clear()
         playlistTracksCache.clear()
         artistDiscographyCache.clear()
+        inFlightArtistDiscographies.values.forEach { it.cancel() }
+        inFlightArtistDiscographies.clear()
     }
 
     internal fun setCachedAlbumTracksForTest(
@@ -414,8 +436,15 @@ object MetadataFetcher {
         albumTracksCache[key] = candidates
     }
 
+    internal fun setCachedPlaylistTracksForTest(
+        key: String,
+        candidates: List<CatalogTrackCandidate>,
+    ) {
+        playlistTracksCache[key] = candidates
+    }
+
     /** Deezer artist search hit (id + picture). Shared by photo URL and artist-id resolve. */
-    fun searchDeezerArtist(name: String): DeezerArtistHit? {
+    suspend fun searchDeezerArtist(name: String): DeezerArtistHit? {
         val cleanArtistName = cleanArtist(name)
         if (cleanArtistName.isEmpty()) return null
         val cacheKey = cleanArtistName.lowercase()
@@ -487,7 +516,7 @@ object MetadataFetcher {
         return bestHit
     }
 
-    private fun searchDeezerTrack(queryText: String): TrackIdentity? {
+    private suspend fun searchDeezerTrack(queryText: String): TrackIdentity? {
         val url =
             endpoint(
                 endpoints.deezerBaseUrl,
@@ -497,7 +526,7 @@ object MetadataFetcher {
         return parseDeezerTrackArray(json.optJSONArray("data")).firstOrNull()
     }
 
-    private fun searchItunesSong(queryText: String): TrackIdentity? {
+    private suspend fun searchItunesSong(queryText: String): TrackIdentity? {
         val url =
             endpoint(
                 endpoints.itunesBaseUrl,
@@ -516,7 +545,7 @@ object MetadataFetcher {
         return track.identity
     }
 
-    private fun searchDeezerAlbumArt(queryText: String): String? {
+    private suspend fun searchDeezerAlbumArt(queryText: String): String? {
         val url =
             endpoint(
                 endpoints.deezerBaseUrl,
@@ -634,7 +663,7 @@ object MetadataFetcher {
             }
         }
 
-    private fun fetchDeezerChartTracks(
+    private suspend fun fetchDeezerChartTracks(
         chartId: Long,
         limit: Int,
     ): List<OnlineCatalogTrack> {
@@ -649,6 +678,7 @@ object MetadataFetcher {
                 getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data"),
             )
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             e.printStackTrace()
             emptyList()
         }
@@ -759,7 +789,7 @@ object MetadataFetcher {
             }
         }
 
-    internal fun searchItunesSongs(
+    internal suspend fun searchItunesSongs(
         query: String,
         limit: Int,
         country: String? = null,
@@ -1170,74 +1200,128 @@ object MetadataFetcher {
             val cached = idKey?.let { artistDiscographyCache[it] } ?: artistDiscographyCache[nameKey]
             if (cached != null) return@withContext cached
 
-            val artistHit =
-                if (deezerArtistId != null && deezerArtistId > 0L) {
-                    DeezerArtistHit(id = deezerArtistId, pictureUrl = null, name = cleanArtist)
+            val requestKey = idKey ?: nameKey
+            val existing = idKey?.let { inFlightArtistDiscographies[it] } ?: inFlightArtistDiscographies[nameKey]
+            val deferred =
+                if (existing != null) {
+                    existing
                 } else {
-                    searchDeezerArtist(cleanArtist)
+                    val created =
+                        singleFlightScope.async(start = CoroutineStart.LAZY) {
+                            fetchArtistDiscographyUncached(cleanArtist, deezerArtistId, nameKey, idKey)
+                        }
+                    val winner = inFlightArtistDiscographies.putIfAbsent(requestKey, created)
+                    if (winner != null) {
+                        created.cancel()
+                        winner
+                    } else {
+                        if (requestKey != nameKey) {
+                            inFlightArtistDiscographies.putIfAbsent(nameKey, created)
+                        }
+                        created.invokeOnCompletion {
+                            inFlightArtistDiscographies.remove(requestKey, created)
+                            inFlightArtistDiscographies.remove(nameKey, created)
+                        }
+                        created
+                    }
                 }
-            val artistId = artistHit?.id
-
-            val rawAlbums = mutableListOf<CatalogAlbum>()
-            if (artistId != null && artistId > 0L) {
-                try {
-                    val url =
-                        endpoint(
-                            endpoints.deezerBaseUrl,
-                            "artist/$artistId/albums?limit=50",
-                        )
-                    val data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
-                    rawAlbums.addAll(parseDeezerAlbums(data, defaultArtist = cleanArtist))
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
+            return@withContext try {
+                deferred.await()
+            } catch (e: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                fetchArtistDiscographyUncached(cleanArtist, deezerArtistId, nameKey, idKey)
             }
-            if (rawAlbums.isEmpty()) {
-                rawAlbums.addAll(searchAlbums("artist:\"$cleanArtist\"", limit = 30))
-                if (rawAlbums.isEmpty()) {
-                    rawAlbums.addAll(searchAlbums(cleanArtist, limit = 20))
-                }
-            }
-
-            val topTracks = mutableListOf<OnlineCatalogTrack>()
-            if (artistId != null && artistId > 0L) {
-                try {
-                    val url =
-                        endpoint(
-                            endpoints.deezerBaseUrl,
-                            "artist/$artistId/top?limit=30",
-                        )
-                    val data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
-                    topTracks.addAll(parseDeezerSearchTracks(data))
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
-            if (topTracks.isEmpty()) {
-                val searchResults = searchOnlineCatalog(cleanArtist, limit = 25)
-                topTracks.addAll(filterTracksForArtist(searchResults, cleanArtist))
-            }
-
-            val (albums, singlesAndEps, appearedOn) = partitionDiscography(rawAlbums, topTracks, cleanArtist)
-
-            val discography =
-                ArtistDiscography(
-                    artistHit = artistHit,
-                    albums = albums,
-                    singlesAndEps = singlesAndEps,
-                    appearedOn = appearedOn,
-                    topTracks = topTracks,
-                )
-            if (albums.isNotEmpty() || topTracks.isNotEmpty()) {
-                if (artistDiscographyCache.size > 100) artistDiscographyCache.clear()
-                artistDiscographyCache[nameKey] = discography
-                idKey?.let { artistDiscographyCache[it] = discography }
-                if (artistId != null && artistId > 0L && artistId != deezerArtistId) {
-                    artistDiscographyCache["id:$artistId"] = discography
-                }
-            }
-            return@withContext discography
         }
+
+    private suspend fun fetchArtistDiscographyUncached(
+        cleanArtist: String,
+        deezerArtistId: Long?,
+        nameKey: String,
+        idKey: String?,
+    ): ArtistDiscography {
+        val artistHit =
+            if (deezerArtistId != null && deezerArtistId > 0L) {
+                DeezerArtistHit(id = deezerArtistId, pictureUrl = null, name = cleanArtist)
+            } else {
+                searchDeezerArtist(cleanArtist)
+            }
+        val artistId = artistHit?.id
+
+        val (rawAlbums, topTracks) =
+            coroutineScope {
+                val albumsDeferred =
+                    async {
+                        val albumsList = mutableListOf<CatalogAlbum>()
+                        if (artistId != null && artistId > 0L) {
+                            try {
+                                val url =
+                                    endpoint(
+                                        endpoints.deezerBaseUrl,
+                                        "artist/$artistId/albums?limit=50",
+                                    )
+                                val data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
+                                albumsList.addAll(parseDeezerAlbums(data, defaultArtist = cleanArtist))
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                e.printStackTrace()
+                            }
+                        }
+                        if (albumsList.isEmpty()) {
+                            albumsList.addAll(searchAlbums("artist:\"$cleanArtist\"", limit = 30))
+                            if (albumsList.isEmpty()) {
+                                albumsList.addAll(searchAlbums(cleanArtist, limit = 20))
+                            }
+                        }
+                        albumsList
+                    }
+
+                val topDeferred =
+                    async {
+                        val tracksList = mutableListOf<OnlineCatalogTrack>()
+                        if (artistId != null && artistId > 0L) {
+                            try {
+                                val url =
+                                    endpoint(
+                                        endpoints.deezerBaseUrl,
+                                        "artist/$artistId/top?limit=30",
+                                    )
+                                val data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
+                                tracksList.addAll(parseDeezerSearchTracks(data))
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                e.printStackTrace()
+                            }
+                        }
+                        if (tracksList.isEmpty()) {
+                            val searchResults = searchOnlineCatalog(cleanArtist, limit = 25)
+                            tracksList.addAll(filterTracksForArtist(searchResults, cleanArtist))
+                        }
+                        tracksList
+                    }
+
+                albumsDeferred.await() to topDeferred.await()
+            }
+
+        val (albums, singlesAndEps, appearedOn) = partitionDiscography(rawAlbums, topTracks, cleanArtist)
+
+        val discography =
+            ArtistDiscography(
+                artistHit = artistHit,
+                albums = albums,
+                singlesAndEps = singlesAndEps,
+                appearedOn = appearedOn,
+                topTracks = topTracks,
+            )
+        if (albums.isNotEmpty() || singlesAndEps.isNotEmpty() || appearedOn.isNotEmpty() || topTracks.isNotEmpty()) {
+            if (artistDiscographyCache.size > 100) artistDiscographyCache.clear()
+            artistDiscographyCache[nameKey] = discography
+            idKey?.let { artistDiscographyCache[it] = discography }
+            if (artistId != null && artistId > 0L && artistId != deezerArtistId) {
+                artistDiscographyCache["id:$artistId"] = discography
+            }
+        }
+        return discography
+    }
 
     internal fun filterTracksForArtist(
         tracks: List<OnlineCatalogTrack>,
@@ -1372,12 +1456,15 @@ object MetadataFetcher {
                     )
                 val data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
                 if (data != null) {
+                    val seenIds = HashSet<String>(data.length())
                     for (i in 0 until data.length()) {
                         val obj = data.getJSONObject(i)
+                        val id = obj.optLong("id").toString()
+                        if (!seenIds.add(id)) continue
                         val userObj = obj.optJSONObject("user")
                         list.add(
                             CatalogPlaylist(
-                                id = obj.optLong("id").toString(),
+                                id = id,
                                 title = obj.optString("title", "Playlist"),
                                 creator = userObj?.optString("name", "Deezer User") ?: "Deezer User",
                                 coverUrl =
@@ -1558,7 +1645,7 @@ object MetadataFetcher {
         return filtered[0]
     }
 
-    private fun searchDeezerAlbum(
+    private suspend fun searchDeezerAlbum(
         cleanArtist: String,
         cleanAlbum: String,
         artistAlias: String? = null,
@@ -2085,21 +2172,29 @@ object MetadataFetcher {
             }
             val resultCandidates = mutableListOf<CatalogTrackCandidate>()
             try {
-                val url =
-                    endpoint(
-                        endpoints.deezerBaseUrl,
-                        "playlist/$cleanId/tracks?limit=50",
-                    )
-                val data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
-                if (data != null) {
+                var offset = 0
+                var pageCount = 0
+                var hasNext = true
+                while (hasNext && pageCount < 20 && resultCandidates.size < 500) {
+                    val path =
+                        if (offset == 0) {
+                            "playlist/$cleanId/tracks?limit=100"
+                        } else {
+                            "playlist/$cleanId/tracks?limit=100&index=$offset"
+                        }
+                    val url = endpoint(endpoints.deezerBaseUrl, path)
+                    val json = getJson(url, userAgent = "Mozilla/5.0") ?: break
+                    val data = json.optJSONArray("data") ?: break
+                    if (data.length() == 0) break
+                    pageCount++
                     for (i in 0 until data.length()) {
+                        if (resultCandidates.size >= 500) break
                         val obj = data.getJSONObject(i)
                         val identity =
                             obj.toDeezerTrackIdentity(
-                                defaultTitle = "Pista ${i + 1}",
+                                defaultTitle = "Pista ${resultCandidates.size + 1}",
                                 defaultAlbum = playlistTitle,
                             ) ?: continue
-                        val isrc = obj.optString("isrc").trim().takeIf { it.isNotBlank() }
                         resultCandidates.add(
                             toCatalogCandidate(
                                 identity.toCatalogTrack(
@@ -2109,8 +2204,26 @@ object MetadataFetcher {
                             ),
                         )
                     }
+                    val nextUrl = json.optString("next").takeIf { it.isNotBlank() }
+                    if (nextUrl == null) {
+                        hasNext = false
+                    } else {
+                        val parsedIndex =
+                            PLAYLIST_NEXT_INDEX_REGEX
+                                .find(nextUrl)
+                                ?.groupValues
+                                ?.getOrNull(1)
+                                ?.toIntOrNull()
+                        val nextOffset = parsedIndex ?: (offset + data.length())
+                        if (nextOffset <= offset) {
+                            hasNext = false
+                        } else {
+                            offset = nextOffset
+                        }
+                    }
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 e.printStackTrace()
             }
             if (resultCandidates.isNotEmpty() && cleanId.isNotBlank()) {

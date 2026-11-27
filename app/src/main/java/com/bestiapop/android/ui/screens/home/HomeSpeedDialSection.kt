@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -76,7 +76,7 @@ fun buildHomeSpeedDialItems(
         albums.take(4).forEach { alb ->
             add(
                 HomeSpeedDialItem(
-                    id = "alb-${alb.name}",
+                    id = "alb-${alb.groupingKey.ifBlank { alb.name }}",
                     title = alb.displayName,
                     subtitle = alb.artist,
                     artworkUri = alb.artworkUri,
@@ -130,7 +130,7 @@ fun HomeSpeedDialSection(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            items(columns, key = { it.first().id }) { pair ->
+            itemsIndexed(columns, key = { index, pair -> "${pair.first().id}-$index" }) { _, pair ->
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.width(200.dp),

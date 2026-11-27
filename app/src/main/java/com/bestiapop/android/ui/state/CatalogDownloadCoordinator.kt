@@ -3,6 +3,7 @@ package com.bestiapop.android.ui.state
 import com.bestiapop.android.data.model.ActiveDownload
 import com.bestiapop.android.data.model.ActiveDownloadSource
 import com.bestiapop.android.data.model.CandidateDownloadState
+import com.bestiapop.android.data.model.CatalogTrackCandidate
 import com.bestiapop.android.data.model.DownloadConflictPolicy
 import com.bestiapop.android.data.model.DownloadMessages
 import com.bestiapop.android.data.model.DownloadPlaylistDestination
@@ -14,15 +15,19 @@ import com.bestiapop.android.data.model.TrackIdentity
 import com.bestiapop.android.data.model.TrackMeta
 import com.bestiapop.android.data.model.catalogPreviewKeyFor
 import com.bestiapop.android.data.model.isRemote
+import com.bestiapop.android.data.model.toIdentity
 import com.bestiapop.android.data.model.youtubeSearchQuery
 import com.bestiapop.android.domain.repository.IMusicRepository
+import com.bestiapop.android.domain.usecase.ClonePlaylistUseCase
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.service.ProcessDownloadRequest
 import com.bestiapop.android.service.ProcessDownloadRuntime
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -66,6 +71,7 @@ internal class CatalogDownloadCoordinator(
 ) {
     private val catalogBatchPlaylistMutex = Mutex()
     private var catalogBatchPlaylistTarget: CatalogBatchPlaylistTarget? = null
+    private val clonePlaylistUseCase = ClonePlaylistUseCase(repository)
 
     val currentBatchPlaylistId: Long?
         get() = catalogBatchPlaylistTarget?.playlistId
@@ -276,6 +282,108 @@ internal class CatalogDownloadCoordinator(
         processDownloadRuntime.dismissAll()
     }
 
+    fun saveCatalogPlaylistAsLocal(
+        collection: CatalogCollectionUiState,
+        onSaved: ((Long) -> Unit)? = null,
+    ) {
+        if (collection.kind != CatalogCollectionKind.PLAYLIST || collection.candidates.isEmpty()) return
+        scope.launch {
+            val outcome =
+                catalogBatchPlaylistMutex.withLock {
+                    val name = collection.title?.takeIf { it.isNotBlank() } ?: "Playlist"
+                    clonePlaylistUseCase.cloneOrReuseCandidates(
+                        name = name,
+                        candidates = collection.candidates,
+                        coverUri = collection.coverUrl,
+                        description = collection.artist?.takeIf { it.isNotBlank() }?.let { "De $it" },
+                    )
+                } ?: return@launch
+            collection.selectionKey?.let { key ->
+                catalogBatchPlaylistTarget = CatalogBatchPlaylistTarget(key, outcome.playlistId)
+            }
+            if (outcome.alreadyExisted) {
+                toast("Playlist ya guardada en biblioteca")
+            } else {
+                toast(DownloadMessages.playlistSaved(outcome.matchedLocalCount, outcome.pendingCount))
+                if (outcome.pendingCount > 0) {
+                    scope.launch(Dispatchers.IO) {
+                        repository.enrichPlaylistPendingArtworks(outcome.playlistId)
+                    }
+                }
+            }
+            onSaved?.invoke(outcome.playlistId)
+        }
+    }
+
+    fun downloadMissingAlbumTracks(
+        localRemoteSongs: List<Song>,
+        candidates: List<CatalogTrackCandidate>,
+    ) {
+        if (!checkOnline()) return
+        scope.launch {
+            clearBatchConflictPolicy()
+            val library = repository.allSongsFlow.firstOrNull().orEmpty()
+            val localIndex = TrackMatchKeys.buildLibraryIndex(library.filter { !it.isRemote })
+            val items = ArrayList<TrackedBatchItem>(localRemoteSongs.size + candidates.size)
+            val seenIds = HashSet<String>()
+
+            for (song in localRemoteSongs) {
+                val track =
+                    OnlineCatalogTrack(
+                        identity = song.toIdentity(),
+                        id = song.uriString,
+                        audioUrl = song.uriString,
+                        provider = "YouTube",
+                    )
+                val idHint = TrackMatchKeys.batchDownloadIdFor(song.artist, song.title)
+                if (idHint.isNotBlank() && seenIds.add(idHint)) {
+                    items.add(
+                        TrackedBatchItem(
+                            track = track,
+                            idHint = idHint,
+                            lookupIdentity = song.toIdentity(),
+                        ),
+                    )
+                }
+            }
+
+            for (candidate in candidates) {
+                val track = candidate.currentTrack ?: continue
+                if (TrackMatchKeys.lookupLocalSong(localIndex, candidate.identity) != null) continue
+                val idHint = TrackMatchKeys.batchDownloadIdFor(candidate.artist, candidate.title)
+                if (idHint.isNotBlank() && seenIds.add(idHint)) {
+                    items.add(
+                        TrackedBatchItem(
+                            track = track,
+                            candidates = candidate.candidates,
+                            currentCandidateIndex = candidate.currentCandidateIndex,
+                            idHint = idHint,
+                            lookupIdentity = candidate.identity,
+                        ),
+                    )
+                }
+            }
+
+            if (items.isEmpty()) {
+                toast(DownloadMessages.alreadyDownloadedAlbum)
+                return@launch
+            }
+            enqueueTrackedBatch(
+                items = items,
+                source = ActiveDownloadSource.BATCH,
+                idStrategy = {
+                    activeDownloadIdFor(
+                        it.track,
+                        ActiveDownloadSource.BATCH,
+                        explicitId = it.idHint,
+                    )
+                },
+                playlistId = null,
+                toastQueued = true,
+            )
+        }
+    }
+
     fun downloadSingleCandidate(
         index: Int,
         collection: CatalogCollectionUiState,
@@ -308,9 +416,27 @@ internal class CatalogDownloadCoordinator(
 
         scope.launch {
             clearBatchConflictPolicy()
-            val targetPlaylistId = ensureCatalogPlaylistForBatch(collection)
+            val library = repository.allSongsFlow.firstOrNull().orEmpty()
+            val localIndex = TrackMatchKeys.buildLibraryIndex(library.filter { !it.isRemote })
+            val targetPlaylistId = ensureCatalogPlaylistForBatch(collection, library)
+
+            val missingSelected =
+                selected.filter { candidate ->
+                    TrackMatchKeys.lookupLocalSong(localIndex, candidate.identity) == null
+                }
+            if (missingSelected.isEmpty()) {
+                val msg =
+                    if (collection.kind == CatalogCollectionKind.PLAYLIST) {
+                        DownloadMessages.noPendingTracks
+                    } else {
+                        DownloadMessages.alreadyDownloadedAlbum
+                    }
+                toast(msg)
+                return@launch
+            }
+
             val items =
-                selected.mapNotNull { candidate ->
+                missingSelected.mapNotNull { candidate ->
                     val track = candidate.currentTrack ?: return@mapNotNull null
                     TrackedBatchItem(
                         track = track,
@@ -331,23 +457,34 @@ internal class CatalogDownloadCoordinator(
                     )
                 },
                 playlistId = targetPlaylistId,
+                toastQueued = true,
             )
         }
     }
 
-    suspend fun ensureCatalogPlaylistForBatch(collection: CatalogCollectionUiState): Long? =
+    suspend fun ensureCatalogPlaylistForBatch(
+        collection: CatalogCollectionUiState,
+        library: List<Song>? = null,
+    ): Long? =
         catalogBatchPlaylistMutex.withLock {
             val selectionKey = collection.selectionKey ?: return@withLock null
             if (collection.kind != CatalogCollectionKind.PLAYLIST) return@withLock null
-            catalogBatchPlaylistTarget
-                ?.takeIf { it.selectionKey == selectionKey }
-                ?.let { return@withLock it.playlistId }
             val name = collection.title?.takeIf { it.isNotBlank() } ?: "Playlist"
-            val id = repository.createPlaylist(name, coverUri = collection.coverUrl)
-            if (collection.selectionKey == selectionKey) {
-                catalogBatchPlaylistTarget = CatalogBatchPlaylistTarget(selectionKey, id)
+            val outcome =
+                clonePlaylistUseCase.cloneOrReuseCandidates(
+                    name = name,
+                    candidates = collection.candidates,
+                    library = library,
+                    coverUri = collection.coverUrl,
+                    description = collection.artist?.takeIf { it.isNotBlank() }?.let { "De $it" },
+                ) ?: return@withLock null
+            catalogBatchPlaylistTarget = CatalogBatchPlaylistTarget(selectionKey, outcome.playlistId)
+            if (!outcome.alreadyExisted && outcome.pendingCount > 0) {
+                scope.launch(Dispatchers.IO) {
+                    repository.enrichPlaylistPendingArtworks(outcome.playlistId)
+                }
             }
-            id
+            outcome.playlistId
         }
 
     fun downloadFromUrl(url: String) {

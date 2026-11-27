@@ -319,10 +319,18 @@ fun NestedLibraryBrowse(
     fastScrollSettings: FastScrollSettings,
 ) {
     val songs by viewModel.libraryProjection.songs.collectAsStateWithLifecycle()
-    val browseSongs =
-        remember(songs, selectedAlbumName, selectedArtistName, selectedGenreName) {
-            libraryNestedSongs(viewModel, songs, selectedAlbumName, selectedArtistName, selectedGenreName)
-        }
+    val browseSongs by produceState(
+        initialValue = emptyList<Song>(),
+        songs,
+        selectedAlbumName,
+        selectedArtistName,
+        selectedGenreName,
+    ) {
+        value =
+            withContext(Dispatchers.Default) {
+                libraryNestedSongs(viewModel, songs, selectedAlbumName, selectedArtistName, selectedGenreName)
+            }
+    }
     // Keyed on albums so an album rename refreshes the group headers, which read the override name.
     val albums by viewModel.libraryProjection.albums.collectAsStateWithLifecycle()
     val list by produceState(

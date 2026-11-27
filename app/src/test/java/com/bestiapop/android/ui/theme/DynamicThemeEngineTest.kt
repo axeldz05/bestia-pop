@@ -6,6 +6,11 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import androidx.compose.ui.graphics.Color
 import com.bestiapop.android.testutil.MediumTest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -196,6 +201,93 @@ class DynamicThemeEngineTest {
             assertTrue(collectedThemes.isNotEmpty())
             for (theme in collectedThemes) {
                 assertEquals(initialTheme.colors, theme.colors)
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun resolveNextTheme_whenBitmapLoadFails_retainsPreviousArtworkUriAndAllowsRetry() =
+        runBlocking {
+            val context: android.content.Context =
+                androidx.test.core.app.ApplicationProvider
+                    .getApplicationContext()
+            DynamicThemeEngine.clearCache()
+            var shouldFail = true
+            val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+            Canvas(bitmap).drawRect(
+                0f,
+                0f,
+                64f,
+                64f,
+                Paint().apply { color = AndroidColor.rgb(0, 245, 212) },
+            )
+            Dispatchers.setMain(Dispatchers.Unconfined)
+            coil.Coil.setImageLoader(
+                coil.ImageLoader
+                    .Builder(context)
+                    .components {
+                        add(
+                            coil.intercept.Interceptor { chain ->
+                                if (shouldFail) {
+                                    coil.request.ErrorResult(null, chain.request, IllegalStateException("Transient error"))
+                                } else {
+                                    coil.request.SuccessResult(
+                                        drawable = android.graphics.drawable.BitmapDrawable(context.resources, bitmap),
+                                        request = chain.request,
+                                        dataSource = coil.decode.DataSource.NETWORK,
+                                    )
+                                }
+                            },
+                        )
+                    }.build(),
+            )
+            try {
+                val customFallback =
+                    com.bestiapop.android.data.model.CustomTheme(
+                        id = ThemePresets.DYNAMIC_THEME_ID,
+                        name = "Previous Theme",
+                        colors =
+                            com.bestiapop.android.data.model.ColorSchemeData(
+                                primary = 0xFF556677,
+                                onPrimary = 0xFFFFFFFF,
+                                secondary = 0xFF8899AA,
+                                background = 0xFF0A0A0A,
+                                surface = 0xFF1A1A1A,
+                                surfaceVariant = 0xFF2A2A2A,
+                                accent = 0xFF00CCAA,
+                            ),
+                        isDark = true,
+                    )
+                val initialState =
+                    DynamicThemeEngine.DynamicThemeState(
+                        theme = customFallback,
+                        artworkUri = "file:///working.png",
+                    )
+
+                // Failing bitmap decode must NOT advance artworkUri or poison themeCache
+                val afterFailure =
+                    DynamicThemeEngine.resolveNextTheme(
+                        context = context,
+                        artworkUri = "https://example.com/transient_cover.png",
+                        currentState = initialState,
+                    )
+                assertEquals("file:///working.png", afterFailure.artworkUri)
+                assertEquals(customFallback, afterFailure.theme)
+
+                // Retry the exact same URI once network recovers -> must derive new theme (not cached fallback)
+                shouldFail = false
+                val afterRecovery =
+                    DynamicThemeEngine.resolveNextTheme(
+                        context = context,
+                        artworkUri = "https://example.com/transient_cover.png",
+                        currentState = afterFailure,
+                    )
+                assertEquals("https://example.com/transient_cover.png", afterRecovery.artworkUri)
+                assertTrue(afterRecovery.theme.colors != customFallback.colors)
+            } finally {
+                coil.Coil.reset()
+                Dispatchers.resetMain()
+                DynamicThemeEngine.clearCache()
             }
         }
 }

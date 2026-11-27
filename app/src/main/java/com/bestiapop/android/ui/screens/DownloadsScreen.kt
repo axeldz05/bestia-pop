@@ -1,15 +1,16 @@
 package com.bestiapop.android.ui.screens
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.Icon
@@ -43,85 +44,95 @@ fun DownloadsScreen(viewModel: MusicPlayerViewModel) {
     val backgroundExecutionStatus by viewModel.backgroundExecutionStatus.collectAsStateWithLifecycle()
 
     val totalBytes = downloadSettings.totalMeteredBytes + downloadSettings.totalUnmeteredBytes
-    Column(
-        modifier =
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        DownloadsHeader(
-            downloads = activeDownloads,
-            onResumeAll = viewModel::resumeAllDownloads,
-            onClearAll = viewModel::dismissAllActiveDownloads,
-        )
+        item(key = "downloads-header") {
+            DownloadsHeader(
+                downloads = activeDownloads,
+                onResumeAll = viewModel::resumeAllDownloads,
+                onClearAll = viewModel::dismissAllActiveDownloads,
+            )
+        }
 
         if (backgroundExecutionStatus.blocksBackgroundPlayback) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Surface(
-                color = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Text(
-                        text = "Descargas limitadas en segundo plano",
-                        style =
-                            MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                    )
-                    Text(
-                        text = "Android marcó la app como restringida. Las transferencias pueden pausarse al bloquear el celular.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    TextButton(onClick = viewModel::openPlaybackSettings) {
-                        Text("Revisar ajustes")
+            item(key = "downloads-bg-warning") {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            text = "Descargas limitadas en segundo plano",
+                            style =
+                                MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                        )
+                        Text(
+                            text = "Android marcó la app como restringida. Las transferencias pueden pausarse al bloquear el celular.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        TextButton(onClick = viewModel::openPlaybackSettings) {
+                            Text("Revisar ajustes")
+                        }
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "Guardando en: ${StorageUtils.userVisibleMusicDirLabel()}",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (totalBytes > 0L) {
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text =
-                    "Con límite de datos: ${StorageUtils.formatByteCount(downloadSettings.totalMeteredBytes)}" +
-                        " · Sin límite: ${StorageUtils.formatByteCount(downloadSettings.totalUnmeteredBytes)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        TextButton(
-            onClick = { viewModel.openDownloadSettings() },
-            modifier = Modifier.align(Alignment.Start),
-        ) {
-            Text("Ajustes de descarga")
-        }
+        item(key = "downloads-summary-info") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Guardando en: ${StorageUtils.userVisibleMusicDirLabel()}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (totalBytes > 0L) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text =
+                            "Con límite de datos: ${StorageUtils.formatByteCount(downloadSettings.totalMeteredBytes)}" +
+                                " · Sin límite: ${StorageUtils.formatByteCount(downloadSettings.totalUnmeteredBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                TextButton(
+                    onClick = { viewModel.openDownloadSettings() },
+                ) {
+                    Text("Ajustes de descarga")
+                }
 
-        Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
 
         if (activeDownloads.isEmpty()) {
-            EmptyListHint(
-                text = "No hay descargas",
-                subtitle = "Buscá música online y descargá desde Añadir música o el catálogo.",
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-            )
+            item(key = "downloads-empty-hint") {
+                EmptyListHint(
+                    text = "No hay descargas",
+                    subtitle = "Buscá música online y descargá desde Añadir música o el catálogo.",
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                )
+            }
         } else {
-            activeDownloads.forEach { download ->
+            items(
+                items = activeDownloads,
+                key = { it.id },
+                contentType = { "active-download-row" },
+            ) { download ->
                 val track = download.currentTrack
                 val flags =
                     previewFlags(
@@ -143,7 +154,9 @@ fun DownloadsScreen(viewModel: MusicPlayerViewModel) {
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        item(key = "downloads-bottom-spacer") {
+            Spacer(modifier = Modifier.height(16.dp))
+        }
     }
 }
 

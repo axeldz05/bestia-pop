@@ -657,4 +657,53 @@ class TrackMatchKeysTest {
         val deduplicated = list.deduplicateLocalOverRemote()
         assertEquals(listOf(1L), deduplicated.map { it.id })
     }
+
+    @Test
+    fun lookupLocalSong_withArtistBucketsMatchesCrossScriptAndShortCircuitsMissingArtist() {
+        val localTrack =
+            Song(
+                id = 10L,
+                uriString = "file:///10",
+                title = "夜に駆ける",
+                artist = "YOASOBI",
+                album = "THE BOOK",
+                durationMs = 259_000L,
+                trackNumber = 1,
+            )
+        val unrelatedTrack = song(id = 11L, title = "Creep", artist = "Radiohead")
+        val library = listOf(localTrack, unrelatedTrack)
+        val index = TrackMatchKeys.buildLibraryIndex(library)
+        val songsByArtistKey = library.groupBy { MetadataSplitter.artistIdentityKey(it.artist) }
+
+        val crossScriptMatch =
+            TrackMatchKeys.lookupLocalSong(
+                index = index,
+                meta =
+                    TrackIdentity(
+                        title = "Into The Night",
+                        artist = "YOASOBI",
+                        album = "THE BOOK",
+                        durationMs = 259_000L,
+                        trackNumber = 1,
+                    ),
+                songsByArtistKey = songsByArtistKey,
+            )
+        assertEquals(10L, crossScriptMatch?.id)
+
+        // When songsByArtistKey has no entries for the artist, lookup short-circuits without scanning index.values
+        val missingArtistMatch =
+            TrackMatchKeys.lookupLocalSong(
+                index = index,
+                meta =
+                    TrackIdentity(
+                        title = "Into The Night",
+                        artist = "YOASOBI",
+                        album = "THE BOOK",
+                        durationMs = 259_000L,
+                        trackNumber = 1,
+                    ),
+                songsByArtistKey = mapOf(MetadataSplitter.artistIdentityKey("Radiohead") to listOf(unrelatedTrack)),
+            )
+        assertNull(missingArtistMatch)
+    }
 }

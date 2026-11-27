@@ -22,6 +22,8 @@ import com.bestiapop.android.domain.usecase.GetTopRelatedItemsUseCase
 import com.bestiapop.android.domain.usecase.TopRelatedFeed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +31,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 /**
  * Coordinator managing the discover feeds (home feed, top related, ListenBrainz playlists,
@@ -160,28 +164,41 @@ class DiscoverFeedCoordinator(
         val missing = summaries.filter { it.coverUrl == null }
         if (missing.isEmpty()) return
         scope.launch(Dispatchers.IO) {
-            coroutineScope {
-                missing.forEach { summary ->
-                    launch {
-                        val detailResult = ListenBrainzClient.fetchPlaylist(summary.mbid, token)
-                        if (detailResult is LbApiResult.Success) {
-                            val firstTrack = detailResult.data.tracks.firstOrNull()
-                            val cover =
-                                detailResult.data.summary.coverUrl
-                                    ?.takeIf(String::isNotBlank)
-                                    ?: detailResult.data.tracks.firstArtworkUri()
-                                    ?: firstTrack?.let { MetadataFetcher.fetchTrackArtwork(it) }
-                            if (cover != null) {
-                                _lbDiscover.update { state ->
-                                    val currentList = state.data ?: return@update state
-                                    val updated =
-                                        currentList.map { item ->
-                                            if (item.mbid == summary.mbid) item.copy(coverUrl = cover) else item
+            val semaphore = Semaphore(4)
+            for (batch in missing.chunked(6)) {
+                val resolved =
+                    coroutineScope {
+                        batch
+                            .map { summary ->
+                                async {
+                                    semaphore.withPermit {
+                                        val detailResult = ListenBrainzClient.fetchPlaylist(summary.mbid, token)
+                                        if (detailResult is LbApiResult.Success) {
+                                            val firstTrack = detailResult.data.tracks.firstOrNull()
+                                            val cover =
+                                                detailResult.data.summary.coverUrl
+                                                    ?.takeIf(String::isNotBlank)
+                                                    ?: detailResult.data.tracks.firstArtworkUri()
+                                                    ?: firstTrack?.let { MetadataFetcher.fetchTrackArtwork(it) }
+                                            cover?.let { summary.mbid to it }
+                                        } else {
+                                            null
                                         }
-                                    state.copy(data = updated)
+                                    }
                                 }
+                            }.awaitAll()
+                            .filterNotNull()
+                            .toMap()
+                    }
+                if (resolved.isNotEmpty()) {
+                    _lbDiscover.update { state ->
+                        val currentList = state.data ?: return@update state
+                        val updated =
+                            currentList.map { item ->
+                                val cover = resolved[item.mbid]
+                                if (cover != null) item.copy(coverUrl = cover) else item
                             }
-                        }
+                        state.copy(data = updated)
                     }
                 }
             }
@@ -193,18 +210,29 @@ class DiscoverFeedCoordinator(
         if (missing.isEmpty()) return
 
         scope.launch(Dispatchers.IO) {
-            coroutineScope {
-                missing.forEach { track ->
-                    launch {
-                        val art = MetadataFetcher.fetchTrackArtwork(track.identity)
-                        if (!art.isNullOrBlank()) {
-                            _cfRecommendations.update { state ->
-                                val cur = state.data ?: return@update state
-                                cur
-                                    .copy(matches = cur.matches.withArtwork(track.identity.artist, track.identity.title, art))
-                                    .let { state.copy(data = it) }
-                            }
+            val semaphore = Semaphore(4)
+            for (batch in missing.chunked(6)) {
+                val updates =
+                    coroutineScope {
+                        batch
+                            .map { track ->
+                                async {
+                                    semaphore.withPermit {
+                                        val art = MetadataFetcher.fetchTrackArtwork(track.identity)
+                                        if (!art.isNullOrBlank()) track.identity to art else null
+                                    }
+                                }
+                            }.awaitAll()
+                            .filterNotNull()
+                    }
+                if (updates.isNotEmpty()) {
+                    _cfRecommendations.update { state ->
+                        val cur = state.data ?: return@update state
+                        var updatedMatches = cur.matches
+                        for ((identity, art) in updates) {
+                            updatedMatches = updatedMatches.withArtwork(identity.artist, identity.title, art)
                         }
+                        state.copy(data = cur.copy(matches = updatedMatches))
                     }
                 }
             }

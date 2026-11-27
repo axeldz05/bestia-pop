@@ -80,6 +80,7 @@ class CatalogInspectionCoordinator(
         selectCollectionForInspection(
             selectionKey = "playlist:${playlist.id}",
             title = playlist.title,
+            artist = playlist.creator.takeIf { it.isNotBlank() },
             kind = CatalogCollectionKind.PLAYLIST,
             coverUrl = playlist.coverUrl,
             cachedCandidates = cached,
@@ -105,6 +106,18 @@ class CatalogInspectionCoordinator(
         val cleanArtist = artistName.trim()
         if (cleanArtist.isEmpty()) return
         val current = _catalogCollection.value
+        if (current.kind == CatalogCollectionKind.ARTIST &&
+            current.title.equals(cleanArtist, ignoreCase = true) &&
+            (
+                current.isLoading ||
+                    current.albums.isNotEmpty() ||
+                    current.singlesAndEps.isNotEmpty() ||
+                    current.appearedOn.isNotEmpty() ||
+                    current.candidates.isNotEmpty()
+            )
+        ) {
+            return
+        }
         val parent = if (current.isOpen && current.kind != CatalogCollectionKind.ARTIST) current else null
         val requestKey = "artist:$cleanArtist#${++catalogCollectionGeneration}"
         catalogCollectionJob?.cancel()
@@ -183,8 +196,18 @@ class CatalogInspectionCoordinator(
         onResetBatchPlaylistTarget()
         if (cachedCandidates != null && cachedCandidates.isNotEmpty()) {
             val resolvedCover = coverUrl?.takeIf { it.isNotBlank() } ?: cachedCandidates.firstArtworkUri()
-            val resolvedArtist = cachedCandidates.firstOrNull()?.artist?.takeIf { it.isNotBlank() } ?: artist
-            val resolvedTitle = cachedCandidates.firstOrNull()?.album?.takeIf { it.isNotBlank() } ?: title
+            val resolvedArtist =
+                if (kind == CatalogCollectionKind.ALBUM) {
+                    cachedCandidates.firstOrNull()?.artist?.takeIf { it.isNotBlank() } ?: artist
+                } else {
+                    artist
+                }
+            val resolvedTitle =
+                if (kind == CatalogCollectionKind.ALBUM) {
+                    cachedCandidates.firstOrNull()?.album?.takeIf { it.isNotBlank() } ?: title
+                } else {
+                    title
+                }
             _catalogCollection.value =
                 CatalogCollectionUiState(
                     selectionKey = requestKey,
@@ -213,8 +236,18 @@ class CatalogInspectionCoordinator(
                 val candidates = fetch()
                 updateCatalogCollection(requestKey) { state ->
                     val resolvedCover = state.coverUrl?.takeIf { it.isNotBlank() } ?: candidates.firstArtworkUri()
-                    val resolvedArtist = candidates.firstOrNull()?.artist?.takeIf { it.isNotBlank() } ?: state.artist
-                    val resolvedTitle = candidates.firstOrNull()?.album?.takeIf { it.isNotBlank() } ?: state.title
+                    val resolvedArtist =
+                        if (state.kind == CatalogCollectionKind.ALBUM) {
+                            candidates.firstOrNull()?.artist?.takeIf { it.isNotBlank() } ?: state.artist
+                        } else {
+                            state.artist
+                        }
+                    val resolvedTitle =
+                        if (state.kind == CatalogCollectionKind.ALBUM) {
+                            candidates.firstOrNull()?.album?.takeIf { it.isNotBlank() } ?: state.title
+                        } else {
+                            state.title
+                        }
                     state.copy(
                         title = resolvedTitle,
                         candidates = candidates,
@@ -288,5 +321,12 @@ class CatalogInspectionCoordinator(
         } else {
             _catalogCollection.value = CatalogCollectionUiState()
         }
+    }
+
+    fun clearAllSelectedCollections() {
+        catalogCollectionJob?.cancel()
+        catalogCollectionJob = null
+        onResetBatchPlaylistTarget()
+        _catalogCollection.value = CatalogCollectionUiState()
     }
 }

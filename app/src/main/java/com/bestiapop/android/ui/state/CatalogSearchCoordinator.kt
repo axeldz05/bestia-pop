@@ -258,16 +258,17 @@ class CatalogSearchCoordinator(
                                             tracks = ytTracks
                                         }
                                     }
+                                    val uniqueTracks = tracks.distinctBy { it.id }
                                     updateIfCurrent(generation) { current ->
                                         val extraArtists =
-                                            tracks
+                                            uniqueTracks
                                                 .map { it.artist }
                                                 .filter { it.isNotBlank() && !it.equals("Artista", ignoreCase = true) }
                                                 .map { Artist(name = it, songCount = 0, albumCount = 0) }
                                         current.copy(
-                                            tracks = tracks,
+                                            tracks = uniqueTracks,
                                             artists = MetadataSplitter.deduplicateArtists(current.artists + extraArtists),
-                                            canLoadMore = tracks.isNotEmpty(),
+                                            canLoadMore = uniqueTracks.isNotEmpty(),
                                         )
                                     }
                                 }
@@ -333,13 +334,15 @@ class CatalogSearchCoordinator(
                 when (category) {
                     CatalogCategory.SONGS -> {
                         val existingTracks = _state.value.tracks
-                        val existingKeys = existingTracks.map { it.identity.matchKey() }.toMutableSet()
+                        val existingIds = existingTracks.mapTo(HashSet(existingTracks.size * 2)) { it.id }
+                        val existingKeys = existingTracks.mapTo(HashSet(existingTracks.size * 2)) { it.identity.matchKey() }
                         val newTracks = mutableListOf<OnlineCatalogTrack>()
 
                         fun appendDeduplicated(source: Iterable<OnlineCatalogTrack>) {
                             for (track in source) {
                                 val key = track.identity.matchKey()
-                                if (key.isNotBlank() && existingKeys.add(key)) {
+                                if (key.isNotBlank() && track.id !in existingIds && existingKeys.add(key)) {
+                                    existingIds.add(track.id)
                                     newTracks.add(track)
                                 }
                             }
@@ -372,9 +375,13 @@ class CatalogSearchCoordinator(
                     CatalogCategory.ALBUMS -> {
                         val albumQuery = if (effectiveQuery.isNotEmpty()) effectiveQuery else cleanQ
                         val existingAlbums = _state.value.albums
-                        val existingKeys = existingAlbums.map { it.matchKey() }.toMutableSet()
+                        val existingIds = existingAlbums.mapTo(HashSet(existingAlbums.size * 2)) { it.id }
+                        val existingKeys = existingAlbums.mapTo(HashSet(existingAlbums.size * 2)) { it.matchKey() }
                         val nextAlbums = MetadataFetcher.searchAlbums(albumQuery, limit = 15, index = existingAlbums.size)
-                        val newAlbums = nextAlbums.filter { existingKeys.add(it.matchKey()) }
+                        val newAlbums =
+                            nextAlbums.filter { album ->
+                                album.id !in existingIds && existingKeys.add(album.matchKey()) && existingIds.add(album.id)
+                            }
                         updateIfCurrent(generation) { s ->
                             s.copy(
                                 albums = s.albums + newAlbums,

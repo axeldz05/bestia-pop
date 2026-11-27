@@ -1,26 +1,36 @@
 package com.bestiapop.android.ui.screens.discover
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bestiapop.android.data.model.CatalogTrackCandidate
 import com.bestiapop.android.data.model.PlayableItem
@@ -29,6 +39,7 @@ import com.bestiapop.android.ui.components.AlbumDetailActions
 import com.bestiapop.android.ui.components.AlbumDetailLayout
 import com.bestiapop.android.ui.components.AlbumDownloadStateButton
 import com.bestiapop.android.ui.components.CollectionDetailHero
+import com.bestiapop.android.ui.components.DownloadMissingTracksButton
 import com.bestiapop.android.ui.components.ScreenBackHeader
 import com.bestiapop.android.ui.components.buildUiIndex
 import com.bestiapop.android.ui.components.isCurrentPlaying
@@ -48,6 +59,8 @@ data class DiscoverCollectionActions(
     val onPlayCandidate: (CatalogTrackCandidate) -> Unit,
     val onDownloadCandidate: (CatalogTrackCandidate) -> Unit,
     val onSelectArtist: (String) -> Unit = {},
+    val onOpenSavedPlaylist: (() -> Unit)? = null,
+    val isPlaylistSaved: Boolean = false,
     val albumDownloadProgress: ActiveAlbumDownloadProgress = ActiveAlbumDownloadProgress(),
 )
 
@@ -82,6 +95,8 @@ fun DiscoverCollectionDetailView(
         onPlayCandidate = actions.onPlayCandidate,
         onDownloadCandidate = actions.onDownloadCandidate,
         onSelectArtist = actions.onSelectArtist,
+        onOpenSavedPlaylist = actions.onOpenSavedPlaylist,
+        isPlaylistSaved = actions.isPlaylistSaved,
         artist = artist,
         modifier = modifier,
     )
@@ -103,6 +118,8 @@ fun DiscoverCollectionDetailView(
     onPlayCandidate: (CatalogTrackCandidate) -> Unit,
     onDownloadCandidate: (CatalogTrackCandidate) -> Unit,
     onSelectArtist: (String) -> Unit = {},
+    onOpenSavedPlaylist: (() -> Unit)? = null,
+    isPlaylistSaved: Boolean = false,
     albumStatus: ItemLibraryStatus = ItemLibraryStatus.NOT_IN_LIBRARY,
     albumDownloadProgress: ActiveAlbumDownloadProgress = ActiveAlbumDownloadProgress(),
     currentItem: PlayableItem? = null,
@@ -177,54 +194,97 @@ fun DiscoverCollectionDetailView(
             return
         }
 
-        val activeDownloads = LocalDiscoverContext.current.activeDownloads
-        val downloadIndex = remember(activeDownloads) { activeDownloads.buildUiIndex() }
+        val discoverContext = LocalDiscoverContext.current
+        val activeDownloads = discoverContext.activeDownloads
+        val downloadIndex =
+            if (!discoverContext.activeDownloadsIndex.isEmpty) {
+                discoverContext.activeDownloadsIndex
+            } else {
+                remember(activeDownloads) { activeDownloads.buildUiIndex() }
+            }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 96.dp),
         ) {
             item(key = "collection-hero-header") {
-                val artistName = candidates.firstOrNull()?.artist?.takeIf { it.isNotBlank() } ?: artist.orEmpty()
+                val subtitleText =
+                    if (kind == CatalogCollectionKind.PLAYLIST) {
+                        artist?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
                 val fallback =
                     when (kind) {
                         CatalogCollectionKind.PLAYLIST -> Icons.AutoMirrored.Filled.QueueMusic
                         CatalogCollectionKind.GENRE -> Icons.Default.Album
                         else -> Icons.Default.MusicNote
                     }
+                val canDownload = albumStatus != ItemLibraryStatus.DOWNLOADED && candidates.isNotEmpty()
                 CollectionDetailHero(
                     title = title,
-                    subtitle = artistName.takeIf { it.isNotBlank() },
+                    subtitle = subtitleText,
                     metadata = "${candidates.size} canciones",
                     artworkUri = coverUrl,
                     fallbackIcon = fallback,
-                    onSubtitleClick =
-                        if (artistName.isNotBlank()) {
-                            { onSelectArtist(artistName) }
-                        } else {
-                            null
-                        },
+                    onSubtitleClick = null,
                     onPlay = onPlayAll,
                     onShuffle = onShuffle,
                     playEnabled = candidates.isNotEmpty(),
                     shuffleEnabled = candidates.isNotEmpty(),
                     actionButtons = {
-                        if (kind == CatalogCollectionKind.ALBUM) {
-                            AlbumLibraryActionButton(
-                                status = albumStatus,
-                                onSave = onSaveAlbum,
-                                onAlreadySaved = {},
-                                modifier = Modifier.size(36.dp),
-                            )
-                        }
-
-                        if (albumStatus != ItemLibraryStatus.DOWNLOADED) {
+                        if (canDownload) {
                             AlbumDownloadStateButton(
                                 progress = albumDownloadProgress,
                                 onDownload = onDownloadAll,
                             )
                         }
                     },
+                    bannerContent =
+                        if (kind == CatalogCollectionKind.PLAYLIST && candidates.isNotEmpty()) {
+                            {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (isPlaylistSaved && onOpenSavedPlaylist != null) {
+                                                onOpenSavedPlaylist()
+                                            } else {
+                                                onSaveAlbum()
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            imageVector =
+                                                if (isPlaylistSaved) {
+                                                    Icons.Default.BookmarkAdded
+                                                } else {
+                                                    Icons.AutoMirrored.Filled.PlaylistAdd
+                                                },
+                                            contentDescription = null,
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = if (isPlaylistSaved) "En biblioteca" else "Guardar",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (canDownload) {
+                                        DownloadMissingTracksButton(
+                                            onClick = onDownloadAll,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            null
+                        },
                 )
             }
 

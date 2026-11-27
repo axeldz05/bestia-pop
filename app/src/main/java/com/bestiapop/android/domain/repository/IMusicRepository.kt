@@ -277,28 +277,14 @@ interface IMusicRepository {
     ) {}
 
     /**
-     * Level 2: Creates a playlist and populates it with mixed local and remote playables.
-     * Local items are linked as song references; remote items are saved as pending tracks.
-     *
-     * @return new playlist id, or null if [items] is empty and [allowEmpty] is false
+     * Level 1: Links local items as song cross-refs and persists remote items as pending tracks
+     * inside an existing playlist [playlistId].
      */
-    suspend fun createPlaylistWithPlayables(
-        name: String,
+    suspend fun addPlayablesToPlaylist(
+        playlistId: Long,
         items: List<PlayableItem>,
-        description: String? = null,
-        coverUri: String? = null,
-        allowEmpty: Boolean = false,
-    ): Long? {
-        if (items.isEmpty() && !allowEmpty) return null
-        val effectiveCover =
-            coverUri?.takeIf(String::isNotBlank)
-                ?: items.firstArtworkUri()
-        val playlistId =
-            createPlaylist(
-                name = name,
-                description = description,
-                coverUri = effectiveCover,
-            )
+    ) {
+        if (items.isEmpty()) return
         val pending = ArrayList<PlaylistPendingTrack>()
         items.forEachIndexed { index, item ->
             when (item) {
@@ -324,6 +310,32 @@ interface IMusicRepository {
         if (pending.isNotEmpty()) {
             addPlaylistPendingTracks(pending)
         }
+    }
+
+    /**
+     * Level 2: Creates a playlist and populates it with mixed local and remote playables.
+     * Local items are linked as song references; remote items are saved as pending tracks.
+     *
+     * @return new playlist id, or null if [items] is empty and [allowEmpty] is false
+     */
+    suspend fun createPlaylistWithPlayables(
+        name: String,
+        items: List<PlayableItem>,
+        description: String? = null,
+        coverUri: String? = null,
+        allowEmpty: Boolean = false,
+    ): Long? {
+        if (items.isEmpty() && !allowEmpty) return null
+        val effectiveCover =
+            coverUri?.takeIf(String::isNotBlank)
+                ?: items.firstArtworkUri()
+        val playlistId =
+            createPlaylist(
+                name = name,
+                description = description,
+                coverUri = effectiveCover,
+            )
+        addPlayablesToPlaylist(playlistId, items)
         return playlistId
     }
 
@@ -348,6 +360,15 @@ interface IMusicRepository {
     )
 
     suspend fun enrichPlaylistPendingArtworks(playlistId: Long) {}
+
+    suspend fun rematchPlaylistPendingTracks(playlistId: Long) {}
+
+    suspend fun getPersistedArtistPhotos(): Map<String, String> = emptyMap()
+
+    suspend fun saveArtistPhotoUri(
+        artistName: String,
+        photoUri: String,
+    ) {}
 
     suspend fun downloadAndSaveOnlineTrack(
         track: OnlineCatalogTrack,

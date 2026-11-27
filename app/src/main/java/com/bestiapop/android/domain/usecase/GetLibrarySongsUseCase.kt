@@ -825,8 +825,10 @@ class GetLibrarySongsUseCase {
                     )
                 }
                 val photoArt =
-                    artistPhotoMap[displayName]
+                    artistPhotoMap[key]
+                        ?: artistPhotoMap[displayName]
                         ?: variants.firstNotNullOfOrNull { artistPhotoMap[it] }
+                        ?: variants.firstNotNullOfOrNull { artistPhotoMap[MetadataSplitter.artistIdentityKey(it)] }
                         ?: artistSongs.firstArtworkUri()
                 Artist(
                     name = displayName,

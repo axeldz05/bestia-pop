@@ -90,17 +90,23 @@ fun preloadArtwork(
     context.imageLoader.enqueue(request)
 }
 
+private fun isRemoteNetworkUri(uri: String): Boolean =
+    uri.startsWith("http://", ignoreCase = true) ||
+        uri.startsWith("https://", ignoreCase = true)
+
 suspend fun preloadArtworkSuspend(
     context: Context,
     uri: String?,
     sizePx: Int? = null,
 ): Boolean {
-    if (uri.isNullOrEmpty() || unresolvableArtworkUris.contains(uri)) return false
+    if (uri.isNullOrEmpty() || (!isRemoteNetworkUri(uri) && unresolvableArtworkUris.contains(uri))) return false
     if (isArtworkCachedInMemory(context, uri, sizePx)) return false
     val request = buildArtworkImageRequest(context, uri, sizePx)
     val result = context.imageLoader.execute(request)
     if (result is coil.request.ErrorResult) {
-        unresolvableArtworkUris.add(uri)
+        if (!isRemoteNetworkUri(uri)) {
+            unresolvableArtworkUris.add(uri)
+        }
         return false
     }
     return true
@@ -113,7 +119,7 @@ fun rememberArtworkRequest(
 ): ImageRequest? {
     val context = LocalContext.current
     return remember(uri, sizePx) {
-        if (uri.isNullOrEmpty() || unresolvableArtworkUris.contains(uri)) {
+        if (uri.isNullOrEmpty() || (!isRemoteNetworkUri(uri) && unresolvableArtworkUris.contains(uri))) {
             null
         } else {
             buildArtworkImageRequest(context, uri, sizePx)
@@ -152,7 +158,7 @@ fun ArtworkThumbnail(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
                 onError = {
-                    if (artworkUri != null) {
+                    if (artworkUri != null && !isRemoteNetworkUri(artworkUri)) {
                         unresolvableArtworkUris.add(artworkUri)
                     }
                 },

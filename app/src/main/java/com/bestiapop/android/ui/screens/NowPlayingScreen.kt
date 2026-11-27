@@ -242,18 +242,25 @@ fun NowPlayingScreen(
 
     fun goToLibrary(open: () -> Unit) {
         viewModel.setSearchQuery("")
-        viewModel.setSelectedNavIndex(NAV_LIBRARY)
+        viewModel.dismissDiscoverDetails()
+        if (viewModel.selectedNavIndex.value != NAV_LIBRARY) {
+            viewModel.setSelectedNavIndex(NAV_LIBRARY)
+        }
         open()
         onDismiss()
     }
 
     fun goToPlaylists(open: () -> Unit) {
+        viewModel.dismissDiscoverDetails()
         open()
         onDismiss()
     }
 
     fun goToDiscover(open: () -> Unit) {
-        viewModel.setSelectedNavIndex(NAV_DISCOVER)
+        viewModel.clearLibraryNavigation()
+        if (viewModel.selectedNavIndex.value != NAV_DISCOVER) {
+            viewModel.setSelectedNavIndex(NAV_DISCOVER)
+        }
         open()
         onDismiss()
     }

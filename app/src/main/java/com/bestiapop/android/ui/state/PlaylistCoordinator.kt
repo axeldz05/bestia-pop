@@ -4,6 +4,8 @@ import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Playlist
 import com.bestiapop.android.data.model.PlaylistPendingTrack
 import com.bestiapop.android.data.model.Song
+import com.bestiapop.android.data.model.TrackMeta
+import com.bestiapop.android.data.model.toIdentity
 import com.bestiapop.android.domain.repository.IMusicRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -66,6 +68,66 @@ class PlaylistCoordinator(
     ) {
         scope.launch {
             repository.addSongToPlaylist(playlistId, song.id)
+        }
+    }
+
+    fun addTrackToPlaylist(
+        playlistId: Long,
+        track: TrackMeta,
+    ) {
+        if (track is Song) {
+            addSongToPlaylist(playlistId, track)
+            return
+        }
+        scope.launch {
+            val existingSongs = repository.getPlaylistSongsOrdered(playlistId)
+            val existingPending = repository.getPlaylistPendingTracks(playlistId)
+            val nextPos =
+                maxOf(
+                    existingSongs.size,
+                    (existingPending.maxOfOrNull { it.position } ?: -1) + 1,
+                )
+            val alreadyPending =
+                existingPending.any {
+                    it.artist.equals(track.artist, ignoreCase = true) &&
+                        it.title.equals(track.title, ignoreCase = true)
+                }
+            if (!alreadyPending) {
+                repository.addPlaylistPendingTracks(
+                    listOf(
+                        PlaylistPendingTrack(
+                            identity = track.toIdentity(),
+                            playlistId = playlistId,
+                            position = nextPos,
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun createPlaylistWithPendingTrack(
+        name: String,
+        description: String? = null,
+        coverUri: String? = null,
+        track: TrackMeta,
+        onCreated: ((Long) -> Unit)? = null,
+    ) {
+        scope.launch {
+            val item =
+                if (track is Song) {
+                    PlayableItem.Local(track)
+                } else {
+                    PlayableItem.Remote(identity = track.toIdentity())
+                }
+            val id =
+                repository.createPlaylistWithPlayables(
+                    name = name,
+                    items = listOf(item),
+                    description = description,
+                    coverUri = coverUri ?: track.artworkUri,
+                ) ?: return@launch
+            onCreated?.invoke(id)
         }
     }
 

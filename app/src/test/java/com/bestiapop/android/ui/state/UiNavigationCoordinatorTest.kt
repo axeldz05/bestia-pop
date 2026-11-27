@@ -131,4 +131,40 @@ class UiNavigationCoordinatorTest {
             assertEquals(0L, coordinator.homeTabReselectedTrigger.value)
             assertEquals(0L, coordinator.settingsTabReselectedTrigger.value)
         }
+
+    @Test
+    fun activeDetailLayer_tracksLibraryAndDiscoverTransitionsAndClearsLocalStack() =
+        runTest {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            val libraryPrefs = LibraryPreferencesRepository(context)
+
+            val coordinator =
+                UiNavigationCoordinator(
+                    scope = this,
+                    libraryPreferences = libraryPrefs,
+                    onClearSearchQuery = {},
+                    onCloseDiscoverSessionUi = {},
+                    onResetHomeExternal = {},
+                    onOpenListenBrainzPlaylist = {},
+                    onOpenCfRecommendations = {},
+                    onRestoreListenBrainzPlaylist = { true },
+                    onRestoreCfRecommendations = { true },
+                    isLbPlaylistDetailLoaded = { false },
+                    isCfRecommendationsLoaded = { false },
+                    toast = {},
+                )
+
+            coordinator.openLibraryArtist("Daft Punk")
+            assertEquals(ActiveDetailLayer.LIBRARY, coordinator.navigation.value.activeDetailLayer)
+
+            // Opening a streaming-only detail over a local artist switches focus to DISCOVER
+            coordinator.setActiveDetailLayer(ActiveDetailLayer.DISCOVER)
+            assertEquals(ActiveDetailLayer.DISCOVER, coordinator.navigation.value.activeDetailLayer)
+            assertEquals("Daft Punk", coordinator.navigation.value.libraryStack.artistName)
+
+            // Navigating to Discover clears stale local stack
+            coordinator.clearLibraryNavigation()
+            assertEquals(LibraryBrowseStack.EMPTY, coordinator.navigation.value.libraryStack)
+            assertEquals(ActiveDetailLayer.DISCOVER, coordinator.navigation.value.activeDetailLayer)
+        }
 }

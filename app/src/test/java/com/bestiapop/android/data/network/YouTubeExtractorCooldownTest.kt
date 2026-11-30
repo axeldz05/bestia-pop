@@ -243,6 +243,74 @@ class YouTubeExtractorCooldownTest {
             assertEquals("101", playerReq.getHeader("X-YouTube-Client-Name"))
         }
 
+    @Test
+    fun selectBestAudioFormatUrl_prefersOriginalOverHigherBitrateDubbedTrack() {
+        val adaptive =
+            org.json.JSONArray().apply {
+                put(
+                    JSONObject().apply {
+                        put("url", "https://media.invalid/dubbed-es.m4a")
+                        put("mimeType", "audio/mp4; codecs=\"mp4a.40.2\"")
+                        put("bitrate", 256000)
+                        put(
+                            "audioTrack",
+                            JSONObject().apply {
+                                put("displayName", "Spanish")
+                                put("audioIsDefault", false)
+                            },
+                        )
+                    },
+                )
+                put(
+                    JSONObject().apply {
+                        put("url", "https://media.invalid/original-en.m4a")
+                        put("mimeType", "audio/mp4; codecs=\"mp4a.40.2\"")
+                        put("bitrate", 128000)
+                        put(
+                            "audioTrack",
+                            JSONObject().apply {
+                                put("displayName", "English (original)")
+                                put("audioIsDefault", true)
+                            },
+                        )
+                    },
+                )
+            }
+
+        val selected = YouTubeExtractor.selectBestAudioFormatUrl(adaptive, null)
+        assertEquals("https://media.invalid/original-en.m4a", selected)
+    }
+
+    @Test
+    fun resolveYouTubeQueryOrId_stripsRemotePseudoUrisAndUsesMetadataQuery() {
+        val streamHistoryTrack =
+            com.bestiapop.android.data.model.OnlineCatalogTrack(
+                identity =
+                    com.bestiapop.android.data.model.TrackIdentity(
+                        title = "Nude",
+                        artist = "Radiohead",
+                    ),
+                id = "remote://stream/abcd1234",
+                audioUrl = "remote://stream/abcd1234",
+            )
+        assertEquals("Radiohead Nude", YouTubeExtractor.resolveYouTubeQueryOrId(streamHistoryTrack))
+
+        val ytHistoryTrack =
+            streamHistoryTrack.copy(
+                id = "remote://yt/dQw4w9WgXcQ",
+                audioUrl = "remote://yt/dQw4w9WgXcQ",
+            )
+        assertEquals("dQw4w9WgXcQ", YouTubeExtractor.resolveYouTubeQueryOrId(ytHistoryTrack))
+    }
+
+    @Test
+    fun profileCooldown_isolatesTvDowngradedFromTvEmbed_whileGlobalNameCoolsBoth() {
+        YouTubeExtractor.reportClientHttpFailure("TVHTML5_5", 403)
+        assertTrue(YouTubeExtractor.isClientOnCooldown("TVHTML5_5"))
+        assertFalse(YouTubeExtractor.isClientOnCooldown("TVHTML5_7"))
+        assertFalse(YouTubeExtractor.isClientOnCooldown("TVHTML5"))
+    }
+
     private fun enqueueJson(body: String) {
         server.enqueue(
             MockResponse()

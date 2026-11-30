@@ -2,7 +2,9 @@ package com.bestiapop.android.data.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -13,11 +15,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import kotlin.coroutines.cancellation.CancellationException
 
 internal fun interface ApkValidator {
@@ -34,24 +40,72 @@ internal class PackageManagerApkValidator(
     override fun validate(apk: File): Result<Unit> =
         runCatching {
             val archive =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    packageManager.getPackageArchiveInfo(
-                        apk.absolutePath,
-                        PackageManager.PackageInfoFlags.of(0),
-                    )
-                } else {
-                    packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
-                } ?: error("El archivo descargado no es un APK válido")
+                (
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        packageManager.getPackageArchiveInfo(
+                            apk.absolutePath,
+                            PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                        )
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        packageManager.getPackageArchiveInfo(apk.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                    } else {
+                        packageManager.getPackageArchiveInfo(apk.absolutePath, PackageManager.GET_SIGNATURES)
+                    }
+                ) ?: error("El archivo descargado no es un APK válido")
+
             check(archive.packageName == expectedPackageName) {
                 "El APK descargado pertenece a otra aplicación"
             }
+
+            val installed =
+                (
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        packageManager.getPackageInfo(
+                            expectedPackageName,
+                            PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                        )
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        packageManager.getPackageInfo(expectedPackageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                    } else {
+                        packageManager.getPackageInfo(expectedPackageName, PackageManager.GET_SIGNATURES)
+                    }
+                ) ?: error("No se pudo verificar la firma instalada")
+
+            val archiveSigners = signerDigests(archive)
+            val installedSigners = signerDigests(installed)
+            check(archiveSigners.isNotEmpty() && installedSigners.isNotEmpty() && archiveSigners == installedSigners) {
+                "La firma del APK no coincide con la aplicación instalada"
+            }
         }
+
+    @Suppress("DEPRECATION")
+    private fun signerDigests(info: PackageInfo): Set<String> {
+        val signatures: Array<Signature>? =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.signingInfo?.apkContentsSigners
+            } else {
+                info.signatures
+            }
+        if (signatures.isNullOrEmpty()) return emptySet()
+        val md = MessageDigest.getInstance("SHA-256")
+        return signatures.mapTo(HashSet(signatures.size)) { sig ->
+            md.digest(sig.toByteArray()).joinToString("") { b -> "%02x".format(b) }
+        }
+    }
 }
 
 internal class ApkUpdateDownloader(
     private val http: OkHttpClient,
     private val validator: ApkValidator,
+    private val isAllowedDownloadUrl: (HttpUrl) -> Boolean = GitHubReleaseUrls::isAllowedAssetUrl,
 ) {
+    private val redirectSafeHttp: OkHttpClient =
+        http
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+
     suspend fun download(
         url: String,
         dest: File,
@@ -64,14 +118,10 @@ internal class ApkUpdateDownloader(
                 dest.parentFile?.mkdirs()
                 part.delete()
                 dest.delete()
-                val request =
-                    Request
-                        .Builder()
-                        .url(url)
-                        .header("User-Agent", userAgent)
-                        .get()
-                        .build()
-                http.newCall(request).execute().use { response ->
+                val initialUrl =
+                    url.trim().toHttpUrlOrNull()?.takeIf(isAllowedDownloadUrl)
+                        ?: error("URL de descarga APK no permitida")
+                executeWithValidatedRedirects(initialUrl, userAgent).use { response ->
                     check(response.isSuccessful) { "Descarga APK HTTP ${response.code}" }
                     val body = response.body ?: error("Descarga APK vacía")
                     val expectedBytes = body.contentLength()
@@ -119,6 +169,39 @@ internal class ApkUpdateDownloader(
                 Result.failure(e)
             }
         }
+
+    private fun executeWithValidatedRedirects(
+        initialUrl: HttpUrl,
+        userAgent: String,
+    ): Response {
+        var currentUrl = initialUrl
+        for (hop in 0..MAX_APK_REDIRECTS) {
+            val request =
+                Request
+                    .Builder()
+                    .url(currentUrl)
+                    .header("User-Agent", userAgent)
+                    .get()
+                    .build()
+            val response = redirectSafeHttp.newCall(request).execute()
+            if (response.code !in REDIRECT_CODES) {
+                return response
+            }
+            val location = response.header("Location")
+            response.close()
+            check(!location.isNullOrBlank()) { "Redirección APK sin destino" }
+            val nextUrl =
+                currentUrl.resolve(location)?.takeIf(isAllowedDownloadUrl)
+                    ?: error("Redirección APK hacia origen no permitido")
+            currentUrl = nextUrl
+        }
+        error("Demasiadas redirecciones al descargar APK")
+    }
+
+    private companion object {
+        const val MAX_APK_REDIRECTS = 5
+        val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+    }
 }
 
 object ApkUpdateInstaller {

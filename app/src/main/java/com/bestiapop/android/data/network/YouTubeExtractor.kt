@@ -1,5 +1,6 @@
 package com.bestiapop.android.data.network
 
+import com.bestiapop.android.BuildConfig
 import com.bestiapop.android.data.model.CatalogPlaylist
 import com.bestiapop.android.data.model.CatalogTrackCandidate
 import com.bestiapop.android.data.model.OnlineCatalogTrack
@@ -30,6 +31,7 @@ data class YouTubeStreamResult(
     val audioUrl: String,
     val userAgent: String,
     val clientName: String = "VISIONOS",
+    val clientProfileKey: String = clientName,
 ) : TrackMeta by identity {
     companion object {
         /** L2: flat stream construction (identity is Level 1). */
@@ -504,6 +506,50 @@ private fun parseStreamingItemSection(
 object YouTubeExtractor {
     fun videoThumbnailUrl(videoId: String): String = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
 
+    /**
+     * Lightweight single-video metadata lookup via YouTube oEmbed so pasted watch/shorts/live
+     * links get a parsed artist and title before entering download preflight.
+     */
+    suspend fun fetchVideoIdentity(urlOrId: String): Result<TrackIdentity> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val videoId =
+                    extractYouTubeId(urlOrId)
+                        ?: throw IllegalArgumentException("URL de YouTube inválida")
+                val watchUrl = "https://www.youtube.com/watch?v=$videoId"
+                val oembedUrl =
+                    "https://www.youtube.com/oembed?url=" +
+                        java.net.URLEncoder.encode(watchUrl, "UTF-8") +
+                        "&format=json"
+                val request = Request.Builder().url(oembedUrl).build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        return@runCatching TrackIdentity(
+                            title = videoId,
+                            artist = "YouTube",
+                            album = "",
+                            artworkUri = videoThumbnailUrl(videoId),
+                        )
+                    }
+                    val json = JSONObject(response.body?.string().orEmpty())
+                    val rawTitle = json.optString("title").ifBlank { videoId }
+                    val rawAuthor = json.optString("author_name").ifBlank { "YouTube" }
+                    val (title, artist) = formatTitleAndArtist(rawTitle, rawAuthor)
+                    val thumb =
+                        json
+                            .optString("thumbnail_url")
+                            .takeIf { it.isNotBlank() }
+                            ?: videoThumbnailUrl(videoId)
+                    TrackIdentity(
+                        title = title.ifBlank { videoId },
+                        artist = artist.ifBlank { "YouTube" },
+                        album = "",
+                        artworkUri = thumb,
+                    )
+                }
+            }
+        }
+
     private val defaultClient =
         HttpClients.api
             .newBuilder()
@@ -516,8 +562,26 @@ object YouTubeExtractor {
     @Volatile
     private var endpoints = YouTubeEndpoints()
 
-    private val searchCache = java.util.concurrent.ConcurrentHashMap<String, List<ParsedHit>>()
-    private val playlistSearchCache = java.util.concurrent.ConcurrentHashMap<String, List<CatalogPlaylist>>()
+    private data class TimedCacheEntry<T>(
+        val value: T,
+        val cachedAtMs: Long,
+    )
+
+    private val searchCache = java.util.concurrent.ConcurrentHashMap<String, TimedCacheEntry<List<ParsedHit>>>()
+    private val playlistSearchCache = java.util.concurrent.ConcurrentHashMap<String, TimedCacheEntry<List<CatalogPlaylist>>>()
+
+    private const val SEARCH_CACHE_TTL_MS = 15 * 60 * 1000L
+    private const val VISITOR_DATA_TTL_MS = 30 * 60 * 1000L
+    private const val MAX_SEARCH_CACHE_ENTRIES = 100
+
+    private fun <T> pruneTimedCache(cache: java.util.concurrent.ConcurrentHashMap<String, TimedCacheEntry<T>>) {
+        val now = System.currentTimeMillis()
+        cache.entries.removeIf { now - it.value.cachedAtMs > SEARCH_CACHE_TTL_MS }
+        while (cache.size >= MAX_SEARCH_CACHE_ENTRIES) {
+            val oldestKey = cache.entries.minByOrNull { it.value.cachedAtMs }?.key ?: break
+            cache.remove(oldestKey)
+        }
+    }
 
     fun clearSearchCaches() {
         searchCache.clear()
@@ -556,6 +620,7 @@ object YouTubeExtractor {
         val osName: String,
         val osVersion: String,
         val extraContextJson: String?,
+        val profileKey: String = name,
     )
 
     // yt-dlp: TVHTML5 7.x is SABR-only; 5.x still returns HTTPS URLs without PO token.
@@ -569,6 +634,7 @@ object YouTubeExtractor {
             osName = "TV",
             osVersion = "5.0",
             extraContextJson = null,
+            profileKey = "TVHTML5_5",
         )
 
     private val TV_EMBED =
@@ -583,6 +649,7 @@ object YouTubeExtractor {
             osName = "TV",
             osVersion = "7.0",
             extraContextJson = null,
+            profileKey = "TVHTML5_7",
         )
 
     private val VISION_OS =
@@ -603,7 +670,7 @@ object YouTubeExtractor {
         ClientProfile(
             name = "ANDROID_MUSIC",
             version = "7.27.52",
-            apiKey = "AIzaSyAOghZGza2MQSZkY_zfZ370N-PUdXEo8AI",
+            apiKey = BuildConfig.YOUTUBE_ANDROID_MUSIC_API_KEY,
             userAgent = "com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14)",
             clientId = "21",
             osName = "Android",
@@ -615,7 +682,7 @@ object YouTubeExtractor {
         ClientProfile(
             name = "ANDROID",
             version = "21.26.364",
-            apiKey = "AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w",
+            apiKey = BuildConfig.YOUTUBE_ANDROID_MAIN_API_KEY,
             userAgent = "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
             clientId = "3",
             osName = "Android",
@@ -652,6 +719,9 @@ object YouTubeExtractor {
         return true
     }
 
+    private fun isClientProfileOnCooldown(profile: ClientProfile): Boolean =
+        isClientOnCooldown(profile.name) || isClientOnCooldown(profile.profileKey)
+
     internal fun setClientCooldownForTest(
         clientName: String,
         expiryEpochMs: Long,
@@ -687,7 +757,7 @@ object YouTubeExtractor {
     private val YOUTUBE_ID_EXACT_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]{11}$")
     private val YOUTUBE_URL_PATTERN =
         Pattern.compile(
-            "(?:youtube\\.com\\/(?:[^\\/]+\\/.+\\/|(?:v|e(?:mbed)?)\\/" +
+            "(?:youtube\\.com\\/(?:[^\\/]+\\/.+\\/|(?:v|e(?:mbed)?|shorts|live)\\/" +
                 "|.*[?&]v=)|youtu\\.be\\/|music\\.youtube\\.com\\/watch\\?v=)" +
                 "([a-zA-Z0-9_-]{11})",
         )
@@ -1020,18 +1090,28 @@ object YouTubeExtractor {
      * Catalog providers (Deezer/iTunes) store numeric ids — those must not be sent to YouTube search.
      */
     fun resolveYouTubeQueryOrId(track: OnlineCatalogTrack): String {
-        extractYouTubeId(track.id)?.let { return it }
+        val idTrimmed = track.id.trim()
+        if (idTrimmed.startsWith("remote://yt/", ignoreCase = true)) {
+            val ytTarget = idTrimmed.removePrefix("remote://yt/").trim()
+            if (ytTarget.isNotBlank()) return ytTarget
+        }
+        extractYouTubeId(idTrimmed)?.let { return it }
         val audioTrimmed = track.audioUrl.trim()
         if (audioTrimmed.contains("youtube.com") || audioTrimmed.contains("youtu.be")) {
             return audioTrimmed
         }
         extractYouTubeId(audioTrimmed)?.let { return audioTrimmed }
-        if (audioTrimmed.isNotBlank() && !audioTrimmed.startsWith("http", ignoreCase = true) &&
-            audioTrimmed.any { it.isLetter() } && !ISRC_REGEX.matches(audioTrimmed)
+        if (audioTrimmed.isNotBlank() &&
+            !audioTrimmed.startsWith("http", ignoreCase = true) &&
+            !audioTrimmed.startsWith("remote://", ignoreCase = true) &&
+            audioTrimmed.any { it.isLetter() } &&
+            !ISRC_REGEX.matches(audioTrimmed)
         ) {
             return audioTrimmed
         }
-        return track.youtubeSearchQuery().ifBlank { track.id }
+        return track.youtubeSearchQuery().ifBlank {
+            idTrimmed.takeUnless { it.startsWith("remote://", ignoreCase = true) }.orEmpty()
+        }
     }
 
     private data class ParsedHit(
@@ -1189,8 +1269,11 @@ object YouTubeExtractor {
             val trimmed = query.trim()
             if (trimmed.isEmpty()) return@withContext emptyList()
             val cacheKey = trimmed.lowercase()
-            searchCache[cacheKey]?.let { cachedHits ->
-                return@withContext rankSearchHits(cachedHits, expected)
+            searchCache[cacheKey]?.let { entry ->
+                if (System.currentTimeMillis() - entry.cachedAtMs < SEARCH_CACHE_TTL_MS) {
+                    return@withContext rankSearchHits(entry.value, expected)
+                }
+                searchCache.remove(cacheKey)
             }
 
             val hits = mutableListOf<ParsedHit>()
@@ -1286,8 +1369,8 @@ object YouTubeExtractor {
             }
 
             if (hits.isNotEmpty()) {
-                if (searchCache.size > 200) searchCache.clear()
-                searchCache[cacheKey] = hits.toList()
+                pruneTimedCache(searchCache)
+                searchCache[cacheKey] = TimedCacheEntry(hits.toList(), System.currentTimeMillis())
             }
             return@withContext rankSearchHits(hits, expected)
         }
@@ -1337,7 +1420,12 @@ object YouTubeExtractor {
             val trimmed = query.trim()
             if (trimmed.isEmpty()) return@withContext results
             val cacheKey = trimmed.lowercase()
-            playlistSearchCache[cacheKey]?.let { return@withContext it }
+            playlistSearchCache[cacheKey]?.let { entry ->
+                if (System.currentTimeMillis() - entry.cachedAtMs < SEARCH_CACHE_TTL_MS) {
+                    return@withContext entry.value
+                }
+                playlistSearchCache.remove(cacheKey)
+            }
             val seenIds = mutableSetOf<String>()
 
             // 1. Direct playlist link or ID query check
@@ -1369,7 +1457,8 @@ object YouTubeExtractor {
                             provider = "YouTube",
                         ),
                     )
-                    playlistSearchCache[cacheKey] = results
+                    pruneTimedCache(playlistSearchCache)
+                    playlistSearchCache[cacheKey] = TimedCacheEntry(results.toList(), System.currentTimeMillis())
                     return@withContext results
                 }
             }
@@ -1466,8 +1555,8 @@ object YouTubeExtractor {
             }
 
             if (results.isNotEmpty()) {
-                if (playlistSearchCache.size > 200) playlistSearchCache.clear()
-                playlistSearchCache[cacheKey] = results
+                pruneTimedCache(playlistSearchCache)
+                playlistSearchCache[cacheKey] = TimedCacheEntry(results.toList(), System.currentTimeMillis())
             }
             results
         }
@@ -1768,7 +1857,7 @@ object YouTubeExtractor {
                             TrackIdentity(
                                 title = title,
                                 artist = artist,
-                                album = playlistTitle,
+                                album = "",
                                 durationMs = durationMs,
                                 artworkUri = coverUrl,
                             )
@@ -1820,7 +1909,7 @@ object YouTubeExtractor {
                                 TrackIdentity(
                                     title = title,
                                     artist = artist,
-                                    album = playlistTitle,
+                                    album = "",
                                     durationMs = 0L,
                                     artworkUri = coverUrl,
                                 )
@@ -1927,9 +2016,14 @@ object YouTubeExtractor {
             val candidateProfiles =
                 AUDIO_CLIENTS
                     .filter {
-                        it.name !in excludedClients && !isClientOnCooldown(it.name)
+                        it.name !in excludedClients &&
+                            it.profileKey !in excludedClients &&
+                            !isClientProfileOnCooldown(it)
                     }.ifEmpty {
-                        AUDIO_CLIENTS.filter { it.name !in excludedClients }.ifEmpty { AUDIO_CLIENTS }
+                        AUDIO_CLIENTS
+                            .filter {
+                                it.name !in excludedClients && it.profileKey !in excludedClients
+                            }.ifEmpty { AUDIO_CLIENTS }
                     }
 
             var lastErrorReason = ""
@@ -2086,12 +2180,15 @@ object YouTubeExtractor {
         )
 
     @Volatile
-    private var cachedVisitorData: String? = null
+    private var cachedVisitorData: TimedCacheEntry<String>? = null
 
     private fun fetchVisitorData(videoId: String): String? {
         val cached = cachedVisitorData
         if (cached != null) {
-            return cached.ifEmpty { null }
+            if (System.currentTimeMillis() - cached.cachedAtMs < VISITOR_DATA_TTL_MS) {
+                return cached.value.ifEmpty { null }
+            }
+            cachedVisitorData = null
         }
         return try {
             val url = endpoint(endpoints.webBaseUrl, "watch?v=$videoId")
@@ -2111,7 +2208,7 @@ object YouTubeExtractor {
                     val match = VISITOR_DATA_REGEX.find(html)
                     val vData = match?.groupValues?.get(1)
                     if (!vData.isNullOrEmpty()) {
-                        cachedVisitorData = vData
+                        cachedVisitorData = TimedCacheEntry(vData, System.currentTimeMillis())
                     }
                     vData
                 } else {
@@ -2197,7 +2294,7 @@ object YouTubeExtractor {
                 if (reason.contains("bot", ignoreCase = true) ||
                     (status == "LOGIN_REQUIRED" && reason.contains("Sign in to confirm", ignoreCase = true))
                 ) {
-                    clientCooldowns[clientProfile.name] = System.currentTimeMillis() + DEFAULT_CLIENT_COOLDOWN_MS
+                    clientCooldowns[clientProfile.profileKey] = System.currentTimeMillis() + DEFAULT_CLIENT_COOLDOWN_MS
                 }
                 return Pair(null, reason)
             }
@@ -2218,65 +2315,89 @@ object YouTubeExtractor {
             val streamingData = json.optJSONObject("streamingData") ?: return Pair(null, "Formatos de streaming no disponibles")
             val adaptiveFormats = streamingData.optJSONArray("adaptiveFormats")
             val regularFormats = streamingData.optJSONArray("formats")
-
-            var bestAudioUrl: String? = null
-            var highestBitrate = 0
-            var isMp4Selected = false
-
-            fun checkFormatArray(arr: JSONArray?) {
-                if (arr == null) return
-                val isAdaptive = (arr === adaptiveFormats)
-                for (i in 0 until arr.length()) {
-                    val fmt = arr.getJSONObject(i)
-                    val url = fmt.optString("url")
-                    val mime = fmt.optString("mimeType")
-                    val bitrate = fmt.optInt("bitrate", 0)
-
-                    if (url.isEmpty()) continue
-
-                    val isAudioOnly = mime.contains("audio/")
-                    val isMuxedMp4 = !isAdaptive && mime.contains("video/mp4")
-
-                    if (!isAudioOnly && !isMuxedMp4) continue
-
-                    val isMp4Audio = isAudioOnly && (mime.contains("audio/mp4") || mime.contains("mp4a"))
-
-                    // Prioritize AAC/m4a audio (audio/mp4) over WebM/Opus for 100% ExoPlayer native compatibility
-                    if (isMp4Audio) {
-                        if (!isMp4Selected || bitrate > highestBitrate) {
-                            isMp4Selected = true
-                            highestBitrate = bitrate
-                            bestAudioUrl = url
-                        }
-                    } else if (!isMp4Selected) {
-                        if (bitrate > highestBitrate) {
-                            highestBitrate = bitrate
-                            bestAudioUrl = url
-                        }
-                    }
-                }
-            }
-
-            checkFormatArray(adaptiveFormats)
-            if (bestAudioUrl == null) {
-                checkFormatArray(regularFormats)
-            }
+            val bestAudioUrl = selectBestAudioFormatUrl(adaptiveFormats, regularFormats)
 
             if (bestAudioUrl != null) {
                 val streamResult =
                     YouTubeStreamResult(
+                        identity =
+                            TrackIdentity(
+                                title = title,
+                                artist = author,
+                                artworkUri = thumbUrl,
+                                durationMs = durationSec * 1000L,
+                            ),
                         videoId = videoId,
-                        title = title,
-                        artist = author,
-                        artworkUrl = thumbUrl,
-                        durationMs = durationSec * 1000L,
-                        audioUrl = bestAudioUrl!!,
+                        audioUrl = bestAudioUrl,
                         userAgent = clientProfile.userAgent.removeSuffix(" gzip").trim(),
                         clientName = clientProfile.name,
+                        clientProfileKey = clientProfile.profileKey,
                     )
                 return Pair(streamResult, null)
             }
         }
         return Pair(null, "No se encontraron URLs de audio sin descifrar")
+    }
+
+    internal fun selectBestAudioFormatUrl(
+        adaptiveFormats: JSONArray?,
+        regularFormats: JSONArray?,
+    ): String? {
+        fun findBest(
+            arr: JSONArray?,
+            isAdaptive: Boolean,
+        ): String? {
+            if (arr == null) return null
+            var bestUrl: String? = null
+            var bestTrackTier = -1
+            var bestIsMp4 = false
+            var bestBitrate = -1
+            for (i in 0 until arr.length()) {
+                val fmt = arr.optJSONObject(i) ?: continue
+                val url = fmt.optString("url")
+                if (url.isEmpty()) continue
+                val mime = fmt.optString("mimeType")
+                val isAudioOnly = mime.contains("audio/")
+                val isMuxedMp4 = !isAdaptive && mime.contains("video/mp4")
+                if (!isAudioOnly && !isMuxedMp4) continue
+
+                val trackTier = audioTrackOriginTier(fmt, url)
+                val isMp4Audio = isAudioOnly && (mime.contains("audio/mp4") || mime.contains("mp4a"))
+                val bitrate = fmt.optInt("bitrate", 0)
+                val isBetter =
+                    trackTier > bestTrackTier ||
+                        (trackTier == bestTrackTier && isMp4Audio && !bestIsMp4) ||
+                        (trackTier == bestTrackTier && isMp4Audio == bestIsMp4 && bitrate > bestBitrate)
+                if (isBetter) {
+                    bestUrl = url
+                    bestTrackTier = trackTier
+                    bestIsMp4 = isMp4Audio
+                    bestBitrate = bitrate
+                }
+            }
+            return bestUrl
+        }
+
+        return findBest(adaptiveFormats, isAdaptive = true)
+            ?: findBest(regularFormats, isAdaptive = false)
+    }
+
+    private fun audioTrackOriginTier(
+        fmt: JSONObject,
+        url: String,
+    ): Int {
+        val xtags = fmt.optString("xtags")
+        val hasDubbedTag =
+            xtags.contains("acont=dubbed", ignoreCase = true) ||
+                url.contains("acont=dubbed", ignoreCase = true)
+        val audioTrack = fmt.optJSONObject("audioTrack") ?: return if (hasDubbedTag) 0 else 1
+        val isDefault = audioTrack.optBoolean("audioIsDefault", false)
+        val displayName = audioTrack.optString("displayName")
+        val isOriginalLabel = displayName.contains("original", ignoreCase = true)
+        return when {
+            isOriginalLabel || (isDefault && !hasDubbedTag) -> 2
+            hasDubbedTag -> 0
+            else -> 0
+        }
     }
 }

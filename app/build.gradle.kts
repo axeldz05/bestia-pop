@@ -32,6 +32,33 @@ check(!githubRepository.contains('"') && !githubRepository.contains('\\')) {
     "GITHUB_REPOSITORY in github-release.properties must not contain quotes or backslashes"
 }
 
+val localPropertiesFile = rootProject.file("local.properties")
+val localProperties = Properties()
+if (localPropertiesFile.exists()) {
+    localPropertiesFile.inputStream().use { localProperties.load(it) }
+}
+fun resolveBuildProperty(name: String, defaultValue: String): String {
+    val raw =
+        (project.findProperty(name) as String?)
+            ?: localProperties.getProperty(name)
+            ?: defaultValue
+    val clean = raw.trim()
+    check(!clean.contains('"') && !clean.contains('\\')) {
+        "$name must not contain quotes or backslashes"
+    }
+    return clean
+}
+val youtubeAndroidMusicApiKey =
+    resolveBuildProperty(
+        "YOUTUBE_ANDROID_MUSIC_API_KEY",
+        "AIzaSyAOghZGza2MQSZkY_zfZ370N-PUdXEo8AI",
+    )
+val youtubeAndroidMainApiKey =
+    resolveBuildProperty(
+        "YOUTUBE_ANDROID_MAIN_API_KEY",
+        "AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w",
+    )
+
 android {
     namespace = "com.bestiapop.android"
     compileSdk = 36
@@ -47,6 +74,16 @@ android {
             "String",
             "GITHUB_REPOSITORY",
             "\"$githubRepository\""
+        )
+        buildConfigField(
+            "String",
+            "YOUTUBE_ANDROID_MUSIC_API_KEY",
+            "\"$youtubeAndroidMusicApiKey\""
+        )
+        buildConfigField(
+            "String",
+            "YOUTUBE_ANDROID_MAIN_API_KEY",
+            "\"$youtubeAndroidMainApiKey\""
         )
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

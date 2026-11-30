@@ -46,4 +46,25 @@ internal object GoogleVideoRange {
             }
         return "bytes=$startByte-$end"
     }
+
+    fun parseContentRangeStart(contentRangeHeader: String?): Long? {
+        val raw = contentRangeHeader?.trim() ?: return null
+        if (!raw.startsWith("bytes ", ignoreCase = true)) return null
+        val rangePart = raw.substring(6).substringBefore('/').trim()
+        if (rangePart.startsWith("*")) return null
+        return rangePart
+            .substringBefore('-')
+            .trim()
+            .toLongOrNull()
+            ?.takeIf { it >= 0L }
+    }
+
+    /** Parses the total entity byte length (`/<total>`) from an HTTP `Content-Range` header. */
+    fun parseContentRangeTotal(contentRangeHeader: String?): Long? {
+        val raw = contentRangeHeader?.trim() ?: return null
+        if (!raw.startsWith("bytes ", ignoreCase = true)) return null
+        val totalPart = raw.substring(6).substringAfter('/', "").trim()
+        if (totalPart.isEmpty() || totalPart == "*") return null
+        return totalPart.toLongOrNull()?.takeIf { it > 0L }
+    }
 }

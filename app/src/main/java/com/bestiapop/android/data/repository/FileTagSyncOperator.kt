@@ -14,6 +14,7 @@ import com.bestiapop.android.domain.util.libraryAlbumKeysInBucket
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 internal class FileTagSyncOperator(
@@ -23,6 +24,10 @@ internal class FileTagSyncOperator(
     private val tagWritePreferences: LibraryTagWritePreferencesRepository,
 ) {
     val postponedTagWrites = ConcurrentHashMap<Long, Song>()
+    private val fileLocks =
+        object : LinkedHashMap<String, Any>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Any>?): Boolean = size > MAX_FILE_LOCKS
+        }
     var isSongActiveInPlayback: (Long) -> Boolean = { false }
 
     suspend fun syncTagsToFiles(onProgress: LibraryScanProgress?): TagSyncSummary =
@@ -88,10 +93,28 @@ internal class FileTagSyncOperator(
         val file =
             audioStore.writableFile(song.uriString, song.folderPath)
                 ?: return TagWriteResult.NotWritable
-        val result = AudioTagWriter.write(song, file)
+        val result =
+            synchronized(lockFor(file)) {
+                if (isSongActiveInPlayback(song.id)) {
+                    postponedTagWrites[song.id] = song
+                    return@synchronized TagWriteResult.PostponedActivePlayback
+                }
+                AudioTagWriter.write(song, file)
+            }
         if (result is TagWriteResult.Success) {
             StorageUtils.scanFile(context, file.absolutePath)
         }
         return result
+    }
+
+    private fun lockFor(file: File): Any {
+        val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+        return synchronized(fileLocks) {
+            fileLocks.getOrPut(key) { Any() }
+        }
+    }
+
+    private companion object {
+        const val MAX_FILE_LOCKS = 512
     }
 }

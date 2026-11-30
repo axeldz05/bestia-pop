@@ -37,7 +37,7 @@ class GitHubUpdateClientIntegrationTest {
                 assertEquals(42, versionCode)
                 assertEquals("2.4.0", versionName)
                 assertEquals("Fixture changes", notes)
-                assertEquals("https://downloads.invalid/BestiaPop-2.4.0.apk", apkUrl)
+                assertEquals("https://objects.githubusercontent.com/BestiaPop-2.4.0.apk", apkUrl)
             }
             with(server.takeRequest()) {
                 assertEquals("GET", method)
@@ -113,7 +113,7 @@ class GitHubUpdateClientIntegrationTest {
               "prerelease": false,
               "assets": [{
                 "name": "BestiaPop-2.4.0.apk",
-                "browser_download_url": "https://downloads.invalid/BestiaPop-2.4.0.apk"
+                "browser_download_url": "https://objects.githubusercontent.com/BestiaPop-2.4.0.apk"
               }]
             }]
         """

@@ -60,9 +60,8 @@ class WebServerServiceIntegrationTest {
             managedNames = listOf("M_sica__cida.mp3", "SAME.MP3", "Otro Tema.flac"),
         ) { harness ->
             val request =
-                Request
-                    .Builder()
-                    .url(harness.url("/existing-files"))
+                harness
+                    .authenticatedRequest("/existing-files")
                     .build()
 
             client.newCall(request).execute().use { response ->
@@ -72,6 +71,92 @@ class WebServerServiceIntegrationTest {
                     listOf("m_sica__cida.mp3", "música ácida.mp3", "música_ácida.mp3", "otro tema.flac", "otro_tema.flac", "same.mp3"),
                     (0 until json.length()).map(json::getString),
                 )
+            }
+        }
+    }
+
+    @Test
+    fun unauthenticatedOrCrossOriginRequests_areRejected() {
+        withServer(advertisedHost = "127.0.0.1") { harness ->
+            val unauthExisting =
+                Request
+                    .Builder()
+                    .url(harness.url("/existing-files"))
+                    .build()
+            client.newCall(unauthExisting).execute().use { assertEquals(401, it.code) }
+
+            val unauthUpload =
+                Request
+                    .Builder()
+                    .url(harness.url("/upload-file?name=x.mp3"))
+                    .post("x".toRequestBody(AUDIO_TYPE))
+                    .build()
+            client.newCall(unauthUpload).execute().use { assertEquals(401, it.code) }
+
+            val wrongOrigin =
+                harness
+                    .authenticatedRequest("/upload-file?name=x.mp3")
+                    .header("Origin", "https://evil.example")
+                    .post("x".toRequestBody(AUDIO_TYPE))
+                    .build()
+            client.newCall(wrongOrigin).execute().use { assertEquals(403, it.code) }
+
+            val wrongContentType =
+                harness
+                    .authenticatedRequest("/upload-file?name=x.mp3")
+                    .post("x".toRequestBody("text/plain".toMediaType()))
+                    .build()
+            client.newCall(wrongContentType).execute().use { assertEquals(415, it.code) }
+
+            val wrongHostGet =
+                Request
+                    .Builder()
+                    .url(harness.url("/"))
+                    .header("Host", "evil.example:${harness.port}")
+                    .build()
+            client.newCall(wrongHostGet).execute().use { assertEquals(403, it.code) }
+        }
+    }
+
+    @Test
+    fun pinAuth_rejectsWrongPinLocksOutAfterFailuresAndIssuesSessionOnCorrectPin() {
+        withServer(accessPin = "654321") { harness ->
+            val jsonType = "application/json".toMediaType()
+            repeat(4) {
+                val bad =
+                    Request
+                        .Builder()
+                        .url(harness.url("/auth"))
+                        .post("""{"pin":"000000"}""".toRequestBody(jsonType))
+                        .build()
+                client.newCall(bad).execute().use { assertEquals(401, it.code) }
+            }
+            val fifthBad =
+                Request
+                    .Builder()
+                    .url(harness.url("/auth"))
+                    .post("""{"pin":"000000"}""".toRequestBody(jsonType))
+                    .build()
+            client.newCall(fifthBad).execute().use { assertEquals(429, it.code) }
+        }
+
+        withServer(accessPin = "654321") { harness ->
+            val jsonType = "application/json".toMediaType()
+            val good =
+                Request
+                    .Builder()
+                    .url(harness.url("/auth"))
+                    .post("""{"pin":"654321"}""".toRequestBody(jsonType))
+                    .build()
+            client.newCall(good).execute().use { response ->
+                assertEquals(200, response.code)
+                val setCookie = response.header("Set-Cookie").orEmpty()
+                assertTrue(setCookie.contains("bp_wifi_session="))
+                assertTrue(setCookie.contains("HttpOnly"))
+                assertTrue(setCookie.contains("SameSite=Strict"))
+                val json = org.json.JSONObject(response.body!!.string())
+                assertEquals("ok", json.getString("status"))
+                assertTrue(json.getString("csrfToken").isNotBlank())
             }
         }
     }
@@ -96,17 +181,11 @@ class WebServerServiceIntegrationTest {
             },
         ) { harness ->
             val bodyBytes = "fake-audio-content".toByteArray()
-            val url =
-                harness
-                    .url("/upload-file")
-                    .newBuilder()
-                    .addQueryParameter("name", "../../Música Ácida.mp3")
-                    .build()
             val request =
-                Request
-                    .Builder()
-                    .url(url)
-                    .post(bodyBytes.toRequestBody(AUDIO_TYPE))
+                harness
+                    .authenticatedRequest("/upload-file") {
+                        addQueryParameter("name", "../../Música Ácida.mp3")
+                    }.post(bodyBytes.toRequestBody(AUDIO_TYPE))
                     .build()
 
             client.newCall(request).execute().use { response ->
@@ -166,6 +245,9 @@ class WebServerServiceIntegrationTest {
                         buildString {
                             append("POST /upload-file?name=too-large.mp3 HTTP/1.1\r\n")
                             append("Host: localhost:${harness.port}\r\n")
+                            append("Cookie: bp_wifi_session=${harness.sessionToken}\r\n")
+                            append("X-BestiaPop-Token: ${harness.csrfToken}\r\n")
+                            append("Content-Type: application/octet-stream\r\n")
                             append("Content-Length: ${testLimit + 1}\r\n")
                             append("Connection: close\r\n\r\n")
                         },
@@ -189,9 +271,8 @@ class WebServerServiceIntegrationTest {
             },
         ) { harness ->
             val request =
-                Request
-                    .Builder()
-                    .url(harness.url("/upload-file?name=stream.mp3"))
+                harness
+                    .authenticatedRequest("/upload-file?name=stream.mp3")
                     .post(SyntheticUnknownLengthBody(testLimit + 1))
                     .build()
 
@@ -221,9 +302,8 @@ class WebServerServiceIntegrationTest {
             persistUpload = { _, _ -> throw IllegalStateException("Room insert failed") },
         ) { harness ->
             val request =
-                Request
-                    .Builder()
-                    .url(harness.url("/upload-file?name=broken.mp3"))
+                harness
+                    .authenticatedRequest("/upload-file?name=broken.mp3")
                     .post("audio".toRequestBody(AUDIO_TYPE))
                     .build()
 
@@ -251,14 +331,76 @@ class WebServerServiceIntegrationTest {
         }
     }
 
+    @Test
+    fun invalidAudioStaging_returns400BeforePublishAndPreservesExistingFile() {
+        var existingPublished: File? = null
+        withServer(
+            validateStaging = { staging, _ ->
+                if (!staging.readText().startsWith("VALID")) {
+                    throw WifiInvalidAudioException()
+                }
+            },
+        ) { harness ->
+            existingPublished = File(harness.storage.root, "existing.mp3").apply { writeText("original-audio") }
+            val request =
+                harness
+                    .authenticatedRequest("/upload-file?name=existing.mp3")
+                    .post("corrupt-payload".toRequestBody(AUDIO_TYPE))
+                    .build()
+
+            client.newCall(request).execute().use { response ->
+                assertEquals(400, response.code)
+            }
+
+            assertEquals("original-audio", existingPublished?.readText())
+            assertFalse(File(harness.storage.root, "staging-existing.mp3").exists())
+            assertEquals(WifiTransferState.ERROR, harness.transfers.last().state)
+        }
+    }
+
+    @Test
+    fun concurrentSameBasenameUploads_serializeWithoutCorruptingPublishedFile() {
+        withServer { harness ->
+            val payloadA = ByteArray(16 * 1024) { 'A'.code.toByte() }
+            val payloadB = ByteArray(16 * 1024) { 'B'.code.toByte() }
+            val codes = Collections.synchronizedList(mutableListOf<Int>())
+
+            val t1 =
+                Thread {
+                    val req =
+                        harness
+                            .authenticatedRequest("/upload-file?name=dup.mp3")
+                            .post(payloadA.toRequestBody(AUDIO_TYPE))
+                            .build()
+                    client.newCall(req).execute().use { codes.add(it.code) }
+                }
+            val t2 =
+                Thread {
+                    val req =
+                        harness
+                            .authenticatedRequest("/upload-file?name=dup.mp3")
+                            .post(payloadB.toRequestBody(AUDIO_TYPE))
+                            .build()
+                    client.newCall(req).execute().use { codes.add(it.code) }
+                }
+            t1.start()
+            t2.start()
+            t1.join(5_000)
+            t2.join(5_000)
+
+            assertEquals(listOf(200, 200), codes.sorted())
+            val finalBytes = File(harness.storage.root, "dup.mp3").readBytes()
+            assertTrue(finalBytes.contentEquals(payloadA) || finalBytes.contentEquals(payloadB))
+        }
+    }
+
     private fun postOneByte(
         harness: ServerHarness,
         host: String,
     ): Int {
         val request =
-            Request
-                .Builder()
-                .url(harness.url("/upload-file?name=host-check.mp3"))
+            harness
+                .authenticatedRequest("/upload-file?name=host-check.mp3")
                 .header("Host", host)
                 .post(byteArrayOf(1).toRequestBody(AUDIO_TYPE))
                 .build()
@@ -270,6 +412,8 @@ class WebServerServiceIntegrationTest {
         managedNames: Collection<String> = emptyList(),
         advertisedHost: String = "127.0.0.1",
         maxUploadBytes: Long = 256L * 1024,
+        accessPin: String = "123456",
+        validateStaging: suspend (File, String) -> Unit = { _, _ -> },
         persistUpload: suspend (String, String) -> WifiPersistedUpload = { _, safeName ->
             WifiPersistedUpload(
                 identity =
@@ -286,20 +430,26 @@ class WebServerServiceIntegrationTest {
         val storage = TestUploadStorage(temporaryFolder.newFolder())
         val transfers = Collections.synchronizedList(mutableListOf<WifiTransferItem>())
         val failures = CopyOnWriteArrayList<ReportedFailure>()
+        val sessionToken = "test-session-token"
+        val csrfToken = "test-csrf-token"
         val boundary =
             WifiSyncHttpBoundary(
                 port = port,
                 advertisedHost = { advertisedHost },
-                dashboardHtml = { "<html>WiFi test</html>" },
+                dashboardHtml = { _, _ -> "<html>WiFi test</html>" },
                 listLibraryNames = { libraryNames },
                 listManagedNames = { managedNames },
                 prepareWrite = storage::prepare,
                 persistUpload = persistUpload,
+                validateStaging = validateStaging,
                 onTransfer = transfers::add,
                 onFailure = { error, phase, transferId ->
                     failures += ReportedFailure(error, phase, transferId)
                 },
                 maxUploadBytes = maxUploadBytes,
+                accessPin = accessPin,
+                sessionToken = sessionToken,
+                csrfToken = csrfToken,
                 newTransferId = { "transfer-test" },
                 nowMillis = { 123L },
             )
@@ -307,7 +457,7 @@ class WebServerServiceIntegrationTest {
             embeddedServer(CIO, host = "127.0.0.1", port = port) {
                 boundary.install(this)
             }.start(wait = false)
-        val harness = ServerHarness(port, storage, transfers, failures)
+        val harness = ServerHarness(port, storage, transfers, failures, sessionToken, csrfToken)
         try {
             block(harness)
         } finally {
@@ -379,8 +529,22 @@ class WebServerServiceIntegrationTest {
         val storage: TestUploadStorage,
         val transfers: List<WifiTransferItem>,
         val failures: List<ReportedFailure>,
+        val sessionToken: String,
+        val csrfToken: String,
     ) {
         fun url(path: String): HttpUrl = "http://127.0.0.1:$port$path".toHttpUrl()
+
+        fun authenticatedRequest(
+            path: String,
+            configureUrl: HttpUrl.Builder.() -> Unit = {},
+        ): Request.Builder {
+            val builtUrl = url(path).newBuilder().apply(configureUrl).build()
+            return Request
+                .Builder()
+                .url(builtUrl)
+                .header("Cookie", "bp_wifi_session=$sessionToken")
+                .header("X-BestiaPop-Token", csrfToken)
+        }
 
         fun distinctTransferStates(): List<WifiTransferState> = transfers.map(WifiTransferItem::state).distinct()
     }

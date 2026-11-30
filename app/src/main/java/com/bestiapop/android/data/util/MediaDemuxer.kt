@@ -30,6 +30,7 @@ object MediaDemuxer {
         val extractor = MediaExtractor()
         var muxer: MediaMuxer? = null
         var muxerStarted = false
+        var muxerStopped = false
 
         return try {
             extractor.setDataSource(sourceFile.absolutePath)
@@ -72,6 +73,7 @@ object MediaDemuxer {
 
             val buffer = ByteBuffer.allocate(bufferSize)
             val bufferInfo = MediaCodec.BufferInfo()
+            var sampleCount = 0
 
             while (true) {
                 val sampleSize = extractor.readSampleData(buffer, 0)
@@ -91,8 +93,20 @@ object MediaDemuxer {
                 bufferInfo.flags = flags
 
                 muxer.writeSampleData(muxerTrackIndex, buffer, bufferInfo)
+                sampleCount++
                 extractor.advance()
             }
+
+            if (sampleCount == 0) {
+                destinationFile.delete()
+                return false
+            }
+
+            // Finalize MP4 moov atom before reporting success; a failure here means an unplayable file.
+            muxer.stop()
+            muxerStopped = true
+            muxer.release()
+            muxer = null
 
             destinationFile.exists() && destinationFile.length() > 0L
         } catch (e: Exception) {
@@ -103,7 +117,7 @@ object MediaDemuxer {
             false
         } finally {
             try {
-                if (muxerStarted && muxer != null) {
+                if (muxerStarted && !muxerStopped && muxer != null) {
                     muxer.stop()
                 }
             } catch (_: Exception) {

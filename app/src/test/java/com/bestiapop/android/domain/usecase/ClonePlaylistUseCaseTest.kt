@@ -117,6 +117,52 @@ class ClonePlaylistUseCaseTest {
             assertEquals(listOf("Lady"), repo.pendingByPlaylist[existingId]?.map { it.title })
         }
 
+    @Test
+    fun cloneOrReusePlayables_withMergeMissingItems_appendsNewItemsWithoutDuplicatingExisting() =
+        runBlocking {
+            val repo = CloneTrackingFakeRepo(initialSongs = listOf(localSong))
+            val useCase = ClonePlaylistUseCase(repo)
+            val secondLocal =
+                Song(
+                    id = 6L,
+                    uriString = "file:///music/second.mp3",
+                    title = "Digital Love",
+                    artist = "Daft Punk",
+                    album = "Discovery",
+                    durationMs = 298_000L,
+                )
+            repo.allSongsFlow.value = listOf(localSong, secondLocal)
+
+            val first =
+                useCase.cloneOrReusePlayables(
+                    name = "Recomendaciones para ti",
+                    items =
+                        listOf(
+                            PlayableItem.Local(localSong),
+                            PlayableItem.Remote(identity = TrackIdentity(title = "Genesis", artist = "Justice")),
+                        ),
+                    mergeMissingItems = true,
+                )!!
+
+            val refreshed =
+                useCase.cloneOrReusePlayables(
+                    name = "Recomendaciones para ti",
+                    items =
+                        listOf(
+                            PlayableItem.Local(localSong),
+                            PlayableItem.Local(secondLocal),
+                            PlayableItem.Remote(identity = TrackIdentity(title = "Genesis", artist = "Justice")),
+                            PlayableItem.Remote(identity = TrackIdentity(title = "Phantom", artist = "Justice")),
+                        ),
+                    mergeMissingItems = true,
+                )!!
+
+            assertTrue(refreshed.alreadyExisted)
+            assertEquals(first.playlistId, refreshed.playlistId)
+            assertEquals(listOf(5L, 6L), repo.linkedSongs[refreshed.playlistId])
+            assertEquals(listOf("Genesis", "Phantom"), repo.pendingByPlaylist[refreshed.playlistId]?.map { it.title })
+        }
+
     private class CloneTrackingFakeRepo(
         initialSongs: List<Song> = emptyList(),
     ) : FakeMusicRepository() {

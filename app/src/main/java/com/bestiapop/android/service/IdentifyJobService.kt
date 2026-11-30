@@ -47,9 +47,11 @@ class IdentifyJobService : JobService() {
                     runtime = app.processIdentifyRuntime,
                     backend = IdentifyExecutionBackend.USER_INITIATED_JOB,
                     autoResume = app.shouldAutoResumeDownloads,
+                    finishPlatformService = {
+                        notificationCollector?.cancel()
+                        jobFinished(params, false)
+                    },
                 )
-                notificationCollector?.cancel()
-                jobFinished(params, false)
             }
         return true
     }

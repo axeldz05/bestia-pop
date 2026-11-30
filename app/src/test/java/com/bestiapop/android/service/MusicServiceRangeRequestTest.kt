@@ -20,6 +20,19 @@ class MusicServiceRangeRequestTest {
     }
 
     @Test
+    fun googleVideoRequestAtZero_avoidsSingleGetCoveringWholeContentLength() {
+        assertEquals(
+            999L,
+            googleVideoBoundedLength(
+                host = "rr1.googlevideo.com",
+                contentLengthParam = "1000",
+                position = 0,
+                requestedLength = C.LENGTH_UNSET.toLong(),
+            ),
+        )
+    }
+
+    @Test
     fun knownLengthGoogleVideoRequest_isUnchanged() {
         assertNull(
             googleVideoBoundedLength(

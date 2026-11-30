@@ -1,5 +1,6 @@
 package com.bestiapop.android.domain.repository
 
+import android.content.IntentSender
 import android.net.Uri
 import com.bestiapop.android.data.model.AlbumOverride
 import com.bestiapop.android.data.model.CatalogAlbum
@@ -24,6 +25,18 @@ import kotlinx.coroutines.flow.first
 
 /** Scan/import progress: done, total, current file label. */
 typealias LibraryScanProgress = (done: Int, total: Int, fileName: String) -> Unit
+
+data class PendingDeviceDeleteConfirmation(
+    val songs: List<Song>,
+    val intentSender: IntentSender,
+    val remainingSongs: List<Song> = emptyList(),
+)
+
+data class DeviceDeleteOutcome(
+    val deletedSongs: List<Song>,
+    val pendingConfirmation: PendingDeviceDeleteConfirmation? = null,
+    val failedCount: Int = 0,
+)
 
 interface IMusicRepository {
     val allSongsFlow: Flow<List<Song>>
@@ -74,6 +87,11 @@ interface IMusicRepository {
     suspend fun deleteSongsFromApp(songs: List<Song>)
 
     suspend fun deleteSongsFromDevice(songs: List<Song>)
+
+    suspend fun deleteSongsFromDeviceConfirmable(songs: List<Song>): DeviceDeleteOutcome {
+        deleteSongsFromDevice(songs)
+        return DeviceDeleteOutcome(deletedSongs = songs)
+    }
 
     /** Prunes corrupted or zero-duration songs from database. Returns deleted songs. */
     suspend fun pruneUnplayableCorruptSongs(
@@ -283,13 +301,15 @@ interface IMusicRepository {
     suspend fun addPlayablesToPlaylist(
         playlistId: Long,
         items: List<PlayableItem>,
+        startPosition: Int = 0,
     ) {
         if (items.isEmpty()) return
         val pending = ArrayList<PlaylistPendingTrack>()
         items.forEachIndexed { index, item ->
+            val position = startPosition + index
             when (item) {
                 is PlayableItem.Local -> {
-                    addSongToPlaylist(playlistId, item.song.id, position = index)
+                    addSongToPlaylist(playlistId, item.song.id, position = position)
                 }
 
                 is PlayableItem.Remote -> {
@@ -301,7 +321,7 @@ interface IMusicRepository {
                                 ),
                             playlistId = playlistId,
                             recordingMbid = item.recordingMbid,
-                            position = index,
+                            position = position,
                         ),
                     )
                 }

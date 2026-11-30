@@ -249,6 +249,8 @@ internal class PlaybackSessionHydrator(
         currentRuntimeSnapshot()?.let { return it }
         if (idleSeedDone) return null
         val projection = loadPersistedCollectionProjection()
+        currentRuntimeSnapshot()?.let { return it }
+        if (idleSeedDone) return null
         if (projection == null) {
             if (!isLibraryReady()) return null
             idleSeedDone = true
@@ -286,7 +288,17 @@ internal class PlaybackSessionHydrator(
         return sessionRestoreMutex.withLock {
             ensurePersistedSessionRestoredLocked()?.also {
                 autoplaySeedApplied = true
-                pendingExternalPlaybackModes = isShuffle() to getRepeatMode()
+                val settings = dependencies.playbackSettings.value
+                val liveRepeat = getRepeatMode()
+                val restoredModes =
+                    PlaybackModeRestore.resolve(
+                        settings = settings,
+                        hasLiveSession = false,
+                        liveRepeat = liveRepeat,
+                    )
+                pendingExternalPlaybackModes =
+                    (isShuffle() || restoredModes.shuffle) to
+                    if (liveRepeat != RepeatMode.OFF) liveRepeat else restoredModes.repeat
             }
         }
     }

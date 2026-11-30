@@ -122,6 +122,7 @@ fun WebServerScreen(
 ) {
     val context = LocalContext.current
     val serverAddress by WebServerService.serverState.collectAsStateWithLifecycle()
+    val serverPin by WebServerService.serverPin.collectAsStateWithLifecycle()
     val transfers by WebServerService.transfers.collectAsStateWithLifecycle()
     val songList by viewModel.libraryProjection.songList.collectAsStateWithLifecycle()
     val identifyReview by viewModel.identifyReview.collectAsStateWithLifecycle()
@@ -236,6 +237,7 @@ fun WebServerScreen(
             0 -> {
                 WifiSyncTabContent(
                     serverAddress = serverAddress,
+                    serverPin = serverPin,
                     transfers = transfers,
                     songsById = songsById,
                     currentSongId = currentSongId,
@@ -252,6 +254,11 @@ fun WebServerScreen(
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.setPrimaryClip(ClipData.newPlainText("WiFi Sync", url))
                         Toast.makeText(context, "Link copiado", Toast.LENGTH_SHORT).show()
+                    },
+                    onCopyPin = { pin ->
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("PIN WiFi Sync", pin))
+                        Toast.makeText(context, "PIN copiado", Toast.LENGTH_SHORT).show()
                     },
                     onShowIdentifyReview = { viewModel.showIdentifyReview() },
                     onDismissTransfer = { id -> WebServerService.dismissTransfer(id) },
@@ -317,12 +324,14 @@ fun WebServerScreen(
 @Composable
 fun WifiSyncTabContent(
     serverAddress: String?,
+    serverPin: String?,
     transfers: List<WifiTransferItem>,
     songsById: Map<Long, Song>,
     currentSongId: Long?,
     pendingConflicts: Int,
     onToggleServer: (Boolean) -> Unit,
     onCopyUrl: (String) -> Unit,
+    onCopyPin: (String) -> Unit,
     onShowIdentifyReview: () -> Unit,
     onDismissTransfer: (String) -> Unit,
     onPlaySong: (Song) -> Unit,
@@ -449,6 +458,37 @@ fun WifiSyncTabContent(
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                                 modifier = Modifier.padding(top = 4.dp),
                             )
+
+                            if (!serverPin.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row(
+                                    modifier =
+                                        Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                                            .clickable { onCopyPin(serverPin) }
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Text(
+                                        text = "PIN: $serverPin",
+                                        style =
+                                            MaterialTheme.typography.titleMedium.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 2.sp,
+                                            ),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.ContentCopy,
+                                        contentDescription = "Copiar PIN",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 } else {

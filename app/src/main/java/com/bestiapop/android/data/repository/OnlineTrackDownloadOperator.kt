@@ -23,7 +23,9 @@ import com.bestiapop.android.data.network.YouTubeExtractor
 import com.bestiapop.android.data.network.YouTubeStreamResult
 import com.bestiapop.android.data.stream.BestiaPopMediaCache
 import com.bestiapop.android.data.stream.StreamResolver
+import com.bestiapop.android.data.util.AudioPersistRef
 import com.bestiapop.android.data.util.MediaDemuxer
+import com.bestiapop.android.data.util.SongPathNormalizer
 import com.bestiapop.android.data.util.UploadNameSanitizer
 import com.bestiapop.android.data.util.copyTransferToFile
 import com.bestiapop.android.domain.util.IdentifyRanking
@@ -129,24 +131,7 @@ internal class OnlineTrackDownloadOperator(
             var finalDurationMs = identity.durationMs
             var finalTrackNumber = identity.trackNumber
 
-            val ext =
-                when {
-                    downloadUrl.contains("audio/mp4") || downloadUrl.contains("mime=audio%2Fmp4") || downloadUrl.endsWith(".m4a") -> "m4a"
-
-                    downloadUrl.contains(
-                        "audio/webm",
-                    ) || downloadUrl.contains("mime=audio%2Fwebm") || downloadUrl.endsWith(".webm") -> "webm"
-
-                    downloadUrl.contains("video/mp4") || downloadUrl.contains("mime=video%2Fmp4") || downloadUrl.endsWith(".mp4") -> "mp4"
-
-                    downloadUrl.endsWith(".aac") -> "aac"
-
-                    downloadUrl.endsWith(".ogg") -> "ogg"
-
-                    downloadUrl.endsWith(".wav") -> "wav"
-
-                    else -> "m4a"
-                }
+            val ext = audioExtensionForUrl(downloadUrl)
 
             val sanitizedName = UploadNameSanitizer.sanitize(finalArtist + "_" + finalTitle)
             val displayName = "$sanitizedName.$ext"
@@ -159,6 +144,10 @@ internal class OnlineTrackDownloadOperator(
             onProgress?.invoke(DownloadPhase.Downloading(finalTitle))
 
             var currentUrl = downloadUrl
+            var currentVideoId = ytStream.videoId
+            var currentClientName = ytStream.clientName
+            var currentClientProfileKey = ytStream.clientProfileKey
+            val failedClients = mutableSetOf<String>()
             var downloadedBytes = 0L
             var expectedTotalBytes = -1L
             var attempts = 0
@@ -169,11 +158,11 @@ internal class OnlineTrackDownloadOperator(
             val cachedPrefix =
                 BestiaPopMediaCache.copyCachedPrefixToFile(
                     context = context,
-                    videoId = ytStream.videoId,
+                    videoId = currentVideoId,
                     destination = file,
+                    streamUrl = currentUrl,
                 )
             if (cachedPrefix > 0L) {
-                downloadedBytes = cachedPrefix
                 val parsedUrl = currentUrl.toHttpUrlOrNull()
                 val clen =
                     GoogleVideoRange.remainingLength(
@@ -181,9 +170,14 @@ internal class OnlineTrackDownloadOperator(
                         parsedUrl?.queryParameter("clen"),
                         0L,
                     )
-                if (clen != null && downloadedBytes >= clen) {
-                    expectedTotalBytes = clen
-                    downloadSuccess = true
+                if (clen != null && cachedPrefix > clen) {
+                    file.delete()
+                } else {
+                    downloadedBytes = cachedPrefix
+                    if (clen != null && downloadedBytes == clen) {
+                        expectedTotalBytes = clen
+                        downloadSuccess = true
+                    }
                 }
             }
 
@@ -232,11 +226,31 @@ internal class OnlineTrackDownloadOperator(
                                 lastHttpError = "Respuesta sin cuerpo"
                                 return@useCancellable
                             }
+                            val mediaType = body.contentType()
+                            if (mediaType != null && (mediaType.type == "text" || mediaType.subtype == "json")) {
+                                lastHttpError = "Respuesta inesperada (${mediaType.type}/${mediaType.subtype})"
+                                return@useCancellable
+                            }
+                            val contentRangeHeader = response.header("Content-Range")
+                            val contentRangeStart = GoogleVideoRange.parseContentRangeStart(contentRangeHeader)
                             // 200 to a ranged request = the server ignored Range and is resending the whole body
-                            val resuming = response.code == 206 && downloadedBytes > 0
+                            var resuming = response.code == 206 && downloadedBytes > 0L
+                            if (resuming && contentRangeStart != null && contentRangeStart != downloadedBytes) {
+                                if (contentRangeStart == 0L) {
+                                    resuming = false
+                                } else {
+                                    file.delete()
+                                    downloadedBytes = 0L
+                                    expectedTotalBytes = -1L
+                                    lastHttpError = "Content-Range inesperado ($contentRangeHeader)"
+                                    return@useCancellable
+                                }
+                            }
                             if (!resuming) downloadedBytes = 0L
                             val bodyLength = body.contentLength()
+                            val contentRangeTotal = GoogleVideoRange.parseContentRangeTotal(contentRangeHeader)
                             expectedTotalBytes = googlevideoClen
+                                ?: contentRangeTotal
                                 ?: if (bodyLength > 0) downloadedBytes + bodyLength else -1L
 
                             body.byteStream().use { input ->
@@ -266,11 +280,12 @@ internal class OnlineTrackDownloadOperator(
                                             if (cacheBufferCount >= cacheChunkCapacity) {
                                                 BestiaPopMediaCache.writeChunkToCache(
                                                     context = context,
-                                                    videoId = ytStream.videoId,
+                                                    videoId = currentVideoId,
                                                     position = cacheBufferStartPos,
                                                     bytes = cacheChunkBuffer,
                                                     offset = 0,
                                                     length = cacheBufferCount,
+                                                    streamUrl = currentUrl,
                                                 )
                                                 cacheBufferStartPos += cacheBufferCount
                                                 cacheBufferCount = 0
@@ -283,11 +298,12 @@ internal class OnlineTrackDownloadOperator(
                                 if (cacheBufferCount > 0) {
                                     BestiaPopMediaCache.writeChunkToCache(
                                         context = context,
-                                        videoId = ytStream.videoId,
+                                        videoId = currentVideoId,
                                         position = cacheBufferStartPos,
                                         bytes = cacheChunkBuffer,
                                         offset = 0,
                                         length = cacheBufferCount,
+                                        streamUrl = currentUrl,
                                     )
                                     cacheBufferCount = 0
                                 }
@@ -327,13 +343,23 @@ internal class OnlineTrackDownloadOperator(
                             file.delete()
                         }
                     } else if (lastResponseCode == 403 || lastResponseCode == 410) {
-                        ytStream.clientName.takeIf { it.isNotBlank() }?.let {
-                            YouTubeExtractor.reportClientHttpFailure(it, lastResponseCode)
+                        val failedKey = currentClientProfileKey.ifBlank { currentClientName }
+                        if (failedKey.isNotBlank()) {
+                            failedClients += failedKey
+                            YouTubeExtractor.reportClientHttpFailure(failedKey, lastResponseCode)
                         }
-                        val refreshed = resolveTrackStreamForDownload(track, forceRefresh = true).getOrNull()
+                        val refreshed =
+                            resolveTrackStreamForDownload(
+                                track = track,
+                                forceRefresh = true,
+                                excludedClients = failedClients,
+                            ).getOrNull()
                         refreshed?.let {
+                            currentVideoId = it.videoId
                             currentUrl = it.audioUrl
                             userAgentToUse = it.userAgent
+                            currentClientName = it.clientName
+                            currentClientProfileKey = it.clientProfileKey
                             downloadedBytes = 0L
                             expectedTotalBytes = -1L
                             if (file.exists()) {
@@ -357,51 +383,6 @@ internal class OnlineTrackDownloadOperator(
                     "No se pudo descargar el archivo de audio de YouTube$errorDetails. Verifica tu conexión a internet o intenta con otra canción.",
                 )
             }
-
-            val isMuxedVideo =
-                currentUrl.contains("video/mp4") ||
-                    currentUrl.contains("mime=video%2Fmp4") ||
-                    currentUrl.endsWith(".mp4")
-
-            val savedRef =
-                if (isMuxedVideo) {
-                    val rawVideoFile =
-                        if (file.name.endsWith(".mp4", ignoreCase = true)) {
-                            file
-                        } else {
-                            val tempMp4 = File(context.cacheDir, "stage_${System.currentTimeMillis()}_$sanitizedName.mp4")
-                            if (file.exists()) {
-                                file.renameTo(tempMp4)
-                            }
-                            tempMp4
-                        }
-                    val m4aWrite = audioStore.prepareWrite("$sanitizedName.m4a")
-                    try {
-                        val demuxed =
-                            MediaDemuxer.extractAudioTrack(
-                                sourceFile = rawVideoFile,
-                                destinationFile = m4aWrite.stagingFile,
-                            )
-                        if (demuxed) {
-                            rawVideoFile.delete()
-                            audioStore.canonicalize(m4aWrite.publish())
-                        } else {
-                            if (rawVideoFile != file && rawVideoFile.exists()) {
-                                rawVideoFile.renameTo(file)
-                            }
-                            audioStore.canonicalize(pendingWrite.publish())
-                        }
-                    } finally {
-                        if (m4aWrite.stagingFile.exists()) {
-                            m4aWrite.stagingFile.delete()
-                        }
-                        if (rawVideoFile != file && rawVideoFile.exists()) {
-                            rawVideoFile.delete()
-                        }
-                    }
-                } else {
-                    audioStore.canonicalize(pendingWrite.publish())
-                }
 
             onProgress?.invoke(DownloadPhase.FetchingMetadata)
 
@@ -530,6 +511,77 @@ internal class OnlineTrackDownloadOperator(
 
             val localArtwork = saveAlbumCoverImage?.invoke(finalArtwork) ?: finalArtwork
 
+            val finalSanitizedName = UploadNameSanitizer.sanitize(finalArtist + "_" + finalTitle)
+            val isMuxedVideo =
+                currentUrl.contains("video/mp4") ||
+                    currentUrl.contains("mime=video%2Fmp4") ||
+                    currentUrl.endsWith(".mp4")
+
+            val savedRef =
+                try {
+                    if (isMuxedVideo) {
+                        val rawVideoFile =
+                            if (file.name.endsWith(".mp4", ignoreCase = true)) {
+                                file
+                            } else {
+                                val tempMp4 =
+                                    File(
+                                        context.cacheDir,
+                                        "stage_${System.currentTimeMillis()}_$finalSanitizedName.mp4",
+                                    )
+                                if (file.exists()) {
+                                    moveOrCopyFile(file, tempMp4)
+                                }
+                                tempMp4
+                            }
+                        val m4aWrite = audioStore.prepareWrite("$finalSanitizedName.m4a")
+                        try {
+                            val demuxed =
+                                MediaDemuxer.extractAudioTrack(
+                                    sourceFile = rawVideoFile,
+                                    destinationFile = m4aWrite.stagingFile,
+                                )
+                            if (demuxed) {
+                                rawVideoFile.delete()
+                                audioStore.canonicalize(m4aWrite.publish())
+                            } else {
+                                if (rawVideoFile != file && rawVideoFile.exists()) {
+                                    moveOrCopyFile(rawVideoFile, file)
+                                }
+                                if (!file.exists() || file.length() <= 0L) {
+                                    throw IOException("No se pudo extraer el audio del contenedor MP4")
+                                }
+                                audioStore.canonicalize(pendingWrite.publish())
+                            }
+                        } finally {
+                            if (m4aWrite.stagingFile.exists()) {
+                                m4aWrite.stagingFile.delete()
+                            }
+                            if (rawVideoFile != file && rawVideoFile.exists()) {
+                                rawVideoFile.delete()
+                            }
+                        }
+                    } else {
+                        val actualExt = audioExtensionForUrl(currentUrl)
+                        if (actualExt != ext || finalSanitizedName != sanitizedName) {
+                            val retypedWrite = audioStore.prepareWrite("$finalSanitizedName.$actualExt")
+                            try {
+                                moveOrCopyFile(file, retypedWrite.stagingFile)
+                                audioStore.canonicalize(retypedWrite.publish())
+                            } finally {
+                                if (retypedWrite.stagingFile.exists()) {
+                                    retypedWrite.stagingFile.delete()
+                                }
+                            }
+                        } else {
+                            audioStore.canonicalize(pendingWrite.publish())
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (file.exists()) file.delete()
+                    throw e
+                }
+
             if (overwriteTarget != null) {
                 val wasRemote = overwriteTarget.isRemote
                 val oldRef = if (!wasRemote) audioStore.canonicalize(overwriteTarget.uriString, overwriteTarget.folderPath) else null
@@ -551,7 +603,7 @@ internal class OnlineTrackDownloadOperator(
                         )
                 musicDao.updateSong(updated)
                 identityCache.remember(updated)
-                if (oldRef != null && oldRef != savedRef) {
+                if (oldRef != null && !refsReferToSameTarget(oldRef, savedRef)) {
                     audioStore.delete(oldRef)
                 }
                 onSongSaved(updated)
@@ -636,6 +688,7 @@ internal class OnlineTrackDownloadOperator(
     suspend fun resolveTrackStreamForDownload(
         track: OnlineCatalogTrack,
         forceRefresh: Boolean = true,
+        excludedClients: Set<String> = emptySet(),
     ): Result<YouTubeStreamResult> {
         val queryOrId = YouTubeExtractor.resolveYouTubeQueryOrId(track)
         return streamResolver.resolveQuery(
@@ -643,6 +696,69 @@ internal class OnlineTrackDownloadOperator(
             forceRefresh = forceRefresh,
             expected = track.identity,
             fallbackQuery = track.youtubeSearchQuery(),
+            excludedClients = excludedClients,
         )
+    }
+
+    private fun refsReferToSameTarget(
+        oldRef: AudioPersistRef,
+        savedRef: AudioPersistRef,
+    ): Boolean {
+        if (oldRef == savedRef || oldRef.uriString.equals(savedRef.uriString, ignoreCase = true)) {
+            return true
+        }
+        if (SongPathNormalizer.pathsReferToSameFile(oldRef.uriString, savedRef.uriString)) {
+            return true
+        }
+        val oldResolved = SongPathNormalizer.resolveFilePath(oldRef.uriString, oldRef.folderPath)
+        val newResolved = SongPathNormalizer.resolveFilePath(savedRef.uriString, savedRef.folderPath)
+        if (!oldResolved.isNullOrBlank() &&
+            !newResolved.isNullOrBlank() &&
+            SongPathNormalizer.pathsReferToSameFile(oldResolved, newResolved)
+        ) {
+            return true
+        }
+        val oldInManaged =
+            SongPathNormalizer.isUnderBestiaPop(oldRef.uriString) ||
+                SongPathNormalizer.isUnderBestiaPop(oldRef.folderPath)
+        val newInManaged =
+            SongPathNormalizer.isUnderBestiaPop(savedRef.uriString) ||
+                SongPathNormalizer.isUnderBestiaPop(savedRef.folderPath)
+        if (oldInManaged && newInManaged) {
+            val oldName = SongPathNormalizer.fileName(oldRef.uriString, oldRef.folderPath)
+            val newName = SongPathNormalizer.fileName(savedRef.uriString, savedRef.folderPath)
+            if (oldName.isNotBlank() && oldName.equals(newName, ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    internal fun audioExtensionForUrl(url: String): String =
+        when {
+            url.contains("audio/mp4") || url.contains("mime=audio%2Fmp4") || url.endsWith(".m4a") -> "m4a"
+            url.contains("audio/webm") || url.contains("mime=audio%2Fwebm") || url.endsWith(".webm") -> "webm"
+            url.contains("video/mp4") || url.contains("mime=video%2Fmp4") || url.endsWith(".mp4") -> "mp4"
+            url.endsWith(".aac") -> "aac"
+            url.endsWith(".ogg") -> "ogg"
+            url.endsWith(".wav") -> "wav"
+            else -> "m4a"
+        }
+
+    private fun moveOrCopyFile(
+        source: File,
+        destination: File,
+    ) {
+        if (source == destination || !source.exists()) return
+        if (source.renameTo(destination)) return
+        source.inputStream().use { input ->
+            copyTransferToFile(
+                input = input,
+                destination = destination,
+                append = false,
+                syncToDisk = true,
+            )
+        }
+        source.delete()
     }
 }

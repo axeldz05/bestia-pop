@@ -122,9 +122,10 @@ object SongPathNormalizer {
     fun isSafeToDeleteAppManagedFile(path: String): Boolean {
         val lower = path.lowercase().replace('\\', '/')
         return isUnderBestiaPop(lower) ||
-            lower.contains("/download/") ||
-            lower.contains("/downloadedmusic") ||
-            lower.contains("/uploadedmusic")
+            lower.contains("/downloadedmusic/") ||
+            lower.endsWith("/downloadedmusic") ||
+            lower.contains("/uploadedmusic/") ||
+            lower.endsWith("/uploadedmusic")
     }
 
     fun pathsReferToSameFile(

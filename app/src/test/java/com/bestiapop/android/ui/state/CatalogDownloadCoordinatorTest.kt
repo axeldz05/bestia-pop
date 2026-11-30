@@ -21,6 +21,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 
 class CatalogDownloadCoordinatorTest {
@@ -177,10 +178,59 @@ class CatalogDownloadCoordinatorTest {
             }
         }
 
+    @Test
+    fun downloadFromUrl_directAudioLink_resolvesIdentityAndDownloads() =
+        runBlocking {
+            val repo = RecordingRepo(initialSongs = emptyList())
+            val downloadedTitles = Collections.synchronizedList(mutableListOf<String>())
+            val attachedPlaylists = Collections.synchronizedList(mutableListOf<Long>())
+            val fixture = createCoordinator(repo, downloadedTitles, attachedPlaylists)
+            try {
+                fixture.coordinator.downloadFromUrl("https://example.com/music/Daft%20Punk%20-%20Aerodynamic.mp3")
+
+                withTimeout(5_000L) {
+                    while (downloadedTitles.isEmpty()) {
+                        kotlinx.coroutines.delay(10L)
+                    }
+                    fixture.runtime.awaitIdle()
+                }
+
+                assertTrue(downloadedTitles.isNotEmpty())
+            } finally {
+                fixture.close()
+            }
+        }
+
+    @Test
+    fun downloadFromUrl_playlistUrl_delegatesToInspectCallback() =
+        runBlocking {
+            val repo = RecordingRepo(initialSongs = emptyList())
+            val downloadedTitles = Collections.synchronizedList(mutableListOf<String>())
+            val attachedPlaylists = Collections.synchronizedList(mutableListOf<Long>())
+            val inspectedUrls = Collections.synchronizedList(mutableListOf<String>())
+            val fixture = createCoordinator(repo, downloadedTitles, attachedPlaylists, onInspectPlaylistUrl = inspectedUrls::add)
+            try {
+                val url = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"
+                fixture.coordinator.downloadFromUrl(url)
+
+                withTimeout(5_000L) {
+                    while (inspectedUrls.isEmpty()) {
+                        kotlinx.coroutines.delay(10L)
+                    }
+                }
+
+                assertEquals(listOf(url), inspectedUrls.toList())
+                assertTrue(downloadedTitles.isEmpty())
+            } finally {
+                fixture.close()
+            }
+        }
+
     private fun createCoordinator(
         repo: RecordingRepo,
         downloadedTitles: MutableList<String>,
         attachedPlaylists: MutableList<Long>,
+        onInspectPlaylistUrl: (String) -> Unit = {},
     ): TestFixture {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val persistence =
@@ -240,6 +290,7 @@ class CatalogDownloadCoordinatorTest {
                 playSong = {},
                 rematchDiscover = {},
                 launchCycleYouTubeMatch = { _, _, _, _ -> },
+                onInspectPlaylistUrl = onInspectPlaylistUrl,
             )
         return TestFixture(scope, processCoordinator, runtime, coordinator)
     }

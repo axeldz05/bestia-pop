@@ -74,7 +74,46 @@ internal class ControlledWifiUpload : AutoCloseable {
         failure?.let { throw it }
     }
 
+    private fun authenticate(): Pair<String, String> {
+        val pin = WebServerService.serverPin.value ?: error("WebServerService.serverPin is null")
+        val payload = """{"pin":"$pin"}""".toByteArray(Charsets.UTF_8)
+        val rawResponse =
+            Socket().use { authSocket ->
+                authSocket.connect(
+                    InetSocketAddress(LOOPBACK_HOST, WebServerService.PORT),
+                    HTTP_TIMEOUT_MS,
+                )
+                authSocket.soTimeout = HTTP_TIMEOUT_MS
+                val head =
+                    buildString {
+                        append("POST /auth HTTP/1.1\r\n")
+                        append("Host: localhost:${WebServerService.PORT}\r\n")
+                        append("Connection: close\r\n")
+                        append("Content-Type: application/json\r\n")
+                        append("Content-Length: ${payload.size}\r\n")
+                        append("\r\n")
+                    }.toByteArray(Charsets.US_ASCII)
+                val out = authSocket.getOutputStream().buffered()
+                out.write(head)
+                out.write(payload)
+                out.flush()
+                authSocket.getInputStream().readBytes().toString(Charsets.UTF_8)
+            }
+        val cookie =
+            rawResponse
+                .lineSequence()
+                .firstOrNull { it.startsWith("Set-Cookie:", ignoreCase = true) }
+                ?.substringAfter(':')
+                ?.trim()
+                ?.substringBefore(';')
+                ?: error("Missing Set-Cookie from /auth")
+        val body = rawResponse.substringAfter("\r\n\r\n")
+        val csrf = org.json.JSONObject(body).getString("csrfToken")
+        return cookie to csrf
+    }
+
     private fun upload(): Int {
+        val (cookie, csrf) = authenticate()
         val activeSocket = Socket()
         socket = activeSocket
         return activeSocket.use { connected ->
@@ -91,6 +130,8 @@ internal class ControlledWifiUpload : AutoCloseable {
                             "HTTP/1.1\r\n",
                     )
                     append("Host: localhost:${WebServerService.PORT}\r\n")
+                    append("Cookie: $cookie\r\n")
+                    append("X-BestiaPop-Token: $csrf\r\n")
                     append("Connection: close\r\n")
                     append("Content-Type: audio/wav\r\n")
                     append("Content-Length: ${bytes.size}\r\n")

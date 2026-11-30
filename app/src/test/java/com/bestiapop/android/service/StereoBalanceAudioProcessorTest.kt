@@ -183,6 +183,98 @@ class StereoBalanceAudioProcessorTest {
         }
     }
 
+    @Test
+    fun supportsPcmFloat24BitAnd32BitEncodings_scalesAndSaturatesCleanly() {
+        // PCM Float stereo balance + boost
+        val floatProc =
+            StereoBalanceAudioProcessor().apply {
+                configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
+                leftGain = 0.5f
+                rightGain = 1f
+                boostGain = 1.5f
+                flush(AudioProcessor.StreamMetadata.DEFAULT)
+            }
+        val floatIn =
+            ByteBuffer.allocateDirect(2 * 4).order(ByteOrder.nativeOrder()).apply {
+                putFloat(0.4f) // L * 0.75 = 0.30
+                putFloat(0.2f) // R * 1.5 = 0.30
+                flip()
+            }
+        floatProc.queueInput(floatIn)
+        val floatOut = floatProc.output
+        assertEquals(0.30f, floatOut.float, 0.005f)
+        assertEquals(0.30f, floatOut.float, 0.005f)
+
+        // PCM 24-bit attenuation
+        val proc24 =
+            StereoBalanceAudioProcessor().apply {
+                configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_24BIT))
+                leftGain = 0.5f
+                rightGain = 0.25f
+                flush(AudioProcessor.StreamMetadata.DEFAULT)
+            }
+        val sample24 = 4_000_000
+        val in24 =
+            ByteBuffer.allocateDirect(6).order(ByteOrder.LITTLE_ENDIAN).apply {
+                repeat(2) {
+                    put((sample24 and 0xFF).toByte())
+                    put(((sample24 ushr 8) and 0xFF).toByte())
+                    put(((sample24 ushr 16) and 0xFF).toByte())
+                }
+                flip()
+            }
+        proc24.queueInput(in24)
+        val out24 = proc24.output
+
+        fun readSigned24(): Int {
+            val b0 = out24.get().toInt()
+            val b1 = out24.get().toInt()
+            val b2 = out24.get().toInt()
+            return (b0 and 0xFF) or ((b1 and 0xFF) shl 8) or (b2 shl 16)
+        }
+        assertEquals(2_000_000.0, readSigned24().toDouble(), 4.0)
+        assertEquals(1_000_000.0, readSigned24().toDouble(), 4.0)
+
+        // PCM 32-bit attenuation
+        val proc32 =
+            StereoBalanceAudioProcessor().apply {
+                configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_32BIT))
+                leftGain = 0.5f
+                rightGain = 0.25f
+                flush(AudioProcessor.StreamMetadata.DEFAULT)
+            }
+        val in32 =
+            ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder()).apply {
+                putInt(1_000_000_000)
+                putInt(-1_000_000_000)
+                flip()
+            }
+        proc32.queueInput(in32)
+        val out32 = proc32.output
+        assertEquals(500_000_000.0, out32.int.toDouble(), 64.0)
+        assertEquals(-250_000_000.0, out32.int.toDouble(), 64.0)
+    }
+
+    @Test
+    fun partialPcm16Frames_doNotThrowAndLeaveRemainderUnconsumed() {
+        val processor = configuredProcessor(channels = 2, leftGain = 0.5f, rightGain = 0.5f)
+        val input =
+            ByteBuffer
+                .allocateDirect(5)
+                .order(ByteOrder.nativeOrder())
+                .apply {
+                    putShort(1_000)
+                    putShort(2_000)
+                    put(0x7F.toByte())
+                    flip()
+                }
+
+        processor.queueInput(input)
+
+        assertEquals(4, processor.output.remaining())
+        assertEquals(1, input.remaining())
+    }
+
     private fun configuredProcessor(
         channels: Int,
         leftGain: Float,

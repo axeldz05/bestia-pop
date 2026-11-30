@@ -103,12 +103,13 @@ class LibraryScanCoordinator(
     suspend fun warnIfDatabaseWasDowngraded() {
         val seen = libraryPreferences.highestDbVersionSeen()
         if (seen > AppDatabase.VERSION) {
+            libraryPreferences.setInitialScanCompleted(false)
+            libraryPreferences.setHighestDbVersionSeen(AppDatabase.VERSION)
             toast(
                 "Instalaste una versión más vieja de BestiaPop: se reinició la base " +
                     "(playlists y datos de álbumes). Tus archivos de música siguen en Music/BestiaPop.",
             )
-        }
-        if (seen < AppDatabase.VERSION) {
+        } else if (seen < AppDatabase.VERSION) {
             libraryPreferences.setHighestDbVersionSeen(AppDatabase.VERSION)
         }
     }

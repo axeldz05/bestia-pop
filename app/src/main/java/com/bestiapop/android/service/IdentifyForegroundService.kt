@@ -56,8 +56,10 @@ class IdentifyForegroundService : Service() {
                     runtime = app.processIdentifyRuntime,
                     backend = IdentifyExecutionBackend.FOREGROUND_SERVICE,
                     autoResume = app.shouldAutoResumeDownloads,
+                    finishPlatformService = {
+                        stopIdentifyService(startId)
+                    },
                 )
-                stopIdentifyService(startId)
             }
         return START_REDELIVER_INTENT
     }
@@ -116,7 +118,15 @@ class IdentifyForegroundService : Service() {
 
     private fun stopIdentifyService(startId: Int = latestStartId) {
         if (!stopSelfResult(startId)) return
+        releaseWakeLock()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { lock ->
+            if (lock.isHeld) lock.release()
+        }
+        wakeLock = null
     }
 
     private fun forceStopIdentifyService(startId: Int) {
@@ -124,11 +134,12 @@ class IdentifyForegroundService : Service() {
             IdentifyExecutionBackend.FOREGROUND_SERVICE,
             false,
         )
+        releaseWakeLock()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
     }
 
     private companion object {
-        const val MAX_WAKE_LOCK_MS = 6L * 60L * 60L * 1000L
+        const val MAX_WAKE_LOCK_MS = 30L * 60L * 1000L
     }
 }

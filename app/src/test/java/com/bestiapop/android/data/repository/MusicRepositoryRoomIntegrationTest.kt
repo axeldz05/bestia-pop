@@ -1219,6 +1219,46 @@ class MusicRepositoryRoomIntegrationTest {
             // Playlist should now reference local song
             assertEquals(listOf(playlistId), database.musicDao.getPlaylistIdsForSong(localId))
         }
+
+    @Test
+    fun rematchPlaylistPendingTracks_deletesPendingRowWhenSongAlreadyLinkedInPlaylist() =
+        runTest {
+            val file = files.create("Daft Punk - Instant Crush.mp3", byteArrayOf(1, 2, 3))
+            val repo = repository()
+            val songId =
+                repo.saveUploadedSong(
+                    Song(
+                        uriString = file.absolutePath,
+                        title = "Instant Crush",
+                        artist = "Daft Punk",
+                        album = "Random Access Memories",
+                        durationMs = 337_000L,
+                        folderPath = files.root.absolutePath,
+                    ),
+                )
+            val playlistId = repo.createPlaylist("Mix")!!
+            repo.addSongToPlaylist(playlistId, songId)
+            repo.addPlaylistPendingTracks(
+                listOf(
+                    PlaylistPendingTrack(
+                        identity =
+                            TrackIdentity(
+                                title = "Instant Crush",
+                                artist = "Daft Punk",
+                                album = "Random Access Memories",
+                            ),
+                        playlistId = playlistId,
+                        position = 0,
+                    ),
+                ),
+            )
+            assertEquals(1, repo.getPlaylistPendingTracks(playlistId).size)
+
+            repo.rematchPlaylistPendingTracks(playlistId)
+
+            assertTrue(repo.getPlaylistPendingTracks(playlistId).isEmpty())
+            assertEquals(listOf(songId), repo.getPlaylistSongsOrdered(playlistId).map { it.id })
+        }
 }
 
 internal class EphemeralCoverContentProvider : ContentProvider() {

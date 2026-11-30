@@ -2,11 +2,40 @@ package com.bestiapop.android.domain.util
 
 import com.bestiapop.android.data.model.Album
 import com.bestiapop.android.data.model.Song
-import java.util.concurrent.ConcurrentHashMap
 
-private val normalizeCache = ConcurrentHashMap<String, String>()
-private val stripDecorCache = ConcurrentHashMap<String, String>()
-private val liveSessionCache = ConcurrentHashMap<String, Boolean>()
+private const val ALBUM_CACHE_MAX_ENTRIES = 2048
+
+private class BoundedStringCache<V>(
+    private val maxEntries: Int = ALBUM_CACHE_MAX_ENTRIES,
+) {
+    private val map =
+        object : LinkedHashMap<String, V>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, V>?): Boolean = size > maxEntries
+        }
+
+    fun getOrPut(
+        key: String,
+        compute: (String) -> V,
+    ): V {
+        synchronized(this) {
+            map[key]?.let { return it }
+        }
+        val computed = compute(key)
+        synchronized(this) {
+            return map.getOrPut(key) { computed }
+        }
+    }
+
+    fun clear() {
+        synchronized(this) {
+            map.clear()
+        }
+    }
+}
+
+private val normalizeCache = BoundedStringCache<String>()
+private val stripDecorCache = BoundedStringCache<String>()
+private val liveSessionCache = BoundedStringCache<Boolean>()
 
 /**
  * Display-level album title cleanup (trim, ellipsis / mojibake). Matching uses
@@ -14,7 +43,7 @@ private val liveSessionCache = ConcurrentHashMap<String, Boolean>()
  * other-script subtitles.
  */
 fun normalizeAlbumName(name: String): String =
-    normalizeCache.computeIfAbsent(name) { raw ->
+    normalizeCache.getOrPut(name) { raw ->
         var s = raw.trim()
         if (s.contains('\u2026') || s.contains("\u00E2\u0080\u00A6") || s.contains("\u00E2\u20AC\u00A6")) {
             s = s.replace("\u2026", "...")
@@ -26,7 +55,7 @@ fun normalizeAlbumName(name: String): String =
     }
 
 fun albumIdentityKey(name: String): String =
-    identityKeyCache.computeIfAbsent(name) {
+    identityKeyCache.getOrPut(name) {
         TrackMatchKeys.normalize(stripAlbumEditionDecor(normalizeAlbumName(it)))
     }
 
@@ -138,9 +167,9 @@ fun findMatchingAlbum(
 ): Album? = findMatchingAlbum(albums, title, artist) ?: findMatchingAlbum(songs, title, artist)
 
 fun stripAlbumEditionDecor(name: String): String =
-    stripDecorCache.computeIfAbsent(name) { raw ->
+    stripDecorCache.getOrPut(name) { raw ->
         var s = raw.trim()
-        if (s.isEmpty()) return@computeIfAbsent s
+        if (s.isEmpty()) return@getOrPut s
         var previous = ""
         while (s != previous) {
             previous = s
@@ -158,9 +187,9 @@ fun stripAlbumEditionDecor(name: String): String =
     }
 
 fun isLiveSessionAlbum(name: String): Boolean =
-    liveSessionCache.computeIfAbsent(name) { raw ->
+    liveSessionCache.getOrPut(name) { raw ->
         val n = TrackMatchKeys.normalize(raw)
-        if (n.isEmpty()) return@computeIfAbsent false
+        if (n.isEmpty()) return@getOrPut false
         SESSION_PHRASES.any { phrase ->
             n == phrase || n.endsWith(" $phrase") || n.startsWith("$phrase ") || n.contains(" $phrase ")
         }
@@ -334,7 +363,7 @@ fun dominantNonBlank(
         ).key
 }
 
-private val identityKeyCache = ConcurrentHashMap<String, String>()
+private val identityKeyCache = BoundedStringCache<String>()
 private val WHITESPACE = Regex("\\s+")
 private val PAREN_CONTENT_REGEX = Regex("""[\(\[\{]([^\)\]\}]+)[\)\]\}]""")
 

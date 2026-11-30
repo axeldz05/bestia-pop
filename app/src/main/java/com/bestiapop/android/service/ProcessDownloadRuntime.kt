@@ -204,6 +204,7 @@ internal class ProcessDownloadRuntime(
 ) {
     internal data class Dependencies(
         val findSong: suspend (artist: String, title: String) -> Song?,
+        val findSongById: suspend (Long) -> Song? = { null },
         val download: suspend (
             track: OnlineCatalogTrack,
             conflictPolicy: DownloadConflictPolicy?,
@@ -279,6 +280,7 @@ internal class ProcessDownloadRuntime(
                 .firstOrNull { it.id == id }
                 ?.let(ProcessDownloadRequest::from)
                 ?: return null
+        clearPendingConflicts { it.downloadId == id }
         return scope.async {
             processDownloads.cancelAndJoin(id)
             runTrackedDownload(request)
@@ -295,10 +297,12 @@ internal class ProcessDownloadRuntime(
         }
 
     fun dismiss(id: String) {
+        clearPendingConflicts { it.downloadId == id }
         processDownloads.dismiss(id)
     }
 
     fun dismissAll() {
+        clearPendingConflicts { true }
         processDownloads.dismissAll()
     }
 
@@ -357,11 +361,21 @@ internal class ProcessDownloadRuntime(
     }
 
     fun interruptNow(lane: DownloadLane) {
+        clearPendingConflicts { it.source.lane == lane }
         processDownloads.interruptNow(lane)
     }
 
     fun dismissRunning(lane: DownloadLane) {
+        clearPendingConflicts { it.source.lane == lane }
         processDownloads.dismissRunning(lane)
+    }
+
+    private fun clearPendingConflicts(predicate: (DownloadConflict) -> Boolean) {
+        synchronized(conflictQueueLock) {
+            if (pendingConflicts.removeAll(predicate)) {
+                _downloadConflict.value = pendingConflicts.firstOrNull()
+            }
+        }
     }
 
     fun resolveConflictOverwrite(applyToRemainingBatch: Boolean = false) {
@@ -622,6 +636,15 @@ internal class ProcessDownloadRuntime(
                 ?: resolvedPolicy.saveAsTitleOrNull
 
         if (request.reconcileCommittedAsSuccess) {
+            val committedSongId = downloads.value.firstOrNull { it.id == request.downloadId }?.resultSongId
+            val committedById =
+                committedSongId
+                    ?.let { dependencies.findSongById(it) }
+                    ?.takeUnless { it.isRemote }
+            if (committedById != null) {
+                onReusedExisting()
+                return Result.success(committedById)
+            }
             val committedLookup =
                 when (resolvedPolicy) {
                     is DownloadConflictPolicy.SaveAs -> {
@@ -885,6 +908,7 @@ internal class ProcessDownloadRuntime(
                 dependencies =
                     Dependencies(
                         findSong = repository::findSongByArtistTitle,
+                        findSongById = repository::getSongById,
                         download = { track, policy, onProgress ->
                             useCase.execute(track, onProgress, policy)
                         },

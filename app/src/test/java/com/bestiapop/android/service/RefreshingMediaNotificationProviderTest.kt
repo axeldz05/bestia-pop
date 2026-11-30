@@ -22,7 +22,6 @@ class RefreshingMediaNotificationProviderTest {
                 notificationId = 100,
                 channelId = "test_channel",
                 channelNameResourceId = android.R.string.ok,
-                requestNotificationRefresh = {},
             )
 
         assertNull(provider.lastMediaNotification)

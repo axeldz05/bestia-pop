@@ -509,12 +509,89 @@ class ProcessDownloadRuntimeTest {
             }
         }
 
+    @Test
+    fun dismiss_clearsPendingConflictDialogForDismissedDownload() =
+        runBlocking {
+            val existingLocal =
+                Song(
+                    id = 40L,
+                    uriString = "/music/existing.m4a",
+                    title = "Song c1",
+                    artist = "Artist",
+                    album = "Album",
+                )
+            val fixture =
+                fixture(
+                    findSong = { _, _ -> existingLocal },
+                    download = { track, _, _ -> Result.success(song(track, 99L)) },
+                )
+            try {
+                fixture.coordinator.awaitHydrated()
+                val res = fixture.runtime.submit(request("c1")).await()
+                assertTrue(res.isFailure)
+                assertEquals(
+                    "c1",
+                    fixture.runtime.downloadConflict.value
+                        ?.downloadId,
+                )
+
+                fixture.runtime.dismiss("c1")
+
+                assertEquals(null, fixture.runtime.downloadConflict.value)
+            } finally {
+                fixture.close()
+            }
+        }
+
+    @Test
+    fun reconcileCommittedAsSuccess_resolvesByResultSongIdFirst() =
+        runBlocking {
+            val renamedSaved =
+                Song(
+                    id = 99L,
+                    uriString = "/music/renamed.m4a",
+                    title = "Different Title",
+                    artist = "Different Artist",
+                    album = "Album",
+                )
+            val downloadExecuted = AtomicInteger(0)
+            val fixture =
+                fixture(
+                    initial =
+                        listOf(
+                            row("r1", CandidateDownloadState.ERROR, interrupted = true).copy(
+                                storageCommitted = true,
+                                resultSongId = 99L,
+                            ),
+                        ),
+                    findSong = { _, _ -> null },
+                    findSongById = { id -> if (id == 99L) renamedSaved else null },
+                    download = { _, _, _ ->
+                        downloadExecuted.incrementAndGet()
+                        error("Should reconcile by resultSongId without downloading")
+                    },
+                )
+            try {
+                fixture.coordinator.awaitHydrated()
+                fixture.runtime.resumeInterrupted().join()
+                val reconciled =
+                    fixture.coordinator.downloads.value
+                        .single()
+                assertEquals(CandidateDownloadState.SUCCESS, reconciled.state)
+                assertEquals(renamedSaved.id, reconciled.resultSongId)
+                assertEquals(0, downloadExecuted.get())
+            } finally {
+                fixture.close()
+            }
+        }
+
     private fun fixture(
         initial: List<ActiveDownload> = emptyList(),
         isMetered: Boolean = false,
         allowMetered: Boolean = true,
         failPersistence: Boolean = false,
         findSong: suspend (String, String) -> Song? = { _, _ -> null },
+        findSongById: suspend (Long) -> Song? = { null },
         onPlaylistTargetCompleted: suspend (DownloadPlaylistDestination, Song) -> Unit = { _, _ -> },
         acquireExecutionLease: suspend (ActiveDownloadSource) -> AutoCloseable = {
             AutoCloseable {}
@@ -540,6 +617,7 @@ class ProcessDownloadRuntimeTest {
                 dependencies =
                     ProcessDownloadRuntime.Dependencies(
                         findSong = findSong,
+                        findSongById = findSongById,
                         download = download,
                         isMetered = { isMetered },
                         downloadOnMeteredNetwork = { allowMetered },

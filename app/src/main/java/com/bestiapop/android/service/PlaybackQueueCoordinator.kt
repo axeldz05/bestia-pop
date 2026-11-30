@@ -56,7 +56,14 @@ internal class PlaybackQueueCoordinator(
     private val onEnsureControllerConnection: () -> Unit,
     private val applyQueueReorder: (newOrder: List<PlayableItem>, focusIndex: Int, positionMs: Long, startPlaying: Boolean) -> Unit,
     private val mutateMaterializedTimeline: (syncShuffle: Boolean, mutation: (PlaybackControllerFacade) -> Unit) -> Unit,
+    private val onBatchAppended: (previousQueueSize: Int, additions: List<PlayableItem>) -> Unit,
+    private val onBatchInserted: (insertAt: Int, additions: List<PlayableItem>) -> Unit,
+    private val onItemRemovedFromTimeline: (globalIndex: Int, previousQueueSize: Int) -> Unit,
+    private val onItemMovedInTimeline: (fromIndex: Int, toIndex: Int, focusIndex: Int) -> Unit,
+    private val toPlayerIndex: (Int) -> Int,
+    private val hasPartialWindow: () -> Boolean,
     private val syncChangedTimelineItems: (oldQueue: List<PlayableItem>, newQueue: List<PlayableItem>) -> Unit,
+    private val resetTimelineWindowBounds: (Int) -> Unit,
     private val onSetPendingExternalPlaybackModes: (Pair<Boolean, RepeatMode>?) -> Unit,
 ) {
     var preShuffleOrder: List<String>? = null
@@ -119,8 +126,9 @@ internal class PlaybackQueueCoordinator(
         if (items.isEmpty()) return
         onInvalidatePlaybackWork(false)
         val additions = items.withFreshQueueEntryIds()
+        val previousSize = getQueue().size
         onSetQueue(getQueue() + additions)
-        mutateMaterializedTimeline(true) { it.addMediaItems(additions) }
+        onBatchAppended(previousSize, additions)
         onEnsureControllerConnection()
         onPersistPlaybackSession(true)
         onRestartAsyncPlaybackWork()
@@ -132,10 +140,10 @@ internal class PlaybackQueueCoordinator(
         val additions = items.withFreshQueueEntryIds()
         val live = getQueue().toMutableList()
         val currentIndex = currentQueueIndex().coerceAtLeast(0)
-        val insertAt = (currentIndex + 1).coerceAtMost(live.size)
+        val insertAt = if (live.isEmpty()) 0 else (currentIndex + 1).coerceAtMost(live.size)
         live.addAll(insertAt, additions)
         onSetQueue(live)
-        mutateMaterializedTimeline(true) { it.addMediaItems(insertAt, additions) }
+        onBatchInserted(insertAt, additions)
         onEnsureControllerConnection()
         onPersistPlaybackSession(true)
         onRestartAsyncPlaybackWork()
@@ -281,14 +289,15 @@ internal class PlaybackQueueCoordinator(
             onSetPlayWhenReadyIntent(false)
             onCancelPendingPlayIntent()
             getController()?.pause()
-            mutateMaterializedTimeline(true) { it.removeMediaItem(index) }
+            mutateMaterializedTimeline(true) { it.clearMediaItems() }
+            resetTimelineWindowBounds(0)
             setLastMediaItemIndex(-1)
             onSetPlaybackPositionMs(0L)
             onClearDiscoverPlaybackOrigin()
             onSetCurrentItem(null, false, PlaybackChangeHint.METADATA_UPDATE)
             setTimelineMaterialized(false)
         } else {
-            mutateMaterializedTimeline(true) { it.removeMediaItem(index) }
+            onItemRemovedFromTimeline(index, old.size)
             val nextIndex =
                 when {
                     index < currentIndex -> currentIndex - 1
@@ -316,6 +325,7 @@ internal class PlaybackQueueCoordinator(
         getController()?.pause()
         onSetQueue(emptyList())
         mutateMaterializedTimeline(true) { it.clearMediaItems() }
+        resetTimelineWindowBounds(0)
         setLastMediaItemIndex(-1)
         onSetPlaybackPositionMs(0L)
         onClearDiscoverPlaybackOrigin()
@@ -335,13 +345,13 @@ internal class PlaybackQueueCoordinator(
         val currentSlot = getCurrentItem()?.queueEntryId
         live.add(toIndex, live.removeAt(fromIndex))
         onSetQueue(live)
-        mutateMaterializedTimeline(true) { it.moveMediaItem(fromIndex, toIndex) }
-        setLastMediaItemIndex(
+        val focusIndex =
             live
                 .indexOfFirst { it.queueEntryId == currentSlot }
                 .takeIf { it >= 0 }
-                ?: getLastMediaItemIndex().coerceIn(live.indices),
-        )
+                ?: getLastMediaItemIndex().coerceIn(live.indices)
+        setLastMediaItemIndex(focusIndex)
+        onItemMovedInTimeline(fromIndex, toIndex, focusIndex)
         onPersistPlaybackSession(true)
         onRestartAsyncPlaybackWork()
     }
@@ -515,14 +525,27 @@ internal class PlaybackQueueCoordinator(
         }
         val player = getController()
         if (player != null) {
-            if (player.repeatMode == Player.REPEAT_MODE_ONE) {
-                val nextIndex =
-                    if (player.mediaItemCount > 0) {
-                        (player.currentMediaItemIndex + 1) % player.mediaItemCount
-                    } else {
+            if (player.repeatMode == Player.REPEAT_MODE_ONE && q.isNotEmpty()) {
+                val nextGlobal = (currentIndex + 1) % q.size
+                val mapped = toPlayerIndex(nextGlobal)
+                if (mapped in 0 until player.mediaItemCount) {
+                    player.seekTo(mapped, 0L)
+                } else {
+                    onSkipToIndex(nextGlobal)
+                }
+            } else if (hasPartialWindow() && q.isNotEmpty()) {
+                val nextGlobal =
+                    if (isLastInQueue && getRepeatMode() == RepeatMode.ALL) {
                         0
+                    } else {
+                        (currentIndex + 1).coerceAtMost(q.lastIndex)
                     }
-                player.seekTo(nextIndex, 0L)
+                val mapped = toPlayerIndex(nextGlobal)
+                if (mapped in 0 until player.mediaItemCount) {
+                    player.seekTo(mapped, 0L)
+                } else {
+                    onSkipToIndex(nextGlobal)
+                }
             } else {
                 player.seekToNextMediaItem()
             }
@@ -551,18 +574,33 @@ internal class PlaybackQueueCoordinator(
         }
         applySkipModes()
         if (player != null) {
-            if (player.repeatMode == Player.REPEAT_MODE_ONE) {
-                val prevIndex =
-                    if (player.mediaItemCount > 0) {
-                        if (player.currentMediaItemIndex > 0) {
-                            player.currentMediaItemIndex - 1
-                        } else {
-                            player.mediaItemCount - 1
-                        }
-                    } else {
-                        0
+            val q = getQueue()
+            val currentIndex = currentQueueIndex().coerceAtLeast(0)
+            if (player.repeatMode == Player.REPEAT_MODE_ONE && q.isNotEmpty()) {
+                val prevGlobal = if (currentIndex > 0) currentIndex - 1 else q.lastIndex
+                val mapped = toPlayerIndex(prevGlobal)
+                if (mapped in 0 until player.mediaItemCount) {
+                    player.seekTo(mapped, 0L)
+                } else {
+                    onSkipToIndex(prevGlobal)
+                }
+            } else if (hasPartialWindow() && q.isNotEmpty()) {
+                val prevGlobal =
+                    when {
+                        currentIndex > 0 -> currentIndex - 1
+                        q.size > 1 && getRepeatMode() != RepeatMode.OFF -> q.lastIndex
+                        else -> -1
                     }
-                player.seekTo(prevIndex, 0L)
+                if (prevGlobal >= 0) {
+                    val mapped = toPlayerIndex(prevGlobal)
+                    if (mapped in 0 until player.mediaItemCount) {
+                        player.seekTo(mapped, 0L)
+                    } else {
+                        onSkipToIndex(prevGlobal)
+                    }
+                } else {
+                    player.seekTo(0L)
+                }
             } else {
                 when {
                     player.hasPreviousMediaItem() -> {

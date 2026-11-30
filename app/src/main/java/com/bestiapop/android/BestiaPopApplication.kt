@@ -11,6 +11,9 @@ import coil.disk.DiskCache
 import coil.imageLoader
 import coil.memory.MemoryCache
 import com.bestiapop.android.data.db.AppDatabase
+import com.bestiapop.android.data.model.DownloadLane
+import com.bestiapop.android.data.model.lane
+import com.bestiapop.android.data.preferences.DownloadPreferencesRepository
 import com.bestiapop.android.data.repository.MusicRepository
 import com.bestiapop.android.data.util.CrashReporter
 import com.bestiapop.android.data.util.PlaybackDiagnostics
@@ -29,6 +32,7 @@ import com.google.firebase.crashlytics.FirebaseCrashlytics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class BestiaPopApplication :
@@ -79,7 +83,20 @@ class BestiaPopApplication :
             repository = musicRepository,
             processDownloads = processDownloads,
             acquireExecutionLease = { source ->
-                OnlineDownloadServiceLauncher.acquire(this, source)
+                val allowMetered =
+                    if (source.lane == DownloadLane.AUTOSAVE) {
+                        DownloadPreferencesRepository(this@BestiaPopApplication)
+                            .settingsFlow
+                            .first()
+                            .downloadOnMeteredNetwork
+                    } else {
+                        true
+                    }
+                OnlineDownloadServiceLauncher.acquire(
+                    context = this,
+                    source = source,
+                    allowMeteredBackgroundJob = allowMetered,
+                )
             },
         )
     }
@@ -131,8 +148,8 @@ class BestiaPopApplication :
             com.bestiapop.android.data.preferences.NetworkPreferencesRepository
                 .isOfflineModeSync(this)
         }
-        PlaybackDiagnostics.init(this)
-        // Collect crashes/non-fatals on release/beta builds only when telemetry is enabled by user and not in offline mode.
+        // Configure telemetry and Crashlytics gates BEFORE initializing PlaybackDiagnostics
+        // so opt-out and offline mode suppress any early Crashlytics logs or reports.
         val isOffline =
             com.bestiapop.android.data.preferences.NetworkPreferencesRepository
                 .isOfflineModeSync(this)
@@ -142,6 +159,7 @@ class BestiaPopApplication :
                     .isTelemetryEnabledSync(this)
         CrashReporter.isEnabled = telemetryPermitted
         FirebaseCrashlytics.getInstance().setCrashlyticsCollectionEnabled(telemetryPermitted && !BuildConfig.DEBUG)
+        PlaybackDiagnostics.init(this)
         if (telemetryPermitted) {
             processScope.launch(Dispatchers.IO) {
                 com.bestiapop.android.data.system.SystemStabilityMonitor

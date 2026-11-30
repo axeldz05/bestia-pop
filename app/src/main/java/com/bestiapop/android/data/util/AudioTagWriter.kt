@@ -5,6 +5,10 @@ import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
 import org.jaudiotagger.tag.images.ArtworkFactory
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
+
+private const val MAX_EMBED_ARTWORK_BYTES = 10L * 1024L * 1024L
 
 sealed class TagWriteResult {
     data object Success : TagWriteResult()
@@ -28,10 +32,13 @@ data class TagSyncSummary(
 
 /**
  * Writes Room [Song] metadata into local audio file tags (jaudiotagger).
- * Supports mp3 / m4a / flac / ogg; other extensions → [TagWriteResult.Unsupported].
+ * Stages modifications in a temporary copy and verifies readability before swapping
+ * atomically so failed or interrupted writes cannot corrupt the original audio file.
+ * Supports mp3 / m4a / flac / ogg; other extensions -> [TagWriteResult.Unsupported].
  */
 object AudioTagWriter {
     internal val SUPPORTED_EXT = setOf("mp3", "m4a", "mp4", "flac", "ogg", "oga")
+    private val stagingSeq = AtomicLong(0L)
 
     fun isSupportedExtension(file: File): Boolean = file.extension.lowercase() in SUPPORTED_EXT
 
@@ -39,11 +46,21 @@ object AudioTagWriter {
         song: Song,
         file: File,
     ): TagWriteResult {
-        if (!file.exists() || !file.isFile) return TagWriteResult.NotWritable
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return TagWriteResult.NotWritable
         if (!file.canWrite()) return TagWriteResult.NotWritable
         if (!isSupportedExtension(file)) return TagWriteResult.Unsupported
+        val parent = file.parentFile ?: return TagWriteResult.NotWritable
+        if (!parent.canWrite()) return TagWriteResult.NotWritable
+
+        val stamp = "${System.nanoTime()}_${stagingSeq.incrementAndGet()}"
+        // Keep the original extension so jaudiotagger picks the matching audio format codec.
+        val stagingFile = File(parent, ".bp_tag_${stamp}_${file.name}")
+        val backupFile = File(parent, ".bp_bak_${stamp}_${file.name}")
         return try {
-            val audioFile = AudioFileIO.read(file)
+            file.inputStream().use { input ->
+                copyTransferToFile(input = input, destination = stagingFile, syncToDisk = true)
+            }
+            val audioFile = AudioFileIO.read(stagingFile)
             val tag = audioFile.tagOrCreateAndSetDefault
             tag.setField(FieldKey.TITLE, song.title.ifBlank { "Unknown Track" })
             tag.setField(FieldKey.ARTIST, song.artist.ifBlank { "Unknown Artist" })
@@ -58,9 +75,42 @@ object AudioTagWriter {
             }
             writeArtworkIfLocal(tag, song.artworkUri)
             audioFile.commit()
+
+            if (!stagingFile.exists() || stagingFile.length() <= 0L) {
+                throw IOException("Tagged output file is empty")
+            }
+            // Verify the rewritten container parses cleanly before replacing the original file.
+            AudioFileIO.read(stagingFile)
+
+            try {
+                java.nio.file.Files.move(
+                    stagingFile.toPath(),
+                    file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: IOException) {
+                if (!file.renameTo(backupFile)) {
+                    return TagWriteResult.IoError("No se pudo respaldar el archivo antes de escribir tags")
+                }
+                if (!stagingFile.renameTo(file)) {
+                    val restored = backupFile.renameTo(file)
+                    return TagWriteResult.IoError(
+                        if (restored) {
+                            "No se pudo reemplazar el archivo con tags actualizados"
+                        } else {
+                            "Error crítico al restaurar archivo desde respaldo (${backupFile.name})"
+                        },
+                    )
+                }
+                backupFile.delete()
+            }
             TagWriteResult.Success
         } catch (e: Exception) {
             TagWriteResult.IoError(e.message ?: e.javaClass.simpleName)
+        } finally {
+            if (stagingFile.exists()) {
+                runCatching { stagingFile.delete() }
+            }
         }
     }
 
@@ -71,6 +121,8 @@ object AudioTagWriter {
         val path = localArtworkPath(artworkUri) ?: return
         val artFile = File(path)
         if (!artFile.isFile || !artFile.canRead()) return
+        val length = artFile.length()
+        if (length <= 0L || length > MAX_EMBED_ARTWORK_BYTES) return
         runCatching {
             val artwork = ArtworkFactory.createArtworkFromFile(artFile)
             tag.deleteArtworkField()

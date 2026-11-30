@@ -184,4 +184,68 @@ class LinkImportCoordinatorTest {
             assertEquals(ActiveDownloadSource.LINK, downloadedSource)
             assertEquals(LinkImportUiState.Idle, coordinator.uiState.value)
         }
+
+    @Test
+    fun importPlaylist_withDownloads_transitionsToSuccessWithoutBlockingUi() =
+        runTest {
+            val repo =
+                object : FakeMusicRepository() {
+                    private val pendingList =
+                        listOf(
+                            com.bestiapop.android.data.model.PlaylistPendingTrack(
+                                identity = TrackIdentity(title = "Track A", artist = "Artist A"),
+                                playlistId = 77L,
+                                position = 0,
+                            ),
+                        )
+
+                    override val allSongsFlow: Flow<List<Song>> = MutableStateFlow(emptyList())
+
+                    override suspend fun createPlaylistWithPlayables(
+                        name: String,
+                        items: List<com.bestiapop.android.data.model.PlayableItem>,
+                        description: String?,
+                        coverUri: String?,
+                        allowEmpty: Boolean,
+                    ): Long = 77L
+
+                    override suspend fun getPlaylistPendingTracks(playlistId: Long) = pendingList
+                }
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val downloadGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            var enqueueCalled = false
+            val coordinator =
+                LinkImportCoordinator(
+                    scope = this,
+                    repository = repo,
+                    enqueuePendingDownloads = { _, _, _ ->
+                        enqueueCalled = true
+                        downloadGate.await()
+                    },
+                    downloadOnlineTrack = { _, _ -> },
+                    isOnline = { true },
+                    toast = {},
+                    ioDispatcher = testDispatcher,
+                )
+
+            coordinator.setPreviewForTest(
+                ImportedPlaylistData(
+                    id = "pl-1",
+                    title = "Imported List",
+                    coverUrl = null,
+                    platform = PlaylistPlatform.SPOTIFY,
+                    tracks = listOf(TrackIdentity(title = "Track A", artist = "Artist A")),
+                ),
+            )
+
+            coordinator.importPlaylist(downloadAfterImport = true)
+            testScheduler.runCurrent()
+
+            val state = coordinator.uiState.value
+            assertTrue("Expected Success without waiting for downloads, was $state", state is LinkImportUiState.Success)
+            assertTrue(enqueueCalled)
+
+            downloadGate.complete(Unit)
+            advanceUntilIdle()
+        }
 }

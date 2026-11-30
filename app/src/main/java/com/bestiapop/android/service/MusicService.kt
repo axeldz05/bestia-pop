@@ -8,7 +8,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -81,8 +80,6 @@ private const val EXOPLAYER_TARGET_AUDIO_BUFFER_BYTES = 1024 * 1024 // 1 MB
 class MusicService : MediaLibraryService() {
     private var player: ExoPlayer? = null
     private var mediaLibrarySession: MediaLibrarySession? = null
-    private var loudnessEnhancer: LoudnessEnhancer? = null
-    private var boundAudioSessionId: Int = 0
     private var latestPlaybackSettings: PlaybackSettings = PlaybackSettings()
     private var appliedSettings = MusicServiceAppliedSettings(1f, 1f, 0)
     private var foregroundPromoteRetryScheduled = false
@@ -118,7 +115,6 @@ class MusicService : MediaLibraryService() {
                 notificationId = PLAYBACK_NOTIFICATION_ID,
                 channelId = PLAYBACK_CHANNEL_ID,
                 channelNameResourceId = R.string.playback_notification_channel,
-                requestNotificationRefresh = ::triggerNotificationUpdate,
             ).apply { setSmallIcon(R.drawable.ic_stat_bestiapop) }
         setMediaNotificationProvider(notificationProvider)
         setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_ALWAYS)
@@ -184,15 +180,19 @@ class MusicService : MediaLibraryService() {
     private fun isAudioSinkOrHardwareError(error: PlaybackException): Boolean =
         error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT
+            error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
 
     private fun recoverStuckBufferingPlayer() {
         val p = player ?: return
+        val mediaId = p.currentMediaItem?.mediaId
         PlaybackDiagnostics.warn(
             PlaybackDiagnostics.TAG_SERVICE,
-            "recoverStuckBufferingPlayer: attempting retry for stuck buffering item=${p.currentMediaItem?.mediaId}",
+            "recoverStuckBufferingPlayer: attempting retry for stuck buffering item=$mediaId",
         )
+        val runtime = (application as? BestiaPopApplication)?.playbackRuntime
+        if (runtime?.onBufferingTimeout(mediaId) == true) {
+            return
+        }
         val currentIndex = p.currentMediaItemIndex
         val currentPosition = p.currentPosition.coerceAtLeast(0L)
         try {
@@ -204,13 +204,6 @@ class MusicService : MediaLibraryService() {
                 PlaybackDiagnostics.TAG_SERVICE,
                 "recoverStuckBufferingPlayer: failed to recover: ${e.message}",
                 e,
-            )
-            recoverPlayerAfterError(
-                PlaybackException(
-                    "Buffering watchdog timeout recovery",
-                    null,
-                    PlaybackException.ERROR_CODE_TIMEOUT,
-                ),
             )
         }
     }
@@ -251,6 +244,9 @@ class MusicService : MediaLibraryService() {
         val currentIndex = p.currentMediaItemIndex
         val currentPosition = p.currentPosition.coerceAtLeast(0L)
         val playWhenReady = p.playWhenReady
+        val savedRepeatMode = p.repeatMode
+        val savedShuffleEnabled = p.shuffleModeEnabled
+        val savedVolume = p.volume
 
         p.removeListener(playerListener)
         try {
@@ -273,6 +269,9 @@ class MusicService : MediaLibraryService() {
             }
         player = newPlayer
         newPlayer.addListener(playerListener)
+        newPlayer.repeatMode = savedRepeatMode
+        newPlayer.shuffleModeEnabled = savedShuffleEnabled
+        newPlayer.volume = savedVolume
         mediaLibrarySession?.player = newPlayer
 
         applyEqualizer(latestPlaybackSettings)
@@ -281,11 +280,16 @@ class MusicService : MediaLibraryService() {
 
         if (currentItems.isNotEmpty()) {
             newPlayer.setMediaItems(currentItems, currentIndex, currentPosition)
+            if (savedShuffleEnabled) {
+                applyIdentityShuffleOrderIfEnabled()
+            }
             newPlayer.prepare()
             if (playWhenReady) {
                 newPlayer.play()
             }
         }
+        updateWakeMode()
+        updateCrossfadeLoop(restart = true)
     }
 
     private fun buildPlayer(): ExoPlayer {
@@ -413,11 +417,6 @@ class MusicService : MediaLibraryService() {
                     PlaybackDiagnostics.TAG_SERVICE,
                     "ExoPlayer.onAudioSessionIdChanged: sessionId=$audioSessionId",
                 )
-                if (audioSessionId == 0) return
-                if (audioSessionId != boundAudioSessionId) {
-                    releaseLoudnessEnhancer()
-                }
-                applyBoost(latestPlaybackSettings, explicitSessionId = audioSessionId)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -472,7 +471,7 @@ class MusicService : MediaLibraryService() {
                                 )
                                 triggerNotificationUpdate()
                                 if (!isPlaybackEngaged()) {
-                                    stopServiceAndClearForeground("pause grace period expired")
+                                    stopServiceAndClearForeground("pause grace period expired", notifyTaskRemoved = false)
                                 }
                             }
                     } else {
@@ -536,7 +535,11 @@ class MusicService : MediaLibraryService() {
             }
 
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
-                applyEqualizer(latestPlaybackSettings)
+                applyEqualizer(
+                    settings = latestPlaybackSettings,
+                    mediaItem = player?.currentMediaItem,
+                    explicitMetadata = mediaMetadata,
+                )
             }
 
             override fun onPositionDiscontinuity(
@@ -588,7 +591,7 @@ class MusicService : MediaLibraryService() {
                     durationMs = p.duration,
                     crossfadeDurationSeconds = latestPlaybackSettings.crossfadeDurationSeconds,
                 )
-            if (kotlin.math.abs(p.volume - targetVolume) > 0.01f) {
+            if (shouldUpdateCrossfadeVolume(p.volume, targetVolume)) {
                 p.volume = targetVolume
             }
             return
@@ -612,7 +615,7 @@ class MusicService : MediaLibraryService() {
                             durationMs = durationMs,
                             crossfadeDurationSeconds = crossfadeDurationSeconds,
                         )
-                    if (kotlin.math.abs(p.volume - targetVolume) > 0.01f) {
+                    if (shouldUpdateCrossfadeVolume(p.volume, targetVolume)) {
                         p.volume = targetVolume
                     }
                     val fadeMs = (crossfadeDurationSeconds * 1000L).coerceIn(500L, 10000L)
@@ -642,6 +645,7 @@ class MusicService : MediaLibraryService() {
     private fun applyEqualizer(
         settings: PlaybackSettings,
         mediaItem: MediaItem? = player?.currentMediaItem,
+        explicitMetadata: MediaMetadata? = null,
     ) {
         val eq = settings.equalizerSettings
         equalizerAudioProcessor.isEnabled = eq.enabled
@@ -649,10 +653,24 @@ class MusicService : MediaLibraryService() {
 
         val activeRule =
             if (eq.dynamicEnabled) {
-                val metadata = mediaItem?.mediaMetadata
-                val title = metadata?.title?.toString().orEmpty()
-                val artist = metadata?.artist?.toString().orEmpty()
-                val album = metadata?.albumTitle?.toString().orEmpty()
+                val itemMetadata = mediaItem?.mediaMetadata
+                val fallbackItem =
+                    (application as? BestiaPopApplication)
+                        ?.playbackRuntime
+                        ?.currentItem
+                        ?.value
+                val title =
+                    explicitMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
+                        ?: itemMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
+                        ?: fallbackItem?.title.orEmpty()
+                val artist =
+                    explicitMetadata?.artist?.toString()?.takeIf { it.isNotBlank() }
+                        ?: itemMetadata?.artist?.toString()?.takeIf { it.isNotBlank() }
+                        ?: fallbackItem?.artist.orEmpty()
+                val album =
+                    explicitMetadata?.albumTitle?.toString()?.takeIf { it.isNotBlank() }
+                        ?: itemMetadata?.albumTitle?.toString()?.takeIf { it.isNotBlank() }
+                        ?: fallbackItem?.album.orEmpty()
                 val trackMeta =
                     if (title.isNotEmpty() || artist.isNotEmpty() || album.isNotEmpty()) {
                         TrackIdentity(
@@ -661,10 +679,7 @@ class MusicService : MediaLibraryService() {
                             album = album,
                         )
                     } else {
-                        (application as? BestiaPopApplication)
-                            ?.playbackRuntime
-                            ?.currentItem
-                            ?.value
+                        null
                     }
                 if (trackMeta != null) {
                     resolveActiveRule(trackMeta, eq.dynamicRules)
@@ -697,14 +712,10 @@ class MusicService : MediaLibraryService() {
         publishAppliedSettings()
     }
 
-    private fun applyBoost(
-        settings: PlaybackSettings,
-        explicitSessionId: Int? = null,
-    ) {
+    private fun applyBoost(settings: PlaybackSettings) {
         val clampedAmount =
             if (settings.volumeBoostEnabled) settings.volumeBoostAmount.coerceIn(0f, 1f) else 0f
         if (clampedAmount <= 0f) {
-            releaseLoudnessEnhancer()
             stereoBalanceProcessor.boostGain = 1f
             appliedSettings = appliedSettings.copy(targetGainMb = 0)
             publishAppliedSettings()
@@ -716,7 +727,6 @@ class MusicService : MediaLibraryService() {
         // Software boost via soft-saturation processor (always active and guaranteed across all HALs):
         // Maps 0f..1f amount to 1.0x..3.0x gain (+0 dB to +9.5 dB) with warm soft-knee saturation.
         stereoBalanceProcessor.boostGain = 1f + (clampedAmount * 2.0f)
-        releaseLoudnessEnhancer()
 
         PlaybackDiagnostics.log(
             PlaybackDiagnostics.TAG_SERVICE,
@@ -727,37 +737,6 @@ class MusicService : MediaLibraryService() {
 
     private fun publishAppliedSettings() {
         MusicServiceSettingsProbe.publish(appliedSettings)
-    }
-
-    private fun ensureLoudnessEnhancer(explicitSessionId: Int? = null) {
-        val sessionId = explicitSessionId?.takeIf { it > 0 } ?: (player?.audioSessionId ?: 0)
-        if (sessionId == 0) return
-        if (loudnessEnhancer != null && boundAudioSessionId == sessionId) return
-        releaseLoudnessEnhancer()
-        try {
-            loudnessEnhancer = LoudnessEnhancer(sessionId)
-            boundAudioSessionId = sessionId
-            PlaybackDiagnostics.log(
-                PlaybackDiagnostics.TAG_SERVICE,
-                "ensureLoudnessEnhancer: bound LoudnessEnhancer to sessionId=$sessionId",
-            )
-        } catch (e: Exception) {
-            PlaybackDiagnostics.log(
-                PlaybackDiagnostics.TAG_SERVICE,
-                "ensureLoudnessEnhancer: failed on sessionId=$sessionId: ${e.message}",
-            )
-            loudnessEnhancer = null
-            boundAudioSessionId = 0
-        }
-    }
-
-    private fun releaseLoudnessEnhancer() {
-        try {
-            loudnessEnhancer?.release()
-        } catch (_: Exception) {
-        }
-        loudnessEnhancer = null
-        boundAudioSessionId = 0
     }
 
     override fun onStartCommand(
@@ -825,7 +804,10 @@ class MusicService : MediaLibraryService() {
         stopServiceAndClearForeground("task removed by user")
     }
 
-    private fun stopServiceAndClearForeground(reason: String) {
+    private fun stopServiceAndClearForeground(
+        reason: String,
+        notifyTaskRemoved: Boolean = true,
+    ) {
         PlaybackDiagnostics.warn(
             PlaybackDiagnostics.TAG_SERVICE,
             "MusicService: Stopping service ($reason).",
@@ -834,7 +816,9 @@ class MusicService : MediaLibraryService() {
         pauseGraceJob?.cancel()
         pauseGraceJob = null
         lastPausedAtElapsedRealtime = 0L
-        (application as? BestiaPopApplication)?.playbackRuntime?.onTaskRemovedNotEngaged()
+        if (notifyTaskRemoved) {
+            (application as? BestiaPopApplication)?.playbackRuntime?.onTaskRemovedNotEngaged()
+        }
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             val notificationManager = getSystemService(NotificationManager::class.java)
@@ -857,7 +841,6 @@ class MusicService : MediaLibraryService() {
         serviceWakeLock = null
         clearListener()
         serviceScope.cancel()
-        releaseLoudnessEnhancer()
         mediaLibrarySession?.run {
             player.release()
             release()
@@ -866,24 +849,21 @@ class MusicService : MediaLibraryService() {
         super.onDestroy()
     }
 
+    private fun isRemoteMediaItem(item: MediaItem?): Boolean {
+        if (item == null) return false
+        val id = item.mediaId
+        if (id.startsWith("http") || id.startsWith("remote:") || id.startsWith("remote://")) return true
+        val scheme = item.localConfiguration?.uri?.scheme
+        return scheme == "http" || scheme == "https"
+    }
+
     private fun updateWakeMode() {
         val p = player ?: return
-        val currentIsRemote =
-            p.currentMediaItem?.mediaId?.startsWith("http") == true ||
-                p.currentMediaItem
-                    ?.localConfiguration
-                    ?.uri
-                    ?.scheme
-                    ?.startsWith("http") == true
+        val currentIsRemote = isRemoteMediaItem(p.currentMediaItem)
         val nextIndex = p.nextMediaItemIndex
         val nextIsRemote =
             if (nextIndex != C.INDEX_UNSET && nextIndex < p.mediaItemCount) {
-                val nextItem = p.getMediaItemAt(nextIndex)
-                nextItem.mediaId.startsWith("http") == true ||
-                    nextItem.localConfiguration
-                        ?.uri
-                        ?.scheme
-                        ?.startsWith("http") == true
+                isRemoteMediaItem(p.getMediaItemAt(nextIndex))
             } else {
                 false
             }
@@ -1183,6 +1163,7 @@ class MusicService : MediaLibraryService() {
         const val EXTRA_OPEN_NOW_PLAYING = "com.bestiapop.android.OPEN_NOW_PLAYING"
         const val ACTION_SET_SHUFFLE_ORDER = "com.bestiapop.android.SET_SHUFFLE_ORDER"
         const val EXTRA_SHUFFLE_ORDER = "shuffle_order"
+        const val EXTRA_SHUFFLE_ENABLED = "shuffle_enabled"
         const val PAUSE_GRACE_PERIOD_MS = 10 * 60 * 1000L
         const val BUFFERING_WAKE_LOCK_TIMEOUT_MS = 30_000L
         const val BUFFERING_WATCHDOG_TIMEOUT_MS = 25_000L
@@ -1226,9 +1207,13 @@ class MusicService : MediaLibraryService() {
         }
     }
 
-    private fun applyShuffleOrder(indices: IntArray?) {
+    private fun applyShuffleOrder(
+        indices: IntArray?,
+        explicitEnabled: Boolean? = null,
+    ) {
         val p = player ?: return
-        if (indices == null || indices.isEmpty()) {
+        val enabled = explicitEnabled ?: (indices != null && indices.isNotEmpty())
+        if (!enabled) {
             p.shuffleModeEnabled = false
             publishShuffleExtras()
             return
@@ -1301,7 +1286,10 @@ internal class UserAgentMediaSourceFactory(
             tag
                 ?.videoId
                 ?.takeIf { it.isNotBlank() }
-                ?.let(com.bestiapop.android.data.stream.BestiaPopMediaCache::cacheKey)
+                ?.let { vid ->
+                    com.bestiapop.android.data.stream.BestiaPopMediaCache
+                        .cacheKey(vid, uri?.toString())
+                }
 
         val effectiveMediaItem =
             if (!cacheKey.isNullOrBlank() && mediaItem.localConfiguration?.customCacheKey.isNullOrBlank()) {
@@ -1315,7 +1303,6 @@ internal class UserAgentMediaSourceFactory(
                 val httpFactory =
                     DefaultHttpDataSource
                         .Factory()
-                        .setAllowCrossProtocolRedirects(true)
                         .setConnectTimeoutMs(15000)
                         .setReadTimeoutMs(20000)
                 if (ua.isNotBlank()) {
@@ -1391,9 +1378,11 @@ internal fun googleVideoBoundedLength(
     requestedLength: Long,
 ): Long? {
     if (requestedLength != C.LENGTH_UNSET.toLong()) return null
-    return GoogleVideoRange.remainingLength(
-        host,
-        contentLengthParam,
-        position,
-    )
+    val remaining =
+        GoogleVideoRange.remainingLength(
+            host,
+            contentLengthParam,
+            position,
+        ) ?: return null
+    return if (position == 0L && remaining > 1L) remaining - 1L else remaining
 }

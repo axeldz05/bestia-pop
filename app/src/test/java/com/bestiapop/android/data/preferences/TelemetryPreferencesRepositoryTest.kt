@@ -59,5 +59,14 @@ class TelemetryPreferencesRepositoryTest {
             assertTrue(TelemetryPreferencesRepository.isTelemetryEnabledSync(context))
             assertTrue(CrashReporter.isEnabled)
             assertEquals(true, repository.telemetryEnabledFlow.first())
+
+            val networkPrefs =
+                context.getSharedPreferences(
+                    NetworkPreferencesRepository.PREFS_NAME,
+                    Context.MODE_PRIVATE,
+                )
+            networkPrefs.edit().putBoolean(NetworkPreferencesRepository.KEY_OFFLINE_MODE, true).commit()
+            repository.setTelemetryEnabled(true)
+            assertFalse(CrashReporter.isEnabled)
         }
 }

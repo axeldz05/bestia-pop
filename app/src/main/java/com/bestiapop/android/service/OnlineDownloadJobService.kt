@@ -56,9 +56,11 @@ class OnlineDownloadJobService : JobService() {
                     runtime = app.processDownloadRuntime,
                     backend = OnlineDownloadBackend.USER_INITIATED_JOB,
                     autoResume = app.shouldAutoResumeDownloads,
+                    finishPlatformService = {
+                        notificationCollector?.cancel()
+                        jobFinished(params, false)
+                    },
                 )
-                notificationCollector?.cancel()
-                jobFinished(params, false)
             }
         return true
     }

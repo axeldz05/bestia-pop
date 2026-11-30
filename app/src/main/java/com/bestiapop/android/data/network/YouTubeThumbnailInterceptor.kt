@@ -5,7 +5,6 @@ import coil.request.ErrorResult
 import coil.request.ImageResult
 import coil.request.SuccessResult
 import coil.size.Dimension
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Coil interceptor that automatically manages YouTube thumbnail resolutions.
@@ -18,8 +17,15 @@ import java.util.concurrent.ConcurrentHashMap
  * and caches missing resolutions to prevent redundant 404 calls.
  */
 class YouTubeThumbnailInterceptor : Interceptor {
-    private val highResUrlCache = ConcurrentHashMap<String, String>()
-    private val missingMaxResVideoIds = ConcurrentHashMap.newKeySet<String>()
+    private val cacheLock = Any()
+    private val highResUrlCache =
+        object : LinkedHashMap<String, String>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > MAX_THUMB_CACHE_ENTRIES
+        }
+    private val missingMaxResVideoIds =
+        object : LinkedHashMap<String, Boolean>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean = size > MAX_THUMB_CACHE_ENTRIES
+        }
 
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
         val request = chain.request
@@ -46,25 +52,26 @@ class YouTubeThumbnailInterceptor : Interceptor {
         }
 
         // For large displays / hero views: use cached confirmed high-res URL if present
-        val cachedHighRes = highResUrlCache[videoId]
+        val cachedHighRes = synchronized(cacheLock) { highResUrlCache[videoId] }
         if (cachedHighRes != null) {
             val upgradedRequest = request.newBuilder().data(cachedHighRes).build()
             val result = chain.proceed(upgradedRequest)
             if (result is SuccessResult) return result
-            highResUrlCache.remove(videoId)
+            synchronized(cacheLock) { highResUrlCache.remove(videoId) }
         }
 
         // Try maxresdefault first if not previously 404'd
-        if (!missingMaxResVideoIds.contains(videoId)) {
+        val isMissingMaxRes = synchronized(cacheLock) { missingMaxResVideoIds.containsKey(videoId) }
+        if (!isMissingMaxRes) {
             val maxResUrl = "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg"
             val maxResRequest = request.newBuilder().data(maxResUrl).build()
             val maxResResult = chain.proceed(maxResRequest)
             if (maxResResult is SuccessResult) {
-                highResUrlCache[videoId] = maxResUrl
+                synchronized(cacheLock) { highResUrlCache[videoId] = maxResUrl }
                 return maxResResult
             }
             if (maxResResult is ErrorResult) {
-                missingMaxResVideoIds.add(videoId)
+                synchronized(cacheLock) { missingMaxResVideoIds[videoId] = true }
             }
         }
 
@@ -73,7 +80,7 @@ class YouTubeThumbnailInterceptor : Interceptor {
         val sdRequest = request.newBuilder().data(sdUrl).build()
         val sdResult = chain.proceed(sdRequest)
         if (sdResult is SuccessResult) {
-            highResUrlCache[videoId] = sdUrl
+            synchronized(cacheLock) { highResUrlCache[videoId] = sdUrl }
             return sdResult
         }
 
@@ -88,6 +95,7 @@ class YouTubeThumbnailInterceptor : Interceptor {
     }
 
     companion object {
+        private const val MAX_THUMB_CACHE_ENTRIES = 512
         private val YT_THUMB_REGEX = Regex("""/vi(?:_webp)?/([a-zA-Z0-9_-]{11})/""")
 
         fun extractVideoId(url: String): String? = YT_THUMB_REGEX.find(url)?.groupValues?.getOrNull(1)

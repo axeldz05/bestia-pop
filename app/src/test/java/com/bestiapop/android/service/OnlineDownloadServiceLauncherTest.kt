@@ -1,8 +1,15 @@
 package com.bestiapop.android.service
 
+import android.app.job.JobInfo
 import com.bestiapop.android.data.model.ActiveDownloadSource
 import com.bestiapop.android.data.model.DownloadLane
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OnlineDownloadServiceLauncherTest {
@@ -49,5 +56,55 @@ class OnlineDownloadServiceLauncherTest {
         lease.close()
 
         assertEquals(1, releases)
+    }
+
+    @Test
+    fun settleBackend_waitsForFinishBeforeReturningToIdle() =
+        runBlocking {
+            val backend = OnlineDownloadBackend.USER_INITIATED_JOB
+            OnlineDownloadServiceLauncher.markRunning(backend, true)
+            var finishedPlatform = false
+            val startedFinish = CompletableDeferred<Unit>()
+            val releaseFinish = CompletableDeferred<Unit>()
+            val job =
+                async(Dispatchers.Default) {
+                    OnlineDownloadServiceLauncher.settleBackend(backend) {
+                        startedFinish.complete(Unit)
+                        runBlocking { releaseFinish.await() }
+                        finishedPlatform = true
+                    }
+                }
+            startedFinish.await()
+            assertFalse(finishedPlatform)
+            releaseFinish.complete(Unit)
+            job.await()
+            assertTrue(finishedPlatform)
+            // After settle finishes, clean Idle allows immediate fresh begin/close
+            assertTrue(OnlineDownloadServiceLauncher.closeIfIdle(backend))
+        }
+
+    @Test
+    fun requiredNetworkTypeForBackend_respectsMeteredPreferenceOnBackgroundJobOnly() {
+        assertEquals(
+            JobInfo.NETWORK_TYPE_UNMETERED,
+            OnlineDownloadServiceLauncher.requiredNetworkTypeForBackend(
+                OnlineDownloadBackend.BACKGROUND_JOB,
+                allowMetered = false,
+            ),
+        )
+        assertEquals(
+            JobInfo.NETWORK_TYPE_ANY,
+            OnlineDownloadServiceLauncher.requiredNetworkTypeForBackend(
+                OnlineDownloadBackend.BACKGROUND_JOB,
+                allowMetered = true,
+            ),
+        )
+        assertEquals(
+            JobInfo.NETWORK_TYPE_ANY,
+            OnlineDownloadServiceLauncher.requiredNetworkTypeForBackend(
+                OnlineDownloadBackend.USER_INITIATED_JOB,
+                allowMetered = false,
+            ),
+        )
     }
 }

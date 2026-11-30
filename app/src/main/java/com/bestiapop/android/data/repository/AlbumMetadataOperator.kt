@@ -233,10 +233,13 @@ internal class AlbumMetadataOperator(
         subdir: String,
         sourceUrl: String,
     ): File? {
+        if (!sourceUrl.startsWith("https://", ignoreCase = true)) return null
         return try {
             val coversDir = File(context.filesDir, subdir)
             if (!coversDir.exists()) coversDir.mkdirs()
-            val hash = sourceUrl.hashCode().toUInt().toString(16)
+            val hash =
+                com.bestiapop.android.data.util
+                    .sha256Hex(sourceUrl, 24)
             val destFile = File(coversDir, "cover_$hash.jpg")
             if (destFile.exists() && destFile.length() > 0) return destFile
 

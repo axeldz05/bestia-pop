@@ -139,27 +139,32 @@ object StorageUtils {
             val staging = File(context.cacheDir, "bp_stage_${System.currentTimeMillis()}_$safeName")
             return PendingWrite(staging) {
                 try {
-                    if (staging.exists()) {
-                        if (!staging.renameTo(dest)) {
-                            val tempDest = File(dir, ".tmp_${System.currentTimeMillis()}_$safeName")
-                            try {
-                                staging.inputStream().use { input ->
-                                    tempDest.outputStream().use { output ->
-                                        input.copyTo(output)
-                                    }
-                                }
-                                if (dest.exists()) dest.delete()
-                                if (!tempDest.renameTo(dest)) {
-                                    tempDest.inputStream().use { input ->
-                                        dest.outputStream().use { output ->
-                                            input.copyTo(output)
-                                        }
-                                    }
-                                }
-                            } finally {
-                                if (tempDest.exists()) tempDest.delete()
+                    if (!staging.exists() || staging.length() == 0L) {
+                        throw IOException("No hay audio para publicar en $RELATIVE_MUSIC_DIR")
+                    }
+                    if (!staging.renameTo(dest)) {
+                        val tempDest = File(dir, ".tmp_${System.currentTimeMillis()}_$safeName")
+                        try {
+                            staging.inputStream().use { input ->
+                                copyTransferToFile(input = input, destination = tempDest, syncToDisk = true)
                             }
+                            if (dest.exists()) dest.delete()
+                            if (!tempDest.renameTo(dest)) {
+                                try {
+                                    tempDest.inputStream().use { input ->
+                                        copyTransferToFile(input = input, destination = dest, syncToDisk = true)
+                                    }
+                                } catch (e: Exception) {
+                                    runCatching { dest.delete() }
+                                    throw e
+                                }
+                            }
+                        } finally {
+                            if (tempDest.exists()) tempDest.delete()
                         }
+                    }
+                    if (!dest.exists() || dest.length() == 0L) {
+                        throw IOException("No se pudo publicar $safeName en $RELATIVE_MUSIC_DIR")
                     }
                     scanFile(context, dest.absolutePath, mime)
                     dest.absolutePath
@@ -201,6 +206,62 @@ object StorageUtils {
         return deleted
     }
 
+    fun findMediaStoreAudioUri(
+        context: Context,
+        absPath: String?,
+        displayName: String?,
+    ): android.net.Uri? {
+        val cleanPath = absPath?.trim()?.replace('\\', '/')?.takeIf { it.isNotBlank() }
+        val cleanName = displayName?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanPath == null && cleanName == null) return null
+        return runCatching {
+            context.contentResolver
+                .query(
+                    audioCollection(),
+                    audioProjection(includeId = true),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                    val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                    val relIdx = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                    val nameIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                    var nameFallbackId: Long? = null
+                    while (cursor.moveToNext()) {
+                        val data =
+                            dataIdx
+                                .takeIf { it >= 0 }
+                                ?.let { cursor.getString(it) }
+                                .orEmpty()
+                                .replace('\\', '/')
+                        if (cleanPath != null && data.equals(cleanPath, ignoreCase = true)) {
+                            return@use ContentUris.withAppendedId(audioCollection(), cursor.getLong(idIdx))
+                        }
+                        val name = nameIdx.takeIf { it >= 0 }?.let { cursor.getString(it) }.orEmpty()
+                        if (cleanPath != null && name.isNotBlank()) {
+                            val rel =
+                                relIdx
+                                    .takeIf { it >= 0 }
+                                    ?.let { cursor.getString(it) }
+                                    .orEmpty()
+                                    .replace('\\', '/')
+                                    .trim('/')
+                            val relSuffix = if (rel.isNotEmpty()) "/$rel/$name" else "/$name"
+                            if (cleanPath.endsWith(relSuffix, ignoreCase = true)) {
+                                return@use ContentUris.withAppendedId(audioCollection(), cursor.getLong(idIdx))
+                            }
+                        } else if (cleanPath == null && nameFallbackId == null && cleanName != null) {
+                            if (name.equals(cleanName, ignoreCase = true)) {
+                                nameFallbackId = cursor.getLong(idIdx)
+                            }
+                        }
+                    }
+                    nameFallbackId?.let { ContentUris.withAppendedId(audioCollection(), it) }
+                }
+        }.getOrNull()
+    }
+
     private fun publishViaMediaStore(
         context: Context,
         staging: File,
@@ -224,13 +285,18 @@ object StorageUtils {
         val uri =
             resolver.insert(audioCollection(), values)
                 ?: throw IOException("MediaStore no pudo crear $displayName en $RELATIVE_MUSIC_DIR")
-        resolver.openOutputStream(uri)?.use { out ->
-            staging.inputStream().use { input -> input.copyTo(out) }
-        } ?: throw IOException("No se pudo escribir $displayName vía MediaStore")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            values.clear()
-            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                staging.inputStream().use { input -> input.copyTo(out) }
+            } ?: throw IOException("No se pudo escribir $displayName vía MediaStore")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
         }
         return queryAbsolutePath(context, uri)
             ?: File(publicBestiaPopDir(), displayName).absolutePath

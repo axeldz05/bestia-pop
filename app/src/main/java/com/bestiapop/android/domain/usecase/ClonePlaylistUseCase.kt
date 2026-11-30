@@ -37,6 +37,7 @@ class ClonePlaylistUseCase(
         description: String? = null,
         coverUri: String? = null,
         allowEmpty: Boolean = false,
+        mergeMissingItems: Boolean = false,
     ): ClonedPlaylistOutcome? {
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return null
@@ -54,6 +55,50 @@ class ClonePlaylistUseCase(
                     matchedLocalCount = items.count { it is PlayableItem.Local },
                     pendingCount = items.count { it is PlayableItem.Remote },
                 )
+            }
+            if (mergeMissingItems && items.isNotEmpty()) {
+                val existingSongIds = existingSongs.mapTo(HashSet()) { it.id }
+                val existingKeys =
+                    buildSet {
+                        existingSongs.forEach { song ->
+                            val key = TrackMatchKeys.matchKey(song.artist, song.title)
+                            if (key.isNotEmpty()) add(key)
+                        }
+                        existingPending.forEach { pending ->
+                            val key = TrackMatchKeys.matchKey(pending.artist, pending.title)
+                            if (key.isNotEmpty()) add(key)
+                        }
+                    }
+                val newItems =
+                    items.filter { item ->
+                        when (item) {
+                            is PlayableItem.Local -> {
+                                val key = TrackMatchKeys.matchKey(item.song.artist, item.song.title)
+                                item.song.id !in existingSongIds && (key.isEmpty() || existingKeys.none { it == key })
+                            }
+
+                            is PlayableItem.Remote -> {
+                                val key = TrackMatchKeys.matchKey(item.artist, item.title)
+                                key.isNotEmpty() && key !in existingKeys
+                            }
+                        }
+                    }
+                if (newItems.isNotEmpty()) {
+                    val basePos = existingSongs.size + existingPending.size
+                    repository.addPlayablesToPlaylist(
+                        playlistId = existing.id,
+                        items = newItems,
+                        startPosition = basePos,
+                    )
+                    val refreshedSongs = repository.getPlaylistSongsOrdered(existing.id)
+                    val refreshedPending = repository.getPlaylistPendingTracks(existing.id)
+                    return ClonedPlaylistOutcome(
+                        playlistId = existing.id,
+                        alreadyExisted = true,
+                        matchedLocalCount = refreshedSongs.size,
+                        pendingCount = refreshedPending.size,
+                    )
+                }
             }
             return ClonedPlaylistOutcome(
                 playlistId = existing.id,

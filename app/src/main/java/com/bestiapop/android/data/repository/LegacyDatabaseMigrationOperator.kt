@@ -224,6 +224,7 @@ internal class LegacyDatabaseMigrationOperator(
                             musicDao.updateSong(song)
                         }
                     }
+                    syncSongsRelations(database, musicDao, updated)
                     identityCache.remember(updated)
                 }
                 val byId = songs.associateBy { it.id }.toMutableMap()

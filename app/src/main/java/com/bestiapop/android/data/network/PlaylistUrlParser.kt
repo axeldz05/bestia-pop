@@ -1,10 +1,15 @@
 package com.bestiapop.android.data.network
 
+import com.bestiapop.android.data.model.OnlineCatalogTrack
 import com.bestiapop.android.data.model.ParsedLinkTarget
 import com.bestiapop.android.data.model.PlaylistPlatform
+import com.bestiapop.android.data.model.TrackIdentity
+import com.bestiapop.android.domain.util.parseFilenameMetadataHints
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import java.util.Locale
 import java.util.regex.Pattern
 
 object PlaylistUrlParser {
@@ -28,11 +33,12 @@ object PlaylistUrlParser {
     fun parse(rawUrl: String): ParsedLinkTarget {
         val trimmed = rawUrl.trim()
         if (trimmed.isBlank()) return ParsedLinkTarget.Unsupported(trimmed)
+        val parsedHttp = trimmed.toHttpUrlOrNull()
 
-        // 1. Check direct audio URLs
+        // 1. Check direct audio URLs (HTTPS only)
         val pathWithoutQuery = trimmed.substringBefore("?").substringBefore("#")
         val extension = pathWithoutQuery.substringAfterLast(".", "").lowercase()
-        if (extension in DIRECT_AUDIO_EXTENSIONS) {
+        if (extension in DIRECT_AUDIO_EXTENSIONS && parsedHttp?.isHttps == true) {
             return ParsedLinkTarget.DirectAudio(trimmed)
         }
 
@@ -70,18 +76,20 @@ object PlaylistUrlParser {
             }
         }
 
-        // 4. YouTube / YouTube Music Playlist
-        if (trimmed.contains("youtube.com") || trimmed.contains("youtu.be")) {
+        // 4. YouTube / YouTube Music Playlist (treat auto-generated RD* mixes on watch URLs as single tracks)
+        val host = parsedHttp?.host?.lowercase(Locale.ROOT).orEmpty()
+        val isYoutubeHost = host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com")
+        if (parsedHttp?.isHttps == true && isYoutubeHost) {
             val listMatch = YOUTUBE_PLAYLIST_PARAM_PATTERN.matcher(trimmed)
-            if (listMatch.find()) {
-                val listId = listMatch.group(1).orEmpty()
-                if (listId.isNotBlank()) {
-                    return ParsedLinkTarget.Playlist(PlaylistPlatform.YOUTUBE, listId)
-                }
+            val listId = if (listMatch.find()) listMatch.group(1).orEmpty() else ""
+            val ytId = YouTubeExtractor.extractYouTubeId(trimmed)
+            val isExplicitPlaylistPath = trimmed.contains("/playlist", ignoreCase = true)
+            val isAutoMixList = listId.startsWith("RD", ignoreCase = true)
+            if (listId.isNotBlank() && (isExplicitPlaylistPath || ytId.isNullOrBlank() || !isAutoMixList)) {
+                return ParsedLinkTarget.Playlist(PlaylistPlatform.YOUTUBE, listId)
             }
 
-            // YouTube single track
-            val ytId = YouTubeExtractor.extractYouTubeId(trimmed)
+            // YouTube single track (/watch, /shorts, /live, youtu.be)
             if (!ytId.isNullOrBlank()) {
                 return ParsedLinkTarget.Track(PlaylistPlatform.YOUTUBE, trimmed)
             }
@@ -90,9 +98,91 @@ object PlaylistUrlParser {
         return ParsedLinkTarget.Unsupported(trimmed)
     }
 
-    private val KNOWN_SHORT_LINK_HOSTS = listOf("spotify.link", "deezer.page.link")
+    private val KNOWN_SHORT_LINK_HOSTS =
+        listOf(
+            "spotify.link",
+            "spotify.app.link",
+            "deezer.page.link",
+            "link.deezer.com",
+        )
 
-    fun isKnownShortLink(url: String): Boolean = KNOWN_SHORT_LINK_HOSTS.any { url.contains(it, ignoreCase = true) }
+    /** Resolves filename hints for a direct audio link without losing display filename when untagged. */
+    fun directAudioTrackIdentity(url: String): TrackIdentity {
+        val rawName =
+            url
+                .substringBefore("?")
+                .substringBefore("#")
+                .substringAfterLast("/")
+                .ifBlank { "Audio" }
+        val fileName =
+            runCatching {
+                java.net.URLDecoder.decode(rawName.replace("+", "%2B"), "UTF-8")
+            }.getOrDefault(rawName)
+        val baseName = fileName.substringBeforeLast(".").ifBlank { fileName }
+        val hints = parseFilenameMetadataHints(baseName)
+        val hasStructuredArtist = !hints.artist.isNullOrBlank()
+        return TrackIdentity(
+            title = if (hasStructuredArtist) hints.title?.takeIf { it.isNotBlank() } ?: fileName else fileName,
+            artist = hints.artist?.takeIf { it.isNotBlank() } ?: "Audio",
+            album = "",
+            trackNumber = hints.trackNumber ?: 0,
+        )
+    }
+
+    /** Resolves a single-track target (Spotify/Deezer/YouTube) into metadata ready for preview or download. */
+    suspend fun resolveTrackIdentity(target: ParsedLinkTarget.Track): Result<TrackIdentity> =
+        when (target.platform) {
+            PlaylistPlatform.SPOTIFY -> SpotifyPlaylistExtractor.fetchTrack(target.trackIdOrUrl)
+            PlaylistPlatform.DEEZER -> DeezerPlaylistExtractor.fetchTrack(target.trackIdOrUrl)
+            PlaylistPlatform.YOUTUBE -> YouTubeExtractor.fetchVideoIdentity(target.trackIdOrUrl)
+        }.map { identity ->
+            if (identity.artist.isBlank()) {
+                identity.copy(artist = target.platform.displayName)
+            } else {
+                identity
+            }
+        }
+
+    /** Builds an [OnlineCatalogTrack] preserving direct stream/YouTube URLs while using catalog search for Spotify/Deezer. */
+    fun buildLinkCatalogTrack(
+        identity: TrackIdentity,
+        platform: PlaylistPlatform?,
+        sourceUrl: String,
+    ): OnlineCatalogTrack {
+        val cleanSource = sourceUrl.trim()
+        val ytId =
+            if (platform == PlaylistPlatform.YOUTUBE && cleanSource.isNotBlank()) {
+                YouTubeExtractor.extractYouTubeId(cleanSource)
+            } else {
+                null
+            }
+        val useDirectSource =
+            cleanSource.isNotBlank() &&
+                (platform == null || platform == PlaylistPlatform.YOUTUBE)
+        val audioQueryOrUrl =
+            when {
+                useDirectSource -> cleanSource
+                identity.artist.isNotBlank() && identity.title.isNotBlank() -> "${identity.artist} ${identity.title}"
+                else -> cleanSource.ifBlank { identity.title }
+            }
+        return OnlineCatalogTrack
+            .fromUrl(
+                url = audioQueryOrUrl,
+                provider = platform?.displayName ?: "Direct",
+                title = identity.title,
+                artist = identity.artist,
+            ).copy(
+                id = ytId ?: audioQueryOrUrl,
+                identity = identity,
+            )
+    }
+
+    fun isKnownShortLink(url: String): Boolean {
+        val parsed = url.trim().toHttpUrlOrNull() ?: return false
+        if (!parsed.isHttps) return false
+        val host = parsed.host.lowercase(Locale.ROOT)
+        return host in KNOWN_SHORT_LINK_HOSTS
+    }
 
     /**
      * Resolves short links (like spotify.link or deezer.page.link) by following HTTP redirects.

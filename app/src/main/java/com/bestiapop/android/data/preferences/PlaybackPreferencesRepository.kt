@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 
 private val Context.playbackDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "playback_settings",
@@ -350,6 +351,7 @@ class PlaybackPreferencesRepository internal constructor(
     }
 
     suspend fun setDynamicEqualizerEnabled(enabled: Boolean) {
+        inMemoryEqualizerOverlay.update { overlay -> overlay?.copy(dynamicEnabled = enabled) }
         dataStore.put(Keys.EQUALIZER_DYNAMIC_ENABLED, enabled)
     }
 
@@ -369,10 +371,7 @@ class PlaybackPreferencesRepository internal constructor(
             updatedRules = currentRules
             prefs[Keys.EQUALIZER_DYNAMIC_RULES] = encodeDynamicRules(currentRules)
         }
-        val overlay = inMemoryEqualizerOverlay.value
-        if (overlay != null) {
-            inMemoryEqualizerOverlay.value = overlay.copy(dynamicRules = updatedRules)
-        }
+        inMemoryEqualizerOverlay.update { overlay -> overlay?.copy(dynamicRules = updatedRules) }
     }
 
     suspend fun removeDynamicEqualizerRule(ruleId: String) {
@@ -382,9 +381,6 @@ class PlaybackPreferencesRepository internal constructor(
             updatedRules = currentRules
             prefs[Keys.EQUALIZER_DYNAMIC_RULES] = encodeDynamicRules(currentRules)
         }
-        val overlay = inMemoryEqualizerOverlay.value
-        if (overlay != null) {
-            inMemoryEqualizerOverlay.value = overlay.copy(dynamicRules = updatedRules)
-        }
+        inMemoryEqualizerOverlay.update { overlay -> overlay?.copy(dynamicRules = updatedRules) }
     }
 }

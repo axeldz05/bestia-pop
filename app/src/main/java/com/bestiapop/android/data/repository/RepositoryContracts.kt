@@ -71,6 +71,14 @@ internal interface RepositoryFileStore {
 
     fun delete(ref: AudioPersistRef)
 
+    fun deleteUserConfirmed(
+        songs: List<com.bestiapop.android.data.model.Song>,
+    ): com.bestiapop.android.domain.repository.DeviceDeleteOutcome {
+        songs.forEach { song -> delete(canonicalize(song.uriString, song.folderPath)) }
+        return com.bestiapop.android.domain.repository
+            .DeviceDeleteOutcome(deletedSongs = songs)
+    }
+
     fun listManaged(): List<File>
 
     fun writableFile(
@@ -87,6 +95,11 @@ internal interface RepositoryFileStore {
         uriString: String,
         folderPath: String = "",
     ): Boolean
+
+    fun isAccessPermissionDenied(
+        uriString: String,
+        folderPath: String = "",
+    ): Boolean = false
 }
 
 internal class AndroidRepositoryFileStore(
@@ -116,6 +129,8 @@ internal class AndroidRepositoryFileStore(
 
     override fun delete(ref: AudioPersistRef) = delegate.delete(ref)
 
+    override fun deleteUserConfirmed(songs: List<com.bestiapop.android.data.model.Song>) = delegate.deleteUserConfirmed(songs)
+
     override fun listManaged(): List<File> = delegate.listManaged()
 
     override fun writableFile(
@@ -132,6 +147,11 @@ internal class AndroidRepositoryFileStore(
         uriString: String,
         folderPath: String,
     ): Boolean = delegate.hasPhysicalFile(uriString, folderPath)
+
+    override fun isAccessPermissionDenied(
+        uriString: String,
+        folderPath: String,
+    ): Boolean = delegate.isAccessPermissionDenied(uriString, folderPath)
 }
 
 /** Network metadata seam; keeps repository tests hermetic without changing production behavior. */

@@ -20,10 +20,11 @@
     </cloud-backup>
 
     <!--
-      A device-to-device transfer moves shared storage too, so the library stays consistent and the
-      whole app payload can travel.
+      A device-to-device transfer moves shared storage too, so the library stays consistent,
+      excluding active download buffers and hardware-keystore-encrypted ListenBrainz credentials.
     -->
     <device-transfer>
         <exclude domain="file" path="datastore/active_downloads.preferences_pb" />
+        <exclude domain="file" path="datastore/listenbrainz_settings.preferences_pb" />
     </device-transfer>
 </data-extraction-rules>

@@ -90,6 +90,7 @@ object GitHubReleaseParser {
             val name = asset.optString("name")
             val url = asset.optNullableString("browser_download_url") ?: continue
             if (!name.endsWith(".apk", ignoreCase = true)) continue
+            if (!GitHubReleaseUrls.isAllowedAssetUrl(url)) continue
             if (name.startsWith("BestiaPop", ignoreCase = true)) {
                 preferredApk = preferredApk ?: url
             } else {

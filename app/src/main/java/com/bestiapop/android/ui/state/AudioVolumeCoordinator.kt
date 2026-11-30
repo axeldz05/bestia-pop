@@ -35,12 +35,30 @@ class AudioVolumeCoordinator(
     val volumeBoostHudVisible: StateFlow<Boolean> = _volumeBoostHudVisible.asStateFlow()
 
     private var hudHideJob: Job? = null
+    private var handledVolumeUpAction = false
     private var handledVolumeDownAction = false
+    private var pendingBoostAmount: Float? = null
+
+    private fun currentBoostAmount(): Float = (pendingBoostAmount ?: getPlaybackSettings().volumeBoostAmount).coerceIn(0f, 1f)
+
+    private fun levelForBoost(boostAmount: Float): Float =
+        if (isBoostPrefEnabled() && boostAmount > 0.001f) {
+            1f + boostAmount
+        } else {
+            getDeviceVolumeRatio()
+        }
 
     fun getDeviceVolumeRatio(): Float {
         val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         return (current.toFloat() / max.toFloat()).coerceIn(0f, 1f)
+    }
+
+    fun refreshDeviceVolume() {
+        val deviceRatio = getDeviceVolumeRatio()
+        if (!isBoostPrefEnabled() || currentBoostAmount() <= 0.001f || deviceRatio < 0.999f) {
+            _volumeLevel.value = deviceRatio
+        }
     }
 
     fun setSystemVolumeRatio(systemRatio: Float) {
@@ -60,17 +78,20 @@ class AudioVolumeCoordinator(
 
         val boostAmount = if (boostEnabled && clamped > 1f) (clamped - 1f).coerceIn(0f, 1f) else 0f
         if (boostEnabled) {
+            pendingBoostAmount = boostAmount
             _volumeLevel.value = clamped
             scope.launch { playbackPreferences.setVolumeBoostAmount(boostAmount) }
         } else {
+            pendingBoostAmount = 0f
             _volumeLevel.value = systemRatio
         }
     }
 
     fun setVolumeBoostAmount(amount: Float) {
         val clamped = amount.coerceIn(0f, 1f)
+        pendingBoostAmount = clamped
         if (isBoostPrefEnabled()) {
-            _volumeLevel.value = 1f + clamped
+            _volumeLevel.value = levelForBoost(clamped)
         }
         scope.launch { playbackPreferences.setVolumeBoostAmount(clamped) }
     }
@@ -78,20 +99,24 @@ class AudioVolumeCoordinator(
     fun setVolumeBoostEnabled(enabled: Boolean) {
         scope.launch {
             playbackPreferences.setVolumeBoostEnabled(enabled)
+            val deviceRatio = getDeviceVolumeRatio().coerceAtMost(1f)
             if (enabled) {
-                var amount = getPlaybackSettings().volumeBoostAmount.coerceIn(0f, 1f)
+                var amount = currentBoostAmount()
                 if (amount <= 0f) {
                     amount = 0.20f
+                    pendingBoostAmount = amount
                     playbackPreferences.setVolumeBoostAmount(amount)
                 }
-                _volumeLevel.value = 1f + amount
+                _volumeLevel.value = if (deviceRatio >= 0.999f) 1f + amount else deviceRatio
             } else {
-                _volumeLevel.value = getDeviceVolumeRatio().coerceAtMost(1f)
+                pendingBoostAmount = 0f
+                _volumeLevel.value = deviceRatio
             }
         }
     }
 
     fun restoreVolumeBoost(settings: PlaybackSettings) {
+        pendingBoostAmount = null
         if (!settings.volumeBoostEnabled) {
             if (_volumeLevel.value > 1f) {
                 _volumeLevel.value = getDeviceVolumeRatio().coerceAtMost(1f)
@@ -99,11 +124,12 @@ class AudioVolumeCoordinator(
             return
         }
         val amount = settings.volumeBoostAmount.coerceIn(0f, 1f)
-        if (amount > 0f) {
-            _volumeLevel.value = 1f + amount
-        } else {
-            _volumeLevel.value = getDeviceVolumeRatio().coerceAtMost(1f)
-        }
+        _volumeLevel.value =
+            if (amount > 0f) {
+                1f + amount
+            } else {
+                getDeviceVolumeRatio().coerceAtMost(1f)
+            }
     }
 
     fun showVolumeBoostHud() {
@@ -122,20 +148,25 @@ class AudioVolumeCoordinator(
     }
 
     fun handleVolumeUp(): Boolean {
-        if (!isBoostPrefEnabled()) return false
+        if (!isBoostPrefEnabled()) {
+            handledVolumeUpAction = false
+            return false
+        }
 
         val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
 
         if (currentVol < maxVol) {
-            if (getPlaybackSettings().volumeBoostAmount > 0f) {
-                scope.launch { playbackPreferences.setVolumeBoostAmount(0f) }
-            }
+            // Let the system step STREAM_MUSIC toward max without abruptly zeroing active software boost.
+            handledVolumeUpAction = false
+            refreshDeviceVolume()
             return false
         }
 
-        val currentBoost = getPlaybackSettings().volumeBoostAmount.coerceIn(0f, 1f)
+        handledVolumeUpAction = true
+        val currentBoost = currentBoostAmount()
         val newBoost = (currentBoost + VOLUME_BOOST_STEP).coerceIn(0f, 1f)
+        pendingBoostAmount = newBoost
         val newRatio = 1f + newBoost
         _volumeLevel.value = newRatio
         scope.launch { playbackPreferences.setVolumeBoostAmount(newBoost) }
@@ -150,13 +181,13 @@ class AudioVolumeCoordinator(
             return false
         }
 
-        val currentBoost = getPlaybackSettings().volumeBoostAmount.coerceIn(0f, 1f)
+        val currentBoost = currentBoostAmount()
         if (currentBoost > 0.001f) {
             handledVolumeDownAction = true
             val newBoost = (currentBoost - VOLUME_BOOST_STEP).coerceAtLeast(0f)
+            pendingBoostAmount = newBoost
             scope.launch { playbackPreferences.setVolumeBoostAmount(newBoost) }
-            val newRatio = 1f + newBoost
-            _volumeLevel.value = newRatio
+            _volumeLevel.value = if (newBoost > 0.001f) 1f + newBoost else getDeviceVolumeRatio()
             showVolumeBoostHud()
             return true
         }
@@ -164,6 +195,12 @@ class AudioVolumeCoordinator(
         hideVolumeBoostHud()
         handledVolumeDownAction = false
         return false
+    }
+
+    fun consumeVolumeUpAction(): Boolean {
+        val wasHandled = handledVolumeUpAction
+        handledVolumeUpAction = false
+        return wasHandled
     }
 
     fun consumeVolumeDownUpAction(): Boolean {

@@ -86,7 +86,7 @@ class StereoBalanceAudioProcessor : BaseAudioProcessor() {
     var boostGain: Float = 1f
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+        if (!PcmSampleHelper.isSupportedEncoding(inputAudioFormat.encoding)) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
         return inputAudioFormat
@@ -110,27 +110,57 @@ class StereoBalanceAudioProcessor : BaseAudioProcessor() {
             return
         }
 
-        val output = replaceOutputBuffer(size)
+        val encoding = inputAudioFormat.encoding
         val channels = inputAudioFormat.channelCount
 
+        if (encoding == C.ENCODING_PCM_16BIT) {
+            val frameBytes = 2 * channels.coerceAtLeast(1)
+            val consumableBytes = (size / frameBytes) * frameBytes
+            if (consumableBytes == 0) return
+            val alignedLimit = position + consumableBytes
+            val output = replaceOutputBuffer(consumableBytes)
+            processPcm16(inputBuffer, output, position, alignedLimit, channels, effLeft, effRight)
+            inputBuffer.position(alignedLimit)
+            output.flip()
+            return
+        }
+
+        val output = replaceOutputBuffer(size)
+        processMultiEncoding(inputBuffer, output, position, limit, encoding, channels, effLeft, effRight)
+        output.flip()
+    }
+
+    private fun processPcm16(
+        inputBuffer: ByteBuffer,
+        output: ByteBuffer,
+        position: Int,
+        limit: Int,
+        channels: Int,
+        effLeft: Float,
+        effRight: Float,
+    ) {
         when (channels) {
             1 -> {
                 val monoGain = (effLeft + effRight) * 0.5f
                 val monoCap = computeCapacity(monoGain)
-                while (inputBuffer.hasRemaining()) {
-                    val sample = inputBuffer.short
+                var i = position
+                while (i + 2 <= limit) {
+                    val sample = inputBuffer.getShort(i)
                     output.putShort(scaleSample(sample, monoGain, monoCap))
+                    i += 2
                 }
             }
 
             2 -> {
                 val capL = computeCapacity(effLeft)
                 val capR = computeCapacity(effRight)
-                while (inputBuffer.hasRemaining()) {
-                    val sampleL = inputBuffer.short
-                    val sampleR = inputBuffer.short
+                var i = position
+                while (i + 4 <= limit) {
+                    val sampleL = inputBuffer.getShort(i)
+                    val sampleR = inputBuffer.getShort(i + 2)
                     output.putShort(scaleSample(sampleL, effLeft, capL))
                     output.putShort(scaleSample(sampleR, effRight, capR))
+                    i += 4
                 }
             }
 
@@ -140,7 +170,7 @@ class StereoBalanceAudioProcessor : BaseAudioProcessor() {
                 val capR = computeCapacity(effRight)
                 var i = position
                 var channel = 0
-                while (i < limit) {
+                while (i + 2 <= limit) {
                     val sample = inputBuffer.getShort(i)
                     val outSample =
                         when (channel % channels) {
@@ -152,11 +182,97 @@ class StereoBalanceAudioProcessor : BaseAudioProcessor() {
                     i += 2
                     channel++
                 }
-                inputBuffer.position(limit)
             }
         }
+    }
 
-        output.flip()
+    private fun processMultiEncoding(
+        inputBuffer: ByteBuffer,
+        output: ByteBuffer,
+        position: Int,
+        limit: Int,
+        encoding: Int,
+        channels: Int,
+        effLeft: Float,
+        effRight: Float,
+    ) {
+        val sampleBytes = PcmSampleHelper.bytesPerSample(encoding)
+        if (sampleBytes <= 0) {
+            output.put(inputBuffer)
+            return
+        }
+        val monoGain = (effLeft + effRight) * 0.5f
+        val monoCap = computeCapacity(monoGain)
+        val capL = computeCapacity(effLeft)
+        val capR = computeCapacity(effRight)
+
+        var i = position
+        var channel = 0
+        while (i + sampleBytes <= limit) {
+            when (channels) {
+                1 -> {
+                    val raw = PcmSampleHelper.readNormalizedSample(inputBuffer, i, encoding)
+                    PcmSampleHelper.writeNormalizedSample(
+                        output,
+                        encoding,
+                        scaleNormalizedSample(raw, monoGain, monoCap),
+                    )
+                }
+
+                else -> {
+                    when (channel % channels) {
+                        0 -> {
+                            val raw = PcmSampleHelper.readNormalizedSample(inputBuffer, i, encoding)
+                            PcmSampleHelper.writeNormalizedSample(
+                                output,
+                                encoding,
+                                scaleNormalizedSample(raw, effLeft, capL),
+                            )
+                        }
+
+                        1 -> {
+                            val raw = PcmSampleHelper.readNormalizedSample(inputBuffer, i, encoding)
+                            PcmSampleHelper.writeNormalizedSample(
+                                output,
+                                encoding,
+                                scaleNormalizedSample(raw, effRight, capR),
+                            )
+                        }
+
+                        else -> {
+                            PcmSampleHelper.copyRawSample(inputBuffer, i, output, encoding)
+                        }
+                    }
+                    channel++
+                }
+            }
+            i += sampleBytes
+        }
+        inputBuffer.position(limit)
+    }
+
+    internal fun scaleNormalizedSample(
+        scaled16Sample: Float,
+        gain: Float,
+        capacity: Float = computeCapacity(gain),
+    ): Float {
+        if (gain >= 0.999f && gain <= 1.001f) return scaled16Sample
+        if (gain <= 0.001f) return 0f
+        if (gain < 1.0f) {
+            return scaled16Sample * gain
+        }
+
+        // Soft-knee saturation for boost (gain > 1.0f).
+        // Amplifies low/medium signals linearly and softly compresses peaks to avoid hard clipping.
+        val multiplied = scaled16Sample * gain
+        val absVal = if (multiplied < 0f) -multiplied else multiplied
+        if (absVal <= SOFT_SATURATION_THRESHOLD) {
+            return multiplied
+        }
+
+        val excess = absVal - SOFT_SATURATION_THRESHOLD
+        val compressed = SOFT_SATURATION_THRESHOLD + capacity * fastTanh(excess / capacity)
+        return if (multiplied < 0f) -compressed else compressed
     }
 
     internal fun scaleSample(
@@ -166,24 +282,7 @@ class StereoBalanceAudioProcessor : BaseAudioProcessor() {
     ): Short {
         if (gain >= 0.999f && gain <= 1.001f) return sample
         if (gain <= 0.001f) return 0
-        if (gain < 1.0f) {
-            return (sample * gain).toInt().toShort()
-        }
-
-        // Soft-knee saturation for boost (gain > 1.0f).
-        // Amplifies low/medium signals linearly and softly compresses peaks to avoid hard clipping.
-        val multiplied = sample * gain
-        val absVal = if (multiplied < 0f) -multiplied else multiplied
-
-        if (absVal <= SOFT_SATURATION_THRESHOLD) {
-            return multiplied.toInt().toShort()
-        }
-
-        val excess = absVal - SOFT_SATURATION_THRESHOLD
-        val compressed =
-            SOFT_SATURATION_THRESHOLD +
-                capacity * fastTanh(excess / capacity)
-        val result = if (multiplied < 0f) -compressed else compressed
-        return result.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        val scaled = scaleNormalizedSample(sample.toFloat(), gain, capacity)
+        return scaled.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
     }
 }

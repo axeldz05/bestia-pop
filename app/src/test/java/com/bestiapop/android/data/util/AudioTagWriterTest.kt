@@ -1,11 +1,14 @@
 package com.bestiapop.android.data.util
 
+import com.bestiapop.android.data.model.Song
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 
 class AudioTagWriterTest {
     @Test
@@ -59,6 +62,51 @@ class AudioTagWriterTest {
             assertEquals(TagWriteResult.Unsupported, AudioTagWriter.write(song, tmp))
         } finally {
             tmp.delete()
+        }
+    }
+
+    @Test
+    fun write_emptyFile_isNotWritable() {
+        val dir = Files.createTempDirectory("bestiapop-empty-tag").toFile()
+        try {
+            val emptyMp3 = File(dir, "empty.mp3").apply { writeBytes(ByteArray(0)) }
+            val song =
+                Song(
+                    uriString = emptyMp3.absolutePath,
+                    title = "T",
+                    artist = "A",
+                    album = "Alb",
+                    folderPath = dir.absolutePath,
+                )
+            assertEquals(TagWriteResult.NotWritable, AudioTagWriter.write(song, emptyMp3))
+            assertEquals(1, dir.listFiles()?.size)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun write_corruptAudio_preservesOriginalBytesAndCleansStaging() {
+        val dir = Files.createTempDirectory("bestiapop-corrupt-tag").toFile()
+        try {
+            val originalBytes = "not-a-valid-mp3-payload".toByteArray()
+            val badMp3 = File(dir, "broken.mp3").apply { writeBytes(originalBytes) }
+            val song =
+                Song(
+                    uriString = badMp3.absolutePath,
+                    title = "T",
+                    artist = "A",
+                    album = "Alb",
+                    folderPath = dir.absolutePath,
+                )
+
+            val result = AudioTagWriter.write(song, badMp3)
+
+            assertTrue(result is TagWriteResult.IoError)
+            assertArrayEquals(originalBytes, badMp3.readBytes())
+            assertEquals(listOf("broken.mp3"), dir.listFiles()?.map { it.name })
+        } finally {
+            dir.deleteRecursively()
         }
     }
 }

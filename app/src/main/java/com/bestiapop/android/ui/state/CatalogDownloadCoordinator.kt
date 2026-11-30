@@ -9,6 +9,7 @@ import com.bestiapop.android.data.model.DownloadMessages
 import com.bestiapop.android.data.model.DownloadPlaylistDestination
 import com.bestiapop.android.data.model.OfflineMessages
 import com.bestiapop.android.data.model.OnlineCatalogTrack
+import com.bestiapop.android.data.model.ParsedLinkTarget
 import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.TrackIdentity
@@ -17,11 +18,13 @@ import com.bestiapop.android.data.model.catalogPreviewKeyFor
 import com.bestiapop.android.data.model.isRemote
 import com.bestiapop.android.data.model.toIdentity
 import com.bestiapop.android.data.model.youtubeSearchQuery
+import com.bestiapop.android.data.network.PlaylistUrlParser
 import com.bestiapop.android.domain.repository.IMusicRepository
 import com.bestiapop.android.domain.usecase.ClonePlaylistUseCase
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.service.ProcessDownloadRequest
 import com.bestiapop.android.service.ProcessDownloadRuntime
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -68,6 +71,8 @@ internal class CatalogDownloadCoordinator(
         apply: suspend (List<OnlineCatalogTrack>) -> OnlineCatalogTrack?,
     ) -> Unit,
     private val isOnline: () -> Boolean = { true },
+    private val onInspectPlaylistUrl: (String) -> Unit = {},
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val catalogBatchPlaylistMutex = Mutex()
     private var catalogBatchPlaylistTarget: CatalogBatchPlaylistTarget? = null
@@ -490,10 +495,51 @@ internal class CatalogDownloadCoordinator(
     fun downloadFromUrl(url: String) {
         val trimmed = url.trim()
         if (trimmed.isBlank()) return
-        downloadOnlineTrack(
-            OnlineCatalogTrack.fromUrl(trimmed),
-            source = ActiveDownloadSource.LINK,
-        )
+        if (!checkOnline()) return
+        scope.launch {
+            when (val parsed = PlaylistUrlParser.resolveAndParse(trimmed, ioDispatcher)) {
+                is ParsedLinkTarget.Playlist -> {
+                    onInspectPlaylistUrl(trimmed)
+                }
+
+                is ParsedLinkTarget.Track -> {
+                    val result = PlaylistUrlParser.resolveTrackIdentity(parsed)
+                    val identity = result.getOrNull()
+                    if (identity == null) {
+                        toast(
+                            result.exceptionOrNull()?.message
+                                ?: "No se pudo obtener la canción del enlace",
+                        )
+                        return@launch
+                    }
+                    downloadOnlineTrack(
+                        track =
+                            PlaylistUrlParser.buildLinkCatalogTrack(
+                                identity = identity,
+                                platform = parsed.platform,
+                                sourceUrl = trimmed,
+                            ),
+                        source = ActiveDownloadSource.LINK,
+                    )
+                }
+
+                is ParsedLinkTarget.DirectAudio -> {
+                    downloadOnlineTrack(
+                        track =
+                            PlaylistUrlParser.buildLinkCatalogTrack(
+                                identity = PlaylistUrlParser.directAudioTrackIdentity(trimmed),
+                                platform = null,
+                                sourceUrl = trimmed,
+                            ),
+                        source = ActiveDownloadSource.LINK,
+                    )
+                }
+
+                is ParsedLinkTarget.Unsupported -> {
+                    toast("Enlace no soportado")
+                }
+            }
+        }
     }
 
     /**

@@ -12,8 +12,6 @@ import androidx.core.content.ContextCompat
 import com.bestiapop.android.data.model.ActiveDownloadSource
 import com.bestiapop.android.data.model.DownloadLane
 import com.bestiapop.android.data.model.lane
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 
 internal enum class OnlineDownloadBackend {
     USER_INITIATED_JOB,
@@ -70,124 +68,65 @@ internal object OnlineDownloadServiceLauncher {
     const val UIDT_JOB_ID = 0xB357
     const val AUTOMATIC_JOB_ID = 0xB358
 
-    private sealed interface BackendStatus {
-        data object Idle : BackendStatus
-
-        data object Pending : BackendStatus
-
-        data object Running : BackendStatus
-
-        data class Failed(
-            val error: Throwable,
-        ) : BackendStatus
-    }
-
-    private data class BackendState(
-        val leaseCount: MutableStateFlow<Int> = MutableStateFlow(0),
-        val status: MutableStateFlow<BackendStatus> = MutableStateFlow(BackendStatus.Idle),
-    )
-
-    private val lock = Any()
-    private val states = OnlineDownloadBackend.entries.associateWith { BackendState() }
+    private val delegate = PlatformExecutionLauncher(OnlineDownloadBackend.entries)
 
     suspend fun acquire(
         context: Context,
         source: ActiveDownloadSource,
+        allowMeteredBackgroundJob: Boolean = true,
     ): OnlineDownloadLease {
         val backend = onlineDownloadBackend(Build.VERSION.SDK_INT, source)
-        val shouldStart =
-            synchronized(lock) {
-                val state = states.getValue(backend)
-                state.leaseCount.value++
-                when (state.status.value) {
-                    BackendStatus.Idle,
-                    is BackendStatus.Failed,
-                    -> {
-                        state.status.value = BackendStatus.Pending
-                        true
-                    }
-
-                    BackendStatus.Pending,
-                    BackendStatus.Running,
-                    -> {
-                        false
-                    }
-                }
+        val deferredMessage =
+            if (backend == OnlineDownloadBackend.BACKGROUND_JOB) {
+                "Descarga automática diferida por el sistema"
+            } else {
+                "El sistema pospuso el inicio de la descarga en segundo plano"
             }
-        try {
-            if (shouldStart) {
-                try {
-                    startBackend(context.applicationContext, backend)
-                } catch (error: Throwable) {
-                    synchronized(lock) {
-                        states.getValue(backend).status.value = BackendStatus.Failed(error)
-                    }
-                    throw error
-                }
-            }
-            when (
-                val status =
-                    states.getValue(backend).status.first {
-                        it == BackendStatus.Running || it is BackendStatus.Failed
-                    }
-            ) {
-                is BackendStatus.Failed -> throw status.error
-                else -> Unit
-            }
-            return OnlineDownloadLease(backend, ::release)
-        } catch (error: Throwable) {
-            release(backend)
-            throw error
+        delegate.acquire(
+            backend = backend,
+            deferredMessage = deferredMessage,
+        ) {
+            startBackend(
+                context = context.applicationContext,
+                backend = backend,
+                allowMeteredBackgroundJob = allowMeteredBackgroundJob,
+            )
         }
+        return OnlineDownloadLease(backend, delegate::release)
     }
 
     suspend fun awaitNoLeases(backend: OnlineDownloadBackend) {
-        states.getValue(backend).leaseCount.first { it == 0 }
+        delegate.awaitNoLeases(backend)
     }
 
-    suspend fun settleBackend(backend: OnlineDownloadBackend) {
-        do {
-            awaitNoLeases(backend)
-        } while (!closeIfIdle(backend))
+    suspend fun settleBackend(
+        backend: OnlineDownloadBackend,
+        finishPlatformService: () -> Unit = {},
+    ) {
+        delegate.settleBackend(backend, finishPlatformService)
     }
 
-    /** Atomically closes admission only if no request joined since the preceding idle observation. */
-    fun closeIfIdle(backend: OnlineDownloadBackend): Boolean =
-        synchronized(lock) {
-            val state = states.getValue(backend)
-            if (state.leaseCount.value != 0) {
-                false
-            } else {
-                state.status.value = BackendStatus.Idle
-                true
-            }
-        }
+    /** Atomically moves an idle running backend into Stopping before terminating the platform service. */
+    fun tryBeginStop(backend: OnlineDownloadBackend): Boolean = delegate.tryBeginStop(backend)
+
+    /** Backward-compatible test seam closing directly to Idle when idle. */
+    fun closeIfIdle(backend: OnlineDownloadBackend): Boolean = delegate.closeIfIdle(backend)
+
+    fun markStopped(backend: OnlineDownloadBackend) {
+        delegate.markStopped(backend)
+    }
 
     fun markRunning(
         backend: OnlineDownloadBackend,
         running: Boolean,
     ) {
-        synchronized(lock) {
-            val state = states.getValue(backend)
-            state.status.value =
-                if (running) {
-                    BackendStatus.Running
-                } else {
-                    BackendStatus.Idle
-                }
-        }
-    }
-
-    private fun release(backend: OnlineDownloadBackend) {
-        synchronized(lock) {
-            val state = states.getValue(backend)
-            state.leaseCount.value = (state.leaseCount.value - 1).coerceAtLeast(0)
-        }
+        delegate.markRunning(backend, running)
     }
 
     private fun startBackend(
         context: Context,
         backend: OnlineDownloadBackend,
+        allowMeteredBackgroundJob: Boolean = true,
     ) {
         when (backend) {
             OnlineDownloadBackend.USER_INITIATED_JOB -> {
@@ -206,7 +145,7 @@ internal object OnlineDownloadServiceLauncher {
             }
 
             OnlineDownloadBackend.BACKGROUND_JOB -> {
-                scheduleAutomaticJob(context)
+                scheduleAutomaticJob(context, allowMetered = allowMeteredBackgroundJob)
             }
         }
     }
@@ -217,25 +156,42 @@ internal object OnlineDownloadServiceLauncher {
             context = context,
             jobId = UIDT_JOB_ID,
             serviceClass = OnlineDownloadJobService::class.java,
+            requiredNetworkType = JobInfo.NETWORK_TYPE_ANY,
             failureMessage = "No se pudo iniciar la descarga en segundo plano",
         ) {
             setUserInitiated(true)
         }
     }
 
-    private fun scheduleAutomaticJob(context: Context) {
+    private fun scheduleAutomaticJob(
+        context: Context,
+        allowMetered: Boolean,
+    ) {
+        val networkType = requiredNetworkTypeForBackend(OnlineDownloadBackend.BACKGROUND_JOB, allowMetered)
         scheduleJob(
             context = context,
             jobId = AUTOMATIC_JOB_ID,
             serviceClass = OnlineAutomaticDownloadJobService::class.java,
+            requiredNetworkType = networkType,
             failureMessage = "No se pudo programar Guardar al escuchar",
         )
     }
+
+    internal fun requiredNetworkTypeForBackend(
+        backend: OnlineDownloadBackend,
+        allowMetered: Boolean,
+    ): Int =
+        if (backend == OnlineDownloadBackend.BACKGROUND_JOB && !allowMetered) {
+            JobInfo.NETWORK_TYPE_UNMETERED
+        } else {
+            JobInfo.NETWORK_TYPE_ANY
+        }
 
     private fun scheduleJob(
         context: Context,
         jobId: Int,
         serviceClass: Class<out JobService>,
+        requiredNetworkType: Int,
         failureMessage: String,
         configure: JobInfo.Builder.() -> Unit = {},
     ) {
@@ -245,7 +201,7 @@ internal object OnlineDownloadServiceLauncher {
                 .Builder(
                     jobId,
                     ComponentName(context, serviceClass),
-                ).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                ).setRequiredNetworkType(requiredNetworkType)
                 .apply(configure)
                 .build()
         check(scheduler.schedule(info) == JobScheduler.RESULT_SUCCESS) {

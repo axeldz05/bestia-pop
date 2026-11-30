@@ -50,20 +50,21 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
     @Volatile
     var isEnabled: Boolean = false
         set(value) {
-            val changed = field != value
-            field = value
-            if (changed && !value) {
-                clearFilterStates()
+            synchronized(stateLock) {
+                val changed = field != value
+                field = value
+                if (changed) {
+                    clearFilterStatesLocked()
+                }
             }
         }
 
     val autoPreampGain: Float
-        get() = compiledBank?.autoPreampGain ?: 1f
+        get() = synchronized(stateLock) { compiledBank?.autoPreampGain ?: 1f }
 
     @Volatile
     private var compiledBank: CompiledBiquadBank? = null
 
-    @Volatile
     private var currentSampleRate: Int = 44_100
 
     private val stateLock = Any()
@@ -73,20 +74,19 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
     private val stateR2 = FloatArray(MAX_SUPPORTED_BANDS)
 
     // Stored band frequencies and gains to recompute when sample rate changes
-    @Volatile
     private var cachedFrequencies: List<Int> = emptyList()
-
-    @Volatile
     private var cachedGainsDb: List<Float> = emptyList()
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+        if (!PcmSampleHelper.isSupportedEncoding(inputAudioFormat.encoding)) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
-        val newSampleRate = inputAudioFormat.sampleRate
-        if (newSampleRate != currentSampleRate) {
-            currentSampleRate = newSampleRate
-            recomputeCoefficients(cachedFrequencies, cachedGainsDb)
+        synchronized(stateLock) {
+            val newSampleRate = inputAudioFormat.sampleRate
+            if (newSampleRate != currentSampleRate) {
+                currentSampleRate = newSampleRate
+                recomputeCoefficientsLocked(cachedFrequencies, cachedGainsDb)
+            }
         }
         return inputAudioFormat
     }
@@ -97,19 +97,23 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
         frequencies: List<Int>,
         gainsDb: List<Float>,
     ) {
-        cachedFrequencies = frequencies
-        cachedGainsDb = gainsDb
-        recomputeCoefficients(frequencies, gainsDb)
+        synchronized(stateLock) {
+            val freqSnapshot = frequencies.toList()
+            val gainSnapshot = gainsDb.toList()
+            cachedFrequencies = freqSnapshot
+            cachedGainsDb = gainSnapshot
+            recomputeCoefficientsLocked(freqSnapshot, gainSnapshot)
+        }
     }
 
-    private fun recomputeCoefficients(
+    private fun recomputeCoefficientsLocked(
         frequencies: List<Int>,
         gainsDb: List<Float>,
     ) {
         val count = minOf(frequencies.size, gainsDb.size, MAX_SUPPORTED_BANDS)
         if (count == 0) {
             compiledBank = null
-            clearFilterStates()
+            clearFilterStatesLocked()
             return
         }
 
@@ -123,32 +127,30 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
         val tempA2 = FloatArray(count)
         val tempIndices = IntArray(count)
 
-        synchronized(stateLock) {
-            if (count < MAX_SUPPORTED_BANDS) {
-                stateL1.fill(0f, count, MAX_SUPPORTED_BANDS)
-                stateL2.fill(0f, count, MAX_SUPPORTED_BANDS)
-                stateR1.fill(0f, count, MAX_SUPPORTED_BANDS)
-                stateR2.fill(0f, count, MAX_SUPPORTED_BANDS)
-            }
+        if (count < MAX_SUPPORTED_BANDS) {
+            stateL1.fill(0f, count, MAX_SUPPORTED_BANDS)
+            stateL2.fill(0f, count, MAX_SUPPORTED_BANDS)
+            stateR1.fill(0f, count, MAX_SUPPORTED_BANDS)
+            stateR2.fill(0f, count, MAX_SUPPORTED_BANDS)
+        }
 
-            for (i in 0 until count) {
-                val freq = frequencies[i].toFloat()
-                val gain = gainsDb[i]
-                val coeff = calculatePeakingBiquad(gain, freq, rate, q)
-                if (coeff.isPassThrough) {
-                    stateL1[i] = 0f
-                    stateL2[i] = 0f
-                    stateR1[i] = 0f
-                    stateR2[i] = 0f
-                } else {
-                    tempB0[activeCount] = coeff.b0
-                    tempB1[activeCount] = coeff.b1
-                    tempB2[activeCount] = coeff.b2
-                    tempA1[activeCount] = coeff.a1
-                    tempA2[activeCount] = coeff.a2
-                    tempIndices[activeCount] = i
-                    activeCount++
-                }
+        for (i in 0 until count) {
+            val freq = frequencies[i].toFloat()
+            val gain = gainsDb[i]
+            val coeff = calculatePeakingBiquad(gain, freq, rate, q)
+            if (coeff.isPassThrough) {
+                stateL1[i] = 0f
+                stateL2[i] = 0f
+                stateR1[i] = 0f
+                stateR2[i] = 0f
+            } else {
+                tempB0[activeCount] = coeff.b0
+                tempB1[activeCount] = coeff.b1
+                tempB2[activeCount] = coeff.b2
+                tempA1[activeCount] = coeff.a1
+                tempA2[activeCount] = coeff.a2
+                tempIndices[activeCount] = i
+                activeCount++
             }
         }
 
@@ -278,136 +280,166 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
         val size = limit - position
         if (size == 0) return
 
-        val bank = compiledBank
-        if (!isEnabled || bank == null || !bank.hasActiveFilters || bank.activeCount == 0) {
-            val output = replaceOutputBuffer(size)
-            output.put(inputBuffer)
-            output.flip()
-            return
-        }
-
-        val output = replaceOutputBuffer(size)
-        val channels = inputAudioFormat.channelCount
-        val activeCount = bank.activeCount
-        val autoPreamp = bank.autoPreampGain
-        val b0 = bank.b0
-        val b1 = bank.b1
-        val b2 = bank.b2
-        val a1 = bank.a1
-        val a2 = bank.a2
-        val stateIndices = bank.stateIndices
-
         synchronized(stateLock) {
-            when (channels) {
-                1 -> {
-                    while (inputBuffer.hasRemaining()) {
-                        var sample = inputBuffer.short.toFloat() * autoPreamp
-                        for (b in 0 until activeCount) {
-                            val idx = stateIndices[b]
-                            val out = b0[b] * sample + stateL1[idx]
-                            var next1 = b1[b] * sample - a1[b] * out + stateL2[idx]
-                            var next2 = b2[b] * sample - a2[b] * out
-                            if (next1 >= -DENORMAL_THRESHOLD && next1 <= DENORMAL_THRESHOLD) next1 = 0f
-                            if (next2 >= -DENORMAL_THRESHOLD && next2 <= DENORMAL_THRESHOLD) next2 = 0f
-                            stateL1[idx] = next1
-                            stateL2[idx] = next2
-                            sample = out
-                        }
-                        output.putShort(softSaturate(sample))
-                    }
+            val bank = compiledBank
+            if (!isEnabled || bank == null || !bank.hasActiveFilters || bank.activeCount == 0) {
+                val output = replaceOutputBuffer(size)
+                output.put(inputBuffer)
+                output.flip()
+                return
+            }
+
+            val encoding = inputAudioFormat.encoding
+            val channels = inputAudioFormat.channelCount
+
+            if (encoding == C.ENCODING_PCM_16BIT) {
+                val frameBytes = 2 * channels.coerceAtLeast(1)
+                val consumableBytes = (size / frameBytes) * frameBytes
+                if (consumableBytes == 0) return
+                val alignedLimit = position + consumableBytes
+                val output = replaceOutputBuffer(consumableBytes)
+                processPcm16Locked(inputBuffer, output, position, alignedLimit, channels, bank)
+                inputBuffer.position(alignedLimit)
+                output.flip()
+            } else {
+                val output = replaceOutputBuffer(size)
+                processMultiEncodingLocked(inputBuffer, output, position, limit, encoding, channels, bank)
+                inputBuffer.position(limit)
+                output.flip()
+            }
+        }
+    }
+
+    private fun filterChannelSampleLocked(
+        rawSample: Float,
+        bank: CompiledBiquadBank,
+        state1: FloatArray,
+        state2: FloatArray,
+    ): Float =
+        runBiquadCascade(
+            sample = rawSample * bank.autoPreampGain,
+            activeCount = bank.activeCount,
+            b0 = bank.b0,
+            b1 = bank.b1,
+            b2 = bank.b2,
+            a1 = bank.a1,
+            a2 = bank.a2,
+            stateIndices = bank.stateIndices,
+            state1 = state1,
+            state2 = state2,
+        )
+
+    private fun processPcm16Locked(
+        inputBuffer: ByteBuffer,
+        output: ByteBuffer,
+        position: Int,
+        limit: Int,
+        channels: Int,
+        bank: CompiledBiquadBank,
+    ) {
+        when (channels) {
+            1 -> {
+                var i = position
+                while (i + 2 <= limit) {
+                    val sample = filterChannelSampleLocked(inputBuffer.getShort(i).toFloat(), bank, stateL1, stateL2)
+                    output.putShort(softSaturate(sample))
+                    i += 2
                 }
+            }
 
-                2 -> {
-                    while (inputBuffer.hasRemaining()) {
-                        var sampleL = inputBuffer.short.toFloat() * autoPreamp
-                        var sampleR = inputBuffer.short.toFloat() * autoPreamp
-
-                        for (b in 0 until activeCount) {
-                            val idx = stateIndices[b]
-                            val coeffB0 = b0[b]
-                            val coeffB1 = b1[b]
-                            val coeffB2 = b2[b]
-                            val coeffA1 = a1[b]
-                            val coeffA2 = a2[b]
-
-                            val outL = coeffB0 * sampleL + stateL1[idx]
-                            var nextL1 = coeffB1 * sampleL - coeffA1 * outL + stateL2[idx]
-                            var nextL2 = coeffB2 * sampleL - coeffA2 * outL
-                            if (nextL1 >= -DENORMAL_THRESHOLD && nextL1 <= DENORMAL_THRESHOLD) nextL1 = 0f
-                            if (nextL2 >= -DENORMAL_THRESHOLD && nextL2 <= DENORMAL_THRESHOLD) nextL2 = 0f
-                            stateL1[idx] = nextL1
-                            stateL2[idx] = nextL2
-                            sampleL = outL
-
-                            val outR = coeffB0 * sampleR + stateR1[idx]
-                            var nextR1 = coeffB1 * sampleR - coeffA1 * outR + stateR2[idx]
-                            var nextR2 = coeffB2 * sampleR - coeffA2 * outR
-                            if (nextR1 >= -DENORMAL_THRESHOLD && nextR1 <= DENORMAL_THRESHOLD) nextR1 = 0f
-                            if (nextR2 >= -DENORMAL_THRESHOLD && nextR2 <= DENORMAL_THRESHOLD) nextR2 = 0f
-                            stateR1[idx] = nextR1
-                            stateR2[idx] = nextR2
-                            sampleR = outR
-                        }
-
-                        output.putShort(softSaturate(sampleL))
-                        output.putShort(softSaturate(sampleR))
-                    }
+            2 -> {
+                var i = position
+                while (i + 4 <= limit) {
+                    val outL = filterChannelSampleLocked(inputBuffer.getShort(i).toFloat(), bank, stateL1, stateL2)
+                    val outR = filterChannelSampleLocked(inputBuffer.getShort(i + 2).toFloat(), bank, stateR1, stateR2)
+                    output.putShort(softSaturate(outL))
+                    output.putShort(softSaturate(outR))
+                    i += 4
                 }
+            }
 
-                else -> {
-                    // Multi-channel (> 2): process stereo pair L and R, pass through remaining channels
-                    var i = position
-                    var channel = 0
-                    while (i < limit) {
-                        val rawSample = inputBuffer.getShort(i).toFloat()
-                        val outSample =
-                            when (channel % channels) {
-                                0 -> {
-                                    var sample = rawSample * autoPreamp
-                                    for (b in 0 until activeCount) {
-                                        val idx = stateIndices[b]
-                                        val out = b0[b] * sample + stateL1[idx]
-                                        var next1 = b1[b] * sample - a1[b] * out + stateL2[idx]
-                                        var next2 = b2[b] * sample - a2[b] * out
-                                        if (next1 >= -DENORMAL_THRESHOLD && next1 <= DENORMAL_THRESHOLD) next1 = 0f
-                                        if (next2 >= -DENORMAL_THRESHOLD && next2 <= DENORMAL_THRESHOLD) next2 = 0f
-                                        stateL1[idx] = next1
-                                        stateL2[idx] = next2
-                                        sample = out
-                                    }
-                                    softSaturate(sample)
-                                }
-
-                                1 -> {
-                                    var sample = rawSample * autoPreamp
-                                    for (b in 0 until activeCount) {
-                                        val idx = stateIndices[b]
-                                        val out = b0[b] * sample + stateR1[idx]
-                                        var next1 = b1[b] * sample - a1[b] * out + stateR2[idx]
-                                        var next2 = b2[b] * sample - a2[b] * out
-                                        if (next1 >= -DENORMAL_THRESHOLD && next1 <= DENORMAL_THRESHOLD) next1 = 0f
-                                        if (next2 >= -DENORMAL_THRESHOLD && next2 <= DENORMAL_THRESHOLD) next2 = 0f
-                                        stateR1[idx] = next1
-                                        stateR2[idx] = next2
-                                        sample = out
-                                    }
-                                    softSaturate(sample)
-                                }
-
-                                else -> {
-                                    rawSample.toInt().toShort()
-                                }
-                            }
-                        output.putShort(outSample)
-                        i += 2
-                        channel++
-                    }
+            else -> {
+                // Multi-channel (> 2): process stereo pair L and R, pass through remaining channels
+                var i = position
+                var channel = 0
+                while (i + 2 <= limit) {
+                    val rawSample = inputBuffer.getShort(i)
+                    val outSample =
+                        when (channel % channels) {
+                            0 -> softSaturate(filterChannelSampleLocked(rawSample.toFloat(), bank, stateL1, stateL2))
+                            1 -> softSaturate(filterChannelSampleLocked(rawSample.toFloat(), bank, stateR1, stateR2))
+                            else -> rawSample
+                        }
+                    output.putShort(outSample)
+                    i += 2
+                    channel++
                 }
             }
         }
+    }
 
-        inputBuffer.position(limit)
-        output.flip()
+    private fun processMultiEncodingLocked(
+        inputBuffer: ByteBuffer,
+        output: ByteBuffer,
+        position: Int,
+        limit: Int,
+        encoding: Int,
+        channels: Int,
+        bank: CompiledBiquadBank,
+    ) {
+        val sampleBytes = PcmSampleHelper.bytesPerSample(encoding)
+        if (sampleBytes <= 0) {
+            output.put(inputBuffer)
+            return
+        }
+        var i = position
+        var channel = 0
+        while (i + sampleBytes <= limit) {
+            val statePair =
+                when {
+                    channels == 1 || channel % channels == 0 -> stateL1 to stateL2
+                    channel % channels == 1 -> stateR1 to stateR2
+                    else -> null
+                }
+            if (statePair != null) {
+                val raw = PcmSampleHelper.readNormalizedSample(inputBuffer, i, encoding)
+                val processed = filterChannelSampleLocked(raw, bank, statePair.first, statePair.second)
+                PcmSampleHelper.writeNormalizedSample(output, encoding, softSaturateNormalized(processed))
+            } else {
+                PcmSampleHelper.copyRawSample(inputBuffer, i, output, encoding)
+            }
+            if (channels > 1) {
+                channel++
+            }
+            i += sampleBytes
+        }
+    }
+
+    private fun runBiquadCascade(
+        sample: Float,
+        activeCount: Int,
+        b0: FloatArray,
+        b1: FloatArray,
+        b2: FloatArray,
+        a1: FloatArray,
+        a2: FloatArray,
+        stateIndices: IntArray,
+        state1: FloatArray,
+        state2: FloatArray,
+    ): Float {
+        var current = sample
+        for (b in 0 until activeCount) {
+            val idx = stateIndices[b]
+            val out = b0[b] * current + state1[idx]
+            var next1 = b1[b] * current - a1[b] * out + state2[idx]
+            var next2 = b2[b] * current - a2[b] * out
+            if (next1 >= -DENORMAL_THRESHOLD && next1 <= DENORMAL_THRESHOLD) next1 = 0f
+            if (next2 >= -DENORMAL_THRESHOLD && next2 <= DENORMAL_THRESHOLD) next2 = 0f
+            state1[idx] = next1
+            state2[idx] = next2
+            current = out
+        }
+        return current
     }
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
@@ -421,23 +453,32 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
 
     private fun clearFilterStates() {
         synchronized(stateLock) {
-            stateL1.fill(0f)
-            stateL2.fill(0f)
-            stateR1.fill(0f)
-            stateR2.fill(0f)
+            clearFilterStatesLocked()
         }
     }
 
-    internal fun softSaturate(value: Float): Short {
+    private fun clearFilterStatesLocked() {
+        stateL1.fill(0f)
+        stateL2.fill(0f)
+        stateR1.fill(0f)
+        stateR2.fill(0f)
+    }
+
+    internal fun softSaturateNormalized(value: Float): Float {
         val absVal = if (value < 0f) -value else value
         if (absVal <= SOFT_SATURATION_THRESHOLD) {
-            return value.toInt().toShort()
+            return value
         }
         val excess = absVal - SOFT_SATURATION_THRESHOLD
         val compressed =
             SOFT_SATURATION_THRESHOLD +
                 SOFT_SATURATION_CAPACITY * tanh((excess / SOFT_SATURATION_CAPACITY).toDouble()).toFloat()
-        val result = if (value < 0f) -compressed else compressed
-        return result.toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+        return if (value < 0f) -compressed else compressed
     }
+
+    internal fun softSaturate(value: Float): Short =
+        softSaturateNormalized(value)
+            .toInt()
+            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            .toShort()
 }

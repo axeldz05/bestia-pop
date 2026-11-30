@@ -9,6 +9,7 @@ import com.bestiapop.android.data.model.DownloadMessages
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.network.MetadataFetcher
 import com.bestiapop.android.domain.repository.IMusicRepository
+import com.bestiapop.android.domain.repository.PendingDeviceDeleteConfirmation
 import com.bestiapop.android.domain.usecase.GetLibrarySongsUseCase
 import com.bestiapop.android.domain.util.findAlbumMergeTarget
 import com.bestiapop.android.domain.util.normalizeAlbumName
@@ -44,6 +45,10 @@ class LibraryEditCoordinator(
     private val _pendingAlbumMerge = MutableStateFlow<PendingAlbumMerge?>(null)
     val pendingAlbumMerge: StateFlow<PendingAlbumMerge?> = _pendingAlbumMerge.asStateFlow()
 
+    private var activeDeviceDelete: PendingDeviceDeleteConfirmation? = null
+    private val _pendingDeviceDelete = MutableStateFlow<PendingDeviceDeleteConfirmation?>(null)
+    val pendingDeviceDelete: StateFlow<PendingDeviceDeleteConfirmation?> = _pendingDeviceDelete.asStateFlow()
+
     fun updateSongMetadata(
         songId: Long,
         title: String,
@@ -67,8 +72,39 @@ class LibraryEditCoordinator(
 
     fun deleteSongsFromDevice(songs: List<Song>) {
         scope.launch {
-            repository.deleteSongsFromDevice(songs)
-            onSongsDeleted(songs.map { it.id }.toSet())
+            val outcome = repository.deleteSongsFromDeviceConfirmable(songs)
+            if (outcome.deletedSongs.isNotEmpty()) {
+                onSongsDeleted(outcome.deletedSongs.map { it.id }.toSet())
+            }
+            if (outcome.failedCount > 0) {
+                toast("No se pudieron eliminar algunos archivos del dispositivo")
+            }
+            val pending = outcome.pendingConfirmation
+            if (pending != null) {
+                activeDeviceDelete = pending
+                _pendingDeviceDelete.value = pending
+            }
+        }
+    }
+
+    fun consumeDeviceDeletePrompt(): PendingDeviceDeleteConfirmation? {
+        val prompt = _pendingDeviceDelete.value ?: return null
+        _pendingDeviceDelete.value = null
+        return prompt
+    }
+
+    fun resolveDeviceDeleteConfirmation(granted: Boolean) {
+        val pending = activeDeviceDelete ?: return
+        activeDeviceDelete = null
+        _pendingDeviceDelete.value = null
+        scope.launch {
+            if (granted && pending.songs.isNotEmpty()) {
+                repository.deleteSongsFromApp(pending.songs)
+                onSongsDeleted(pending.songs.map { it.id }.toSet())
+            }
+            if (pending.remainingSongs.isNotEmpty()) {
+                deleteSongsFromDevice(pending.remainingSongs)
+            }
         }
     }
 

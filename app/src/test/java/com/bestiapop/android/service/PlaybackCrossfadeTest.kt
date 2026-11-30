@@ -58,6 +58,16 @@ class PlaybackCrossfadeTest {
     }
 
     @Test
+    fun shouldUpdateCrossfadeVolume_snapsBoundaryValuesForLongCrossfades() {
+        org.junit.Assert.assertTrue(shouldUpdateCrossfadeVolume(0.996f, 1f))
+        org.junit.Assert.assertTrue(shouldUpdateCrossfadeVolume(0.004f, 0f))
+        org.junit.Assert.assertFalse(shouldUpdateCrossfadeVolume(1f, 1f))
+        org.junit.Assert.assertFalse(shouldUpdateCrossfadeVolume(0f, 0f))
+        org.junit.Assert.assertFalse(shouldUpdateCrossfadeVolume(0.502f, 0.5f))
+        org.junit.Assert.assertTrue(shouldUpdateCrossfadeVolume(0.51f, 0.5f))
+    }
+
+    @Test
     fun calculateCrossfadeVolume_bypassesCrossfadeForVeryShortTracks() {
         val shortDuration = 1200L
         assertEquals(1f, calculateCrossfadeVolume(0L, shortDuration, 3), 0.001f)

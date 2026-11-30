@@ -698,6 +698,7 @@ internal class SongIdentifyOperator(
             year = song.year,
             trackNumber = updated.trackNumber,
         )
+        syncSongsRelations(database, musicDao, listOf(updated))
         identityCache.remember(updated)
         return updated
     }

@@ -43,3 +43,13 @@ fun calculateCrossfadeVolume(
         }
     }
 }
+
+internal fun shouldUpdateCrossfadeVolume(
+    currentVolume: Float,
+    targetVolume: Float,
+): Boolean {
+    if (targetVolume == 1f || targetVolume == 0f) {
+        return currentVolume != targetVolume
+    }
+    return kotlin.math.abs(currentVolume - targetVolume) > 0.005f
+}

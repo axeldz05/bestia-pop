@@ -2574,7 +2574,7 @@ class PlaybackRuntimeContinuityTest {
         }
 
     @Test
-    fun upgradeMatchingRemoteQueueEntries_currentlyPlaying_defersTimelineReplacementUntilTransition() =
+    fun upgradeMatchingRemoteQueueEntries_currentlyPlaying_swapsToLocalPreservingExactPosition() =
         runBlocking {
             val controller = FakeController()
             val fixture = fixture(controller = controller, attachController = true)
@@ -2587,28 +2587,141 @@ class PlaybackRuntimeContinuityTest {
                 val song2 = song(2, "Song 2")
                 fixture.runtime.addPlayableBatch(listOf(remote1, PlayableItem.Local(song2)))
                 fixture.runtime.skipToQueueIndex(0)
+                controller.positionMs = 42_500L
+                controller.playing = true
                 controller.operations.clear()
 
                 val downloadedSong = song(101, "Streaming Track").copy(artist = "Artist A")
                 fixture.runtime.upgradeMatchingRemoteQueueEntries(downloadedSong)
 
-                // The queue and current item in runtime are updated immediately to local
+                // Queue and current item update immediately to local, and active controller item
+                // is seamlessly swapped while preserving exact playback position.
                 assertTrue(fixture.runtime.queue.value[0] is PlayableItem.Local)
                 assertTrue(fixture.runtime.currentItem.value is PlayableItem.Local)
-
-                // BUT controller.replaceMediaItem was NOT called for index 0 to avoid restarting playback mid-song
-                assertFalse(controller.operations.contains("replaceMediaItem"))
-
-                // When transitioning to next track, the deferred replacement is applied
-                controller.operations.clear()
-                controller.transitionTo(
-                    1,
-                    Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
-                )
-
-                // Deferred replacement for index 0 is now applied
                 assertTrue(controller.operations.contains("replaceMediaItem"))
                 assertTrue(controller.items()[0] is PlayableItem.Local)
+                assertEquals(42_500L, controller.currentPosition)
+                assertEquals(42_500L, fixture.runtime.playbackPositionMs.value)
+                assertTrue(controller.playing)
+            } finally {
+                fixture.close()
+            }
+        }
+
+    @Test
+    fun togglePlayPause_cancelsPendingQueueSelectionResolve() =
+        runBlocking {
+            val delayed = DelayedStreamAccess("slow-remote")
+            val fixture = fixture(streamAccess = delayed, isOnline = { true }, attachController = true)
+            try {
+                val firstLocal = PlayableItem.Local(song(1, "Local First"))
+                val slowRemote = remote("slow-remote", "Slow Remote")
+                fixture.runtime.playPlayableCollection(listOf(firstLocal, slowRemote), rotate = false)
+                assertEquals(
+                    "Local First",
+                    fixture.runtime.currentItem.value
+                        ?.title,
+                )
+
+                fixture.runtime.skipToQueueIndex(1)
+                delayed.started.await()
+
+                // Pause while remote stream selection is still resolving.
+                fixture.runtime.togglePlayPause()
+                assertFalse(fixture.controller.wantsPlay)
+                delayed.allowResolution.complete(Unit)
+
+                withTimeout(2_000L) {
+                    while (fixture.runtime.resolvingRemote.value) delay(10L)
+                }
+
+                // Stale resolution must not switch tracks or hijack playback.
+                assertEquals(
+                    "Local First",
+                    fixture.runtime.currentItem.value
+                        ?.title,
+                )
+                assertFalse(fixture.controller.wantsPlay)
+            } finally {
+                fixture.close()
+            }
+        }
+
+    @Test
+    fun autoStartRadioOnQueueEnd_inBackground_retainsControllerForAsyncRadio() =
+        runBlocking {
+            val radioStarted = CompletableDeferred<Unit>()
+            val releaseRadio = CompletableDeferred<Unit>()
+            val fixture =
+                fixture(
+                    attachController = true,
+                    radioSuggester =
+                        PlaybackRuntimeRadioSuggester {
+                            radioStarted.complete(Unit)
+                            releaseRadio.await()
+                            RadioSuggestResult(
+                                items = listOf(PlayableItem.Local(song(99, "Background Radio"))),
+                                usedOnlineDiscovery = false,
+                                onlineDiscoveryFailed = false,
+                            )
+                        },
+                )
+            try {
+                fixture.runtime.attachUi()
+                fixture.runtime.playPlayableCollection(listOf(PlayableItem.Local(song(1, "Seed"))), rotate = false)
+                fixture.runtime.detachUi()
+
+                fixture.controller.endNaturally()
+                radioStarted.await()
+                delay(50L)
+
+                assertTrue("Controller must remain connected while auto-radio loads", fixture.runtime.controllerConnectedForTest)
+
+                releaseRadio.complete(Unit)
+                withTimeout(2_000L) {
+                    while (!fixture.runtime.radioActive.value) delay(10L)
+                }
+
+                assertEquals(
+                    "Background Radio",
+                    fixture.runtime.currentItem.value
+                        ?.title,
+                )
+            } finally {
+                releaseRadio.complete(Unit)
+                fixture.close()
+            }
+        }
+
+    @Test
+    fun largeWindowedQueue_preservesResumePositionAndCompletesFullAppend() =
+        runBlocking {
+            val fixture = fixture(attachController = true)
+            try {
+                val tracks = (0 until 45).map { idx -> PlayableItem.Local(song(idx.toLong() + 1L, "Track $idx")) }
+                fixture.runtime.playPlayableCollection(
+                    items = tracks,
+                    startIndex = 25,
+                    rotate = false,
+                    resumeAtMs = 18_500L,
+                )
+
+                assertEquals(
+                    "Track 25",
+                    fixture.runtime.currentItem.value
+                        ?.title,
+                )
+                assertEquals(18_500L, fixture.runtime.playbackPositionMs.value)
+
+                withTimeout(3_000L) {
+                    while (fixture.controller.mediaItemCount < 45) delay(20L)
+                }
+                assertEquals(45, fixture.controller.mediaItemCount)
+                assertEquals(
+                    tracks.map { it.queueEntryId },
+                    fixture.controller.items().map { it.queueEntryId },
+                )
+                assertEquals(25, fixture.controller.currentMediaItemIndex)
             } finally {
                 fixture.close()
             }

@@ -29,8 +29,10 @@ class OnlineAutomaticDownloadJobService : JobService() {
                     runtime = app.processDownloadRuntime,
                     backend = OnlineDownloadBackend.BACKGROUND_JOB,
                     autoResume = app.shouldAutoResumeDownloads,
+                    finishPlatformService = {
+                        jobFinished(params, false)
+                    },
                 )
-                jobFinished(params, false)
             }
         return true
     }

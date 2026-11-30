@@ -34,39 +34,33 @@ fun formatSortRelevantInfo(
     }
 
 private object DateAddedFormatters {
-    @Volatile
     private var lastLocale: Locale? = null
-
-    @Volatile
     private var lastYear: Int = 0
-
-    @Volatile
-    private var lastYearCheck = 0L
-
-    @Volatile
+    private var lastYearCheck: Long = 0L
     private var sameYearFormatter: DateTimeFormatter? = null
-
-    @Volatile
     private var differentYearFormatter: DateTimeFormatter? = null
-
-    @Volatile
     private var defaultZone: ZoneId = ZoneId.systemDefault()
 
+    @Synchronized
     fun format(epochMs: Long): String {
         val now = System.currentTimeMillis()
         val currentLocale = Locale.getDefault()
-        if (currentLocale != lastLocale || sameYearFormatter == null) {
+        var sameFmt = sameYearFormatter
+        var diffFmt = differentYearFormatter
+        if (currentLocale != lastLocale || sameFmt == null || diffFmt == null) {
             lastLocale = currentLocale
             defaultZone = ZoneId.systemDefault()
-            sameYearFormatter = DateTimeFormatter.ofPattern("dd MMM", currentLocale)
-            differentYearFormatter = DateTimeFormatter.ofPattern("dd MMM yyyy", currentLocale)
+            sameFmt = DateTimeFormatter.ofPattern("dd MMM", currentLocale)
+            diffFmt = DateTimeFormatter.ofPattern("dd MMM yyyy", currentLocale)
+            sameYearFormatter = sameFmt
+            differentYearFormatter = diffFmt
         }
         if (now - lastYearCheck > 60_000L) {
             lastYear = LocalDate.now(defaultZone).year
             lastYearCheck = now
         }
         val date = Instant.ofEpochMilli(epochMs).atZone(defaultZone)
-        val formatter = if (date.year == lastYear) sameYearFormatter!! else differentYearFormatter!!
+        val formatter = if (date.year == lastYear) sameFmt else diffFmt
         return formatter.format(date)
     }
 }

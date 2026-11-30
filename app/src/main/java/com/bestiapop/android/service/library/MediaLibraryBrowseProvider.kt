@@ -4,6 +4,7 @@ import androidx.media3.common.MediaItem
 import com.bestiapop.android.data.model.AlbumOverride
 import com.bestiapop.android.data.model.Playlist
 import com.bestiapop.android.data.model.Song
+import com.bestiapop.android.data.model.isRemote
 import com.bestiapop.android.domain.repository.IMusicRepository
 import com.bestiapop.android.domain.usecase.BrowseLocalLibrarySnapshot
 import com.bestiapop.android.domain.usecase.BrowseLocalLibraryUseCase
@@ -143,7 +144,10 @@ internal class MediaLibraryBrowseProvider(
                 }
 
                 is MediaLibraryTarget.Playlist -> {
-                    repository.getPlaylistSongsOrdered(target.id).map(MediaLibraryBrowseMapper::song)
+                    repository
+                        .getPlaylistSongsOrdered(target.id)
+                        .filterNot { it.isRemote }
+                        .map(MediaLibraryBrowseMapper::song)
                 }
 
                 is MediaLibraryTarget.Song -> {
@@ -203,7 +207,7 @@ internal class MediaLibraryBrowseProvider(
                 }
 
                 is MediaLibraryTarget.Playlist -> {
-                    repository.getPlaylistSongsOrdered(singleTarget.id)
+                    repository.getPlaylistSongsOrdered(singleTarget.id).filterNot { it.isRemote }
                 }
 
                 else -> {
@@ -237,7 +241,11 @@ internal class MediaLibraryBrowseProvider(
             val latest = sources.filterNotNull().first()
             cachedSnapshot?.takeIf { it.revision == latest.revision }?.value
                 ?: withContext(Dispatchers.Default) {
-                    useCase.snapshot(latest.songs, latest.overrides, latest.playlists)
+                    useCase.snapshot(
+                        latest.songs.filterNot { it.isRemote },
+                        latest.overrides,
+                        latest.playlists,
+                    )
                 }.also { built ->
                     cachedSnapshot = CachedSnapshot(latest.revision, built)
                 }

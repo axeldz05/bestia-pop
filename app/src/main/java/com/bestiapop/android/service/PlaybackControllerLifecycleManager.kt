@@ -16,6 +16,7 @@ internal class PlaybackControllerLifecycleManager(
     private val dependencies: PlaybackRuntimeDependencies,
     private val getPlayWhenReadyIntent: () -> Boolean,
     private val getIsPlaying: () -> Boolean,
+    private val isRadioLoading: () -> Boolean = { false },
     private val getQueueSize: () -> Int,
     private val emitEvent: (String) -> Unit,
     private val getPlayerListener: () -> PlaybackControllerFacade.Listener,
@@ -192,7 +193,8 @@ internal class PlaybackControllerLifecycleManager(
         warmingUp.get() ||
             uiAttachments.get() > 0 ||
             getPlayWhenReadyIntent() ||
-            getIsPlaying()
+            getIsPlaying() ||
+            isRadioLoading()
 
     fun releaseControllerIfIdle() {
         val shouldRetain = shouldRetainController()

@@ -2,6 +2,7 @@ package com.bestiapop.android.service
 
 import android.content.Context
 import androidx.annotation.OptIn
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import com.bestiapop.android.data.db.PendingListenDao
@@ -95,6 +96,7 @@ class PlaybackRuntime internal constructor(
             dependencies = dependencies,
             getPlayWhenReadyIntent = { playWhenReadyIntent },
             getIsPlaying = { _isPlaying.value },
+            isRadioLoading = { radioLoading.value },
             getQueueSize = { _queue.value.size },
             emitEvent = { _events.tryEmit(it) },
             getPlayerListener = { playerListener },
@@ -146,14 +148,15 @@ class PlaybackRuntime internal constructor(
             setPlayWhenReadyIntent = { playWhenReadyIntent = it },
             getPendingPlayIntentEpoch = { pendingPlayIntentEpoch },
             cancelPendingPlayIntent = ::cancelPendingPlayIntent,
-            setPendingNewPlaybackQueueEntryId = { pendingNewPlaybackQueueEntryId = it },
             getPlaybackGeneration = { playbackGeneration },
             isPlaybackGenerationCurrent = ::isPlaybackGenerationCurrent,
             ensureRemoteReadyAt = ::ensureRemoteReadyAt,
             prefetchAround = ::prefetchAround,
             syncShuffleToPlayer = ::syncShuffleToPlayer,
             updateTickerLifecycle = ::updateTickerLifecycle,
-            invalidatePlaybackWork = ::invalidatePlaybackWork,
+            invalidatePlaybackWork = { clearRejected ->
+                invalidatePlaybackWork(clearRejectedEntries = clearRejected, cancelWindowAppend = true)
+            },
             clearDiscoverPlaybackOrigin = ::clearDiscoverPlaybackOrigin,
             persistPlaybackSession = { persistPlaybackSession(it) },
             applyPendingExternalPlaybackModes = ::applyPendingExternalPlaybackModes,
@@ -183,7 +186,9 @@ class PlaybackRuntime internal constructor(
             getLastMediaItemIndex = { lastMediaItemIndex },
             setLastMediaItemIndex = { lastMediaItemIndex = it },
             currentQueueIndex = ::currentQueueIndex,
-            onInvalidatePlaybackWork = ::invalidatePlaybackWork,
+            onInvalidatePlaybackWork = { clearRejected ->
+                invalidatePlaybackWork(clearRejectedEntries = clearRejected, cancelWindowAppend = false)
+            },
             onRestartAsyncPlaybackWork = ::restartAsyncPlaybackWork,
             onPersistPlaybackSession = { sessionHydrator.persistPlaybackSession(it) },
             onBumpQueueFocus = ::bumpQueueFocus,
@@ -201,7 +206,14 @@ class PlaybackRuntime internal constructor(
             onEnsureControllerConnection = ::ensureControllerConnection,
             applyQueueReorder = ::applyQueueReorder,
             mutateMaterializedTimeline = ::mutateMaterializedTimeline,
+            onBatchAppended = timelineSynchronizer::appendBatchToTimeline,
+            onBatchInserted = timelineSynchronizer::insertBatchToTimeline,
+            onItemRemovedFromTimeline = timelineSynchronizer::removeItemFromTimeline,
+            onItemMovedInTimeline = timelineSynchronizer::moveItemInTimeline,
+            toPlayerIndex = timelineSynchronizer::toPlayerIndex,
+            hasPartialWindow = { timelineSynchronizer.hasPartialWindow() },
             syncChangedTimelineItems = ::syncChangedTimelineItems,
+            resetTimelineWindowBounds = timelineSynchronizer::resetWindowBounds,
             onSetPendingExternalPlaybackModes = { sessionHydrator.setPendingExternalPlaybackModes(it) },
         )
 
@@ -219,6 +231,16 @@ class PlaybackRuntime internal constructor(
             isPlayWhenReadyIntent = { playWhenReadyIntent },
             onSetPlayWhenReadyIntent = { playWhenReadyIntent = it },
             getController = { controller },
+            currentQueueIndex = ::currentQueueIndex,
+            toPlayerIndex = timelineSynchronizer::toPlayerIndex,
+            reloadTimelineAt = { index, positionMs, startPlaying ->
+                reloadPlayerTimeline(
+                    items = _queue.value,
+                    startIndex = index,
+                    startPositionMs = positionMs,
+                    startPlaying = startPlaying,
+                )
+            },
             setLastMediaItemIndex = { lastMediaItemIndex = it },
             onEmitEvent = { _events.tryEmit(it) },
             onCancelPendingPlayIntent = ::cancelPendingPlayIntent,
@@ -301,6 +323,7 @@ class PlaybackRuntime internal constructor(
     internal val controller: PlaybackControllerFacade?
         get() = controllerLifecycleManager.controller
 
+    @Volatile
     private var library: List<Song> = emptyList()
     private val libraryReady = MutableStateFlow(false)
 
@@ -336,7 +359,7 @@ class PlaybackRuntime internal constructor(
             timelineSynchronizer.suppressPlaylistMutationCallbacks = value
         }
     private var suppressShuffleWrapDetection = false
-    private var pendingNewPlaybackQueueEntryId: String? = null
+    private var lastTransitionOutgoingPositionMs = 0L
     private var playbackIntentEpoch = 0L
     private var pendingPlayIntentEpoch: Long? = null
     private var lastSeekTimestamp = 0L
@@ -423,6 +446,13 @@ class PlaybackRuntime internal constructor(
             EmptyCoroutineContext
         }
 
+    private fun libraryApplyContext() =
+        try {
+            scope.coroutineContext[ContinuationInterceptor] ?: EmptyCoroutineContext
+        } catch (_: IllegalStateException) {
+            EmptyCoroutineContext
+        }
+
     private fun start() {
         if (!started.compareAndSet(false, true)) return
         scope.launch(libraryUpdateContext()) {
@@ -430,7 +460,7 @@ class PlaybackRuntime internal constructor(
                 library = songs
                 val oldQueue = _queue.value
                 val updated = refreshLocalQueueMetadata(oldQueue, songs)
-                withContext(scope.coroutineContext) {
+                withContext(libraryApplyContext()) {
                     libraryReady.value = true
                     if (updated !== oldQueue) {
                         val isPlaying = _isPlaying.value || playWhenReadyIntent
@@ -497,7 +527,21 @@ class PlaybackRuntime internal constructor(
 
     private fun onControllerAttached(newController: PlaybackControllerFacade) {
         timelineSynchronizer.timelineMaterialized = false
-        syncFromController()
+        timelineSynchronizer.resetWindowBounds(0)
+        val hasPendingRuntimeQueue =
+            sessionHydrator.liveSessionHydrated && _queue.value.isNotEmpty()
+        val shouldAdoptController =
+            if (!hasPendingRuntimeQueue) {
+                true
+            } else {
+                val playerCount = newController.mediaItemCount
+                playerCount > 0 &&
+                    playerCount == _queue.value.size &&
+                    newController.items().map { it.queueEntryId } == _queue.value.map { it.queueEntryId }
+            }
+        if (shouldAdoptController) {
+            syncFromController()
+        }
         restorePlaybackModes()
         maybeSeedIdlePlayer()
         if (playWhenReadyIntent && _currentItem.value != null) {
@@ -602,7 +646,7 @@ class PlaybackRuntime internal constructor(
                 } else {
                     _isBuffering.value = false
                     cancelPendingPlayIntent()
-                    streamRecoveryCoordinator.invalidatePlaybackWork(clearRejectedEntries = false)
+                    invalidatePlaybackWork(clearRejectedEntries = false, cancelWindowAppend = false)
                 }
             }
 
@@ -617,9 +661,6 @@ class PlaybackRuntime internal constructor(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 _isBuffering.value =
                     playbackState == Player.STATE_BUFFERING && (playWhenReadyIntent || _isPlaying.value)
-                if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
-                    timelineSynchronizer.applyDeferredTimelineReplacements(-1)
-                }
                 if (playbackState != Player.STATE_ENDED) return
                 creditItemPlayback(_currentItem.value, completed = true)
                 (_currentItem.value as? PlayableItem.Remote)?.let {
@@ -629,8 +670,8 @@ class PlaybackRuntime internal constructor(
                         positionMs = _playbackPositionMs.value,
                     )
                 }
-                radioCoordinator.maybeAutoStartRadioOnQueueEnd()
-                if (!radioActive.value) {
+                val startedAutoRadio = radioCoordinator.maybeAutoStartRadioOnQueueEnd()
+                if (!radioActive.value && !startedAutoRadio) {
                     playWhenReadyIntent = false
                 }
             }
@@ -650,6 +691,17 @@ class PlaybackRuntime internal constructor(
                 _playbackPositionMs.value = positionMs.coerceAtLeast(0L)
                 lastSeekTimestamp = dependencies.clockMs()
                 if (!_isPlaying.value) scheduleSeekPersistence()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPositionMs: Long,
+                newPositionMs: Long,
+                mediaItemChanged: Boolean,
+            ) {
+                if (mediaItemChanged && oldPositionMs > 0L) {
+                    lastTransitionOutgoingPositionMs = maxOf(_playbackPositionMs.value, oldPositionMs)
+                }
+                onPositionDiscontinuity(newPositionMs)
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
@@ -672,17 +724,33 @@ class PlaybackRuntime internal constructor(
         val player = controller ?: return
         if (player.mediaItemCount <= 0) {
             timelineMaterialized = false
+            timelineSynchronizer.resetWindowBounds(0)
             return
         }
         val rebuilt = player.items()
         if (rebuilt.isEmpty()) return
+        val existingByEntryId = _queue.value.associateBy { it.queueEntryId }
+        val preserved =
+            rebuilt.map { decoded ->
+                val prev = existingByEntryId[decoded.queueEntryId]
+                if (decoded is PlayableItem.Remote &&
+                    decoded.resolved?.audioUrl.isNullOrBlank() &&
+                    prev is PlayableItem.Remote &&
+                    !prev.resolved?.audioUrl.isNullOrBlank()
+                ) {
+                    decoded.copy(resolved = prev.resolved)
+                } else {
+                    decoded
+                }
+            }
         timelineMaterialized = true
+        timelineSynchronizer.resetWindowBounds(preserved.size)
         sessionHydrator.liveSessionHydrated = true
         sessionHydrator.idleSeedDone = true
-        val index = player.currentMediaItemIndex.coerceIn(0, rebuilt.lastIndex)
-        _queue.value = rebuilt
+        val index = player.currentMediaItemIndex.coerceIn(0, preserved.lastIndex)
+        _queue.value = preserved
         lastMediaItemIndex = index
-        setCurrentItem(rebuilt[index], persistLastPlayed = false)
+        setCurrentItem(preserved[index], persistLastPlayed = false)
         _isPlaying.value = player.isPlaying
         playWhenReadyIntent = player.playWhenReady
         _playbackPositionMs.value = player.currentPosition.coerceAtLeast(0L)
@@ -768,10 +836,13 @@ class PlaybackRuntime internal constructor(
         val player = controller
         if (player != null &&
             player.mediaItemCount == items.size &&
+            !timelineSynchronizer.hasPartialWindow(items.size) &&
             player.currentMediaItemIndex in items.indices
         ) {
             return player.currentMediaItemIndex
         }
+        val mapped = player?.let { timelineSynchronizer.toQueueIndex(it.currentMediaItemIndex) } ?: -1
+        if (mapped in items.indices) return mapped
         if (lastMediaItemIndex in items.indices) return lastMediaItemIndex
         val queueEntryId = lastKnownQueueEntryId ?: return 0
         return items.indexOfFirst { it.queueEntryId == queueEntryId }.coerceAtLeast(0)
@@ -961,7 +1032,7 @@ class PlaybackRuntime internal constructor(
         stageQueueCore(playItems, playIndex)
         val startPosition = if (resolvedModes.willShuffle) 0L else resumeAtMs?.coerceAtLeast(0L) ?: 0L
         queueCoordinator.applyLaunchModes(resolvedModes)
-        val snapshot = publishStagedCollectionCore(playItems, playIndex, startPosition)
+        val snapshot = publishStagedCollectionCore(playItems, playIndex, startPosition, newPlayback = true)
         streamRecoveryCoordinator.clearRejectedQueueEntries()
         playWhenReadyIntent = startPlaying
         reloadPlayerTimeline(
@@ -985,7 +1056,8 @@ class PlaybackRuntime internal constructor(
         index: Int,
     ) {
         val previous = _currentItem.value
-        if (previous?.queueEntryId != items[index].queueEntryId) {
+        if (previous != null && previous.queueEntryId != items[index].queueEntryId) {
+            creditItemPlayback(previous, completed = false)
             (previous as? PlayableItem.Remote)?.let {
                 maybeSaveWhileListening(
                     it,
@@ -1002,14 +1074,19 @@ class PlaybackRuntime internal constructor(
         items: List<PlayableItem>,
         index: Int,
         startPositionMs: Long,
+        newPlayback: Boolean = false,
     ): PlaybackCollectionSnapshot {
-        setCurrentItem(items[index], persistLastPlayed = false)
+        setCurrentItem(
+            items[index],
+            persistLastPlayed = false,
+            hint = if (newPlayback) PlaybackChangeHint.NEW_PLAYBACK else PlaybackChangeHint.METADATA_UPDATE,
+        )
         sessionHydrator.liveSessionHydrated = true
         sessionHydrator.idleSeedDone = true
         bumpQueueFocus()
         val position = startPositionMs.coerceAtLeast(0L)
         _playbackPositionMs.value = position
-        pendingNewPlaybackQueueEntryId = items[index].queueEntryId
+        lastTransitionOutgoingPositionMs = 0L
         return PlaybackCollectionSnapshot(items, index, position)
     }
 
@@ -1024,6 +1101,7 @@ class PlaybackRuntime internal constructor(
             playWhenReadyIntent = false
             _isBuffering.value = false
             cancelPendingPlayIntent()
+            invalidateQueueSelection()
             streamRecoveryCoordinator.invalidatePlaybackWork(clearRejectedEntries = false)
             player?.pause()
             return
@@ -1040,6 +1118,7 @@ class PlaybackRuntime internal constructor(
         _currentItem.value ?: return
         val player = controller
         if (player?.isPlaying == true) return
+        invalidateQueueSelection()
         playWhenReadyIntent = true
         streamRecoveryCoordinator.clearRejectedQueueEntries()
         if (player == null) {
@@ -1067,7 +1146,12 @@ class PlaybackRuntime internal constructor(
         val position = _playbackPositionMs.value.coerceAtLeast(0L)
         playWhenReadyIntent = true
         pendingPlayIntentEpoch = null
-        if (!hasMaterializedTimeline() || player.mediaItemCount != items.size || player.hasPlayerError) {
+        val mappedIndex = timelineSynchronizer.toPlayerIndex(index)
+        if (!hasMaterializedTimeline() ||
+            mappedIndex < 0 ||
+            (!timelineSynchronizer.hasPartialWindow(items.size) && player.mediaItemCount != items.size) ||
+            player.hasPlayerError
+        ) {
             reloadPlayerTimeline(
                 items = items,
                 startIndex = index,
@@ -1076,9 +1160,9 @@ class PlaybackRuntime internal constructor(
             )
             return
         }
-        if (player.currentMediaItemIndex != index) {
+        if (player.currentMediaItemIndex != mappedIndex) {
             player.pause()
-            player.seekTo(index, position)
+            player.seekTo(mappedIndex, position)
         }
         val remote = items[index] as? PlayableItem.Remote
         if (remote != null && dependencies.streamAccess.needsResolve(remote)) {
@@ -1105,14 +1189,14 @@ class PlaybackRuntime internal constructor(
     }
 
     fun skipToNext() {
-        invalidatePlaybackWork()
+        invalidatePlaybackWork(cancelWindowAppend = false)
         bumpQueueFocus()
         queueCoordinator.skipToNext(::skipToQueueIndex)
         ensurePreparedForPlayback()
     }
 
     fun skipToPrevious() {
-        invalidatePlaybackWork()
+        invalidatePlaybackWork(cancelWindowAppend = false)
         bumpQueueFocus()
         queueCoordinator.skipToPrevious(::skipToQueueIndex)
         ensurePreparedForPlayback()
@@ -1159,7 +1243,8 @@ class PlaybackRuntime internal constructor(
     }
 
     fun clearQueue() {
-        timelineSynchronizer.clearDeferredTimelineItems()
+        timelineSynchronizer.cancelQueueAppend()
+        timelineSynchronizer.resetWindowBounds(0)
         queueCoordinator.clearQueue()
     }
 
@@ -1280,7 +1365,12 @@ class PlaybackRuntime internal constructor(
         streamRecoveryCoordinator.clearRejectedQueueEntries()
         setCurrentItem(item, persistLastPlayed = true)
         val player = controller
-        if (player == null || player.mediaItemCount != items.size || player.hasPlayerError) {
+        val playerSlot = timelineSynchronizer.toPlayerIndex(slot)
+        if (player == null ||
+            playerSlot < 0 ||
+            (!timelineSynchronizer.hasPartialWindow(items.size) && player.mediaItemCount != items.size) ||
+            player.hasPlayerError
+        ) {
             if (startPlaying) {
                 playWhenReadyIntent = true
                 if (player == null) beginPendingPlayIntent()
@@ -1295,13 +1385,15 @@ class PlaybackRuntime internal constructor(
             lastMediaItemIndex = slot
             playWhenReadyIntent = startPlaying
             if (!startPlaying) player.pause()
-            player.seekTo(slot, 0L)
-            player.prepare()
-            if (startPlaying) {
-                val remote = items[slot] as? PlayableItem.Remote
-                if (remote != null && dependencies.streamAccess.needsResolve(remote)) {
+            player.seekTo(playerSlot, 0L)
+            val remote = items[slot] as? PlayableItem.Remote
+            if (remote != null && dependencies.streamAccess.needsResolve(remote)) {
+                if (startPlaying) {
                     ensureRemoteReadyAt(slot, startPlaying = true)
-                } else {
+                }
+            } else {
+                player.prepare()
+                if (startPlaying) {
                     player.play()
                     prefetchAround(slot)
                 }
@@ -1316,10 +1408,17 @@ class PlaybackRuntime internal constructor(
         reason: Int,
     ) {
         val player = controller
-        val newIndex = player?.currentMediaItemIndex ?: -1
-        timelineSynchronizer.applyDeferredTimelineReplacements(newIndex)
+        val playerNewIndex = player?.currentMediaItemIndex ?: -1
+        val mappedQueueIndex =
+            incoming?.let { item ->
+                _queue.value
+                    .indexOfFirst { it.queueEntryId == item.queueEntryId }
+                    .takeIf { it >= 0 }
+            } ?: timelineSynchronizer.toQueueIndex(playerNewIndex).let { mapped ->
+                if (mapped >= 0) mapped else playerNewIndex
+            }
         if (suppressPlaylistMutationCallbacks) {
-            lastMediaItemIndex = newIndex
+            if (mappedQueueIndex >= 0) lastMediaItemIndex = mappedQueueIndex
             return
         }
         val queueSize = _queue.value.size
@@ -1328,22 +1427,28 @@ class PlaybackRuntime internal constructor(
                 queueCoordinator.shouldReshuffleOnWrap(
                     reason = reason,
                     lastIndex = lastMediaItemIndex,
-                    newIndex = newIndex,
+                    newIndex = mappedQueueIndex,
                     queueSize = queueSize,
                 )
 
         if (wrappedShuffleCycle) {
             val previous = _currentItem.value
-            creditItemPlayback(previous, completed = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+            val outgoingPositionMs = maxOf(_playbackPositionMs.value, lastTransitionOutgoingPositionMs)
+            lastTransitionOutgoingPositionMs = 0L
+            creditItemPlayback(
+                previous,
+                completed = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                positionOverrideMs = outgoingPositionMs,
+            )
             (previous as? PlayableItem.Remote)?.let { outgoing ->
                 maybeSaveWhileListening(
                     outgoing,
                     SaveWhileListeningEvent.AUTOMATIC_TRANSITION,
-                    _playbackPositionMs.value,
+                    outgoingPositionMs,
                 )
             }
             _playbackPositionMs.value = 0L
-            invalidatePlaybackWork(clearRejectedEntries = false)
+            invalidatePlaybackWork(clearRejectedEntries = false, cancelWindowAppend = true)
 
             val avoid = _queue.value.getOrNull(lastMediaItemIndex)?.queueEntryId
             val reshuffled =
@@ -1391,20 +1496,25 @@ class PlaybackRuntime internal constructor(
             val playable =
                 _queue.value.firstOrNull {
                     it.queueEntryId == incoming.queueEntryId
-                } ?: _queue.value.getOrNull(newIndex) ?: incoming
+                } ?: _queue.value.getOrNull(mappedQueueIndex) ?: incoming
+            val newIndex =
+                _queue.value
+                    .indexOfFirst { it.queueEntryId == playable.queueEntryId }
+                    .takeIf { it >= 0 }
+                    ?: mappedQueueIndex
             val sameOccurrence = previous?.queueEntryId == playable.queueEntryId
-            val explicitStart = pendingNewPlaybackQueueEntryId == playable.queueEntryId
-            if (explicitStart) pendingNewPlaybackQueueEntryId = null
             val metadataOnly =
                 reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
-                    sameOccurrence &&
-                    !explicitStart
+                    sameOccurrence
             if (!metadataOnly) {
+                val outgoingPositionMs = maxOf(_playbackPositionMs.value, lastTransitionOutgoingPositionMs)
+                lastTransitionOutgoingPositionMs = 0L
                 creditItemPlayback(
                     previous,
                     completed =
                         reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                             reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT,
+                    positionOverrideMs = outgoingPositionMs,
                 )
                 (previous as? PlayableItem.Remote)?.let { outgoing ->
                     val event =
@@ -1422,12 +1532,14 @@ class PlaybackRuntime internal constructor(
                     maybeSaveWhileListening(
                         outgoing,
                         event,
-                        _playbackPositionMs.value,
+                        outgoingPositionMs,
                     )
                 }
                 _playbackPositionMs.value = 0L
-                invalidatePlaybackWork(clearRejectedEntries = false)
+                invalidatePlaybackWork(clearRejectedEntries = false, cancelWindowAppend = false)
                 triggerFlushPostponedTagWrites()
+            } else {
+                lastTransitionOutgoingPositionMs = 0L
             }
             setCurrentItem(
                 playable,
@@ -1453,17 +1565,19 @@ class PlaybackRuntime internal constructor(
                 radioCoordinator.rememberRadioPlayed(playable)
                 if (playWhenReadyIntent) radioCoordinator.maybeRefillRadio(newIndex)
             }
+            lastMediaItemIndex = newIndex
         } else {
             dependencies.listenTracker.onTrackChanged(null, PlaybackChangeHint.METADATA_UPDATE)
+            lastMediaItemIndex = mappedQueueIndex
         }
-        lastMediaItemIndex = newIndex
     }
 
     private fun creditItemPlayback(
         item: PlayableItem?,
         completed: Boolean = false,
+        positionOverrideMs: Long? = null,
     ) {
-        analyticsCoordinator.creditItemPlayback(item, completed)
+        analyticsCoordinator.creditItemPlayback(item, completed, positionOverrideMs)
     }
 
     private fun ensureRemoteReadyAt(
@@ -1505,14 +1619,21 @@ class PlaybackRuntime internal constructor(
         }
         val q = _queue.value
         if (q.isNotEmpty()) {
-            val currentIndex = currentQueueIndex()
-            for (offset in -1..1) {
-                val idx = currentIndex + offset
-                if (idx in q.indices) {
-                    val item = q[idx]
-                    if (item is PlayableItem.Local && item.song.id == songId) {
-                        return true
-                    }
+            val currentIndex = currentQueueIndex().coerceIn(q.indices)
+            val protectedIndices =
+                if (q.size == 1) {
+                    listOf(0)
+                } else {
+                    listOf(
+                        (currentIndex - 1 + q.size) % q.size,
+                        currentIndex,
+                        (currentIndex + 1) % q.size,
+                    )
+                }
+            for (idx in protectedIndices) {
+                val item = q[idx]
+                if (item is PlayableItem.Local && item.song.id == songId) {
+                    return true
                 }
             }
         }
@@ -1523,10 +1644,31 @@ class PlaybackRuntime internal constructor(
         analyticsCoordinator.triggerFlushPostponedTagWrites()
     }
 
+    internal fun onBufferingTimeout(mediaId: String?): Boolean {
+        val queue = _queue.value
+        val idx = currentQueueIndex()
+        val remote =
+            (_currentItem.value as? PlayableItem.Remote)
+                ?: (queue.getOrNull(idx) as? PlayableItem.Remote)
+                ?: return false
+        if (mediaId != null && remote.mediaId != mediaId) return false
+        scope.launch {
+            dependencies.streamAccess.invalidate(remote)
+            handlePlayerError(
+                PlaybackException(
+                    "Buffering watchdog timeout recovery",
+                    null,
+                    PlaybackException.ERROR_CODE_TIMEOUT,
+                ),
+            )
+        }
+        return true
+    }
+
     private fun ensurePreparedForPlayback() {
         val player = controller ?: return
         if (player.mediaItemCount == 0) return
-        val remote = _queue.value.getOrNull(player.currentMediaItemIndex) as? PlayableItem.Remote
+        val remote = _queue.value.getOrNull(currentQueueIndex()) as? PlayableItem.Remote
         if (remote != null && dependencies.streamAccess.needsResolve(remote)) return
         if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED || player.hasPlayerError) {
             player.prepare()
@@ -1537,14 +1679,7 @@ class PlaybackRuntime internal constructor(
         val queue = _queue.value
         if (!playWhenReadyIntent || queue.isEmpty()) return
         val index = currentQueueIndex().coerceIn(queue.indices)
-        val current = queue.getOrNull(index) ?: return
-        if (current is PlayableItem.Remote &&
-            streamRecoveryCoordinator.remoteRecoveryQueueEntryId == current.queueEntryId
-        ) {
-            handlePlayerError()
-        } else {
-            ensureRemoteReadyAt(index, startPlaying = true)
-        }
+        ensureRemoteReadyAt(index, startPlaying = true)
         prefetchAround(index)
     }
 
@@ -1598,15 +1733,15 @@ class PlaybackRuntime internal constructor(
                     .indexOfFirst { it.queueEntryId == current.queueEntryId }
                     .takeIf { it >= 0 }
                     ?: live.indexOfFirst { it.mediaId == current.mediaId }.takeIf { it >= 0 }
-                    ?: (controller?.currentMediaItemIndex ?: lastMediaItemIndex).coerceIn(live.indices)
+                    ?: currentQueueIndex().coerceIn(live.indices)
             } else {
-                (controller?.currentMediaItemIndex ?: lastMediaItemIndex).coerceIn(live.indices)
+                currentQueueIndex().coerceIn(live.indices)
             }
         if (queueIndex !in live.indices) {
             playPlayableCollection(suggestions, fromRadio = true, rotate = false)
             return
         }
-        invalidatePlaybackWork(clearRejectedEntries = false)
+        invalidatePlaybackWork(clearRejectedEntries = false, cancelWindowAppend = true)
         val additions = suggestions.withFreshQueueEntryIds()
         _queue.value = live.subList(0, queueIndex + 1) + additions
         mutateMaterializedTimeline { player ->
@@ -1617,6 +1752,7 @@ class PlaybackRuntime internal constructor(
                     player.removeMediaItems(next, player.mediaItemCount)
                 }
                 player.addMediaItems(additions)
+                timelineSynchronizer.resetWindowBounds((queueIndex + 1) + additions.size)
             } else {
                 player.addMediaItems(additions)
             }
@@ -1715,10 +1851,15 @@ class PlaybackRuntime internal constructor(
         queueSelectionJob = null
     }
 
-    private fun invalidatePlaybackWork(clearRejectedEntries: Boolean = true) {
+    private fun invalidatePlaybackWork(
+        clearRejectedEntries: Boolean = true,
+        cancelWindowAppend: Boolean = true,
+    ) {
         playbackGeneration++
         streamRecoveryCoordinator.invalidatePlaybackWork(clearRejectedEntries)
-        timelineSynchronizer.cancelQueueAppend()
+        if (cancelWindowAppend) {
+            timelineSynchronizer.cancelQueueAppend()
+        }
         invalidateQueueSelection()
         sessionHydrator.cancelSeekPersistence()
     }

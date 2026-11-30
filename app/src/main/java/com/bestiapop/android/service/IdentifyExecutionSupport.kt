@@ -23,9 +23,14 @@ internal suspend fun settleIdentifyLifetime(
     runtime: ProcessIdentifyRuntime,
     backend: IdentifyExecutionBackend,
     autoResume: Boolean,
+    finishPlatformService: () -> Unit = {},
 ) {
-    runtime.settle(autoResume)
-    IdentifyExecutionLauncher.settleBackend(backend)
+    try {
+        runtime.settle(autoResume)
+        IdentifyExecutionLauncher.settleBackend(backend, finishPlatformService)
+    } finally {
+        IdentifyExecutionLauncher.markStopped(backend)
+    }
 }
 
 internal fun handleIdentifyJobStop(

@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 internal class PlaylistRepositoryOperator(
@@ -197,7 +199,7 @@ internal class PlaylistRepositoryOperator(
         withContext(Dispatchers.IO) {
             val allPending = musicDao.getPlaylistPendingTracks(playlistId)
             if (allPending.isEmpty()) return@withContext
-            val library = musicDao.getAllSongs()
+            val library = musicDao.getIdentitySongs()
             val index = TrackMatchKeys.buildLibraryIndex(library)
             val existingSongIds = musicDao.getPlaylistSongsOrdered(playlistId).mapTo(HashSet()) { it.id }
             val maxExistingPos = musicDao.getMaxPositionInPlaylist(playlistId) ?: -1
@@ -217,9 +219,9 @@ internal class PlaylistRepositoryOperator(
             }
             if (refsToAdd.isNotEmpty()) {
                 musicDao.addSongsToPlaylist(refsToAdd)
-                for (id in idsToDelete) {
-                    musicDao.deletePlaylistPendingTrackById(id)
-                }
+            }
+            for (id in idsToDelete) {
+                musicDao.deletePlaylistPendingTrackById(id)
             }
         }
 
@@ -240,13 +242,16 @@ internal class PlaylistRepositoryOperator(
                 }
             if (pendingWithoutArtwork.isEmpty()) return@withContext
 
+            val semaphore = Semaphore(4)
             coroutineScope {
                 pendingWithoutArtwork.forEach { track ->
                     launch {
-                        val artUrl = metadataSource.fetchTrackArtwork(track.toPendingTrack())
-                        if (!artUrl.isNullOrBlank()) {
-                            musicDao.updatePlaylistPendingTrackArtwork(track.id, artUrl)
-                            musicDao.updatePlaylistCoverIfEmpty(playlistId, artUrl)
+                        semaphore.withPermit {
+                            val artUrl = metadataSource.fetchTrackArtwork(track.toPendingTrack())
+                            if (!artUrl.isNullOrBlank()) {
+                                musicDao.updatePlaylistPendingTrackArtwork(track.id, artUrl)
+                                musicDao.updatePlaylistCoverIfEmpty(playlistId, artUrl)
+                            }
                         }
                     }
                 }

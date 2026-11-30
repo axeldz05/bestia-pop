@@ -282,6 +282,7 @@ class ListenBrainzIntegrationCoordinator(
                 items = matched.toPlayableItems(),
                 description = "Recomendaciones ListenBrainz CF",
                 coverUri = cover,
+                mergeMissingItems = true,
             )
         }
     }
@@ -299,6 +300,7 @@ class ListenBrainzIntegrationCoordinator(
                 description = "Recomendaciones ListenBrainz CF",
                 coverUri = cover,
                 allowEmpty = unmatched.isNotEmpty(),
+                mergeMissingItems = true,
             )
         }
     }

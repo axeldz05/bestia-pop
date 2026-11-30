@@ -89,4 +89,21 @@ class GoogleVideoRangeTest {
             ),
         )
     }
+
+    @Test
+    fun parseContentRangeStart_extractsOffsetOrNull() {
+        assertEquals(3L, GoogleVideoRange.parseContentRangeStart("bytes 3-7/8"))
+        assertEquals(0L, GoogleVideoRange.parseContentRangeStart("bytes 0-100/200"))
+        assertNull(GoogleVideoRange.parseContentRangeStart("bytes */200"))
+        assertNull(GoogleVideoRange.parseContentRangeStart(null))
+        assertNull(GoogleVideoRange.parseContentRangeStart("invalid"))
+    }
+
+    @Test
+    fun parseContentRangeTotal_extractsTotalBytesOrNull() {
+        assertEquals(120_500L, GoogleVideoRange.parseContentRangeTotal("bytes 0-120499/120500"))
+        assertNull(GoogleVideoRange.parseContentRangeTotal("bytes 0-100/*"))
+        assertNull(GoogleVideoRange.parseContentRangeTotal(null))
+        assertNull(GoogleVideoRange.parseContentRangeTotal("invalid"))
+    }
 }

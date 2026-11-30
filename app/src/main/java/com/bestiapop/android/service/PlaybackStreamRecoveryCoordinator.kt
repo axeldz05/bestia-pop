@@ -64,6 +64,9 @@ internal class PlaybackStreamRecoveryCoordinator(
     private val isPlayWhenReadyIntent: () -> Boolean,
     private val onSetPlayWhenReadyIntent: (Boolean) -> Unit,
     private val getController: () -> PlaybackControllerFacade?,
+    private val currentQueueIndex: () -> Int = { getController()?.currentMediaItemIndex ?: 0 },
+    private val toPlayerIndex: (Int) -> Int = { it },
+    private val reloadTimelineAt: (index: Int, positionMs: Long, startPlaying: Boolean) -> Unit = { _, _, _ -> },
     private val setLastMediaItemIndex: (Int) -> Unit,
     private val onEmitEvent: (String) -> Unit,
     private val onCancelPendingPlayIntent: () -> Unit,
@@ -148,8 +151,10 @@ internal class PlaybackStreamRecoveryCoordinator(
                 if (queued.resolved == null || queued.resolved.audioUrl.isBlank()) {
                     RecoveryAction.ResolveRemotePending(index)
                 } else {
-                    queued.resolved.clientName?.let { clientName ->
-                        YouTubeExtractor.reportClientHttpFailure(clientName, 403)
+                    if (shouldPenalizeClientForError(error)) {
+                        queued.resolved.clientName?.let { clientName ->
+                            YouTubeExtractor.reportClientHttpFailure(clientName, 403)
+                        }
                     }
                     val graceMs =
                         dependencies.playbackSettings.value.streamSkipGraceSeconds
@@ -248,6 +253,20 @@ internal class PlaybackStreamRecoveryCoordinator(
         )
     }
 
+    private fun shouldPenalizeClientForError(error: PlaybackException?): Boolean {
+        if (error == null) return false
+        return when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+            -> true
+
+            else -> false
+        }
+    }
+
     fun applyResolvedRemote(
         original: PlayableItem.Remote,
         resolved: PlayableItem.Remote,
@@ -258,18 +277,20 @@ internal class PlaybackStreamRecoveryCoordinator(
         live[index] = resolved
         onUpdateQueue(live)
         val player = getController()
+        val playerIndex = toPlayerIndex(index)
         val isCurrentPlaying =
             player != null &&
-                index == player.currentMediaItemIndex &&
+                playerIndex in 0 until player.mediaItemCount &&
+                playerIndex == player.currentMediaItemIndex &&
                 (player.isPlaying || player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY)
         val urlUnchanged =
             original.resolved?.audioUrl?.isNotBlank() == true &&
                 original.resolved?.audioUrl == resolved.resolved?.audioUrl
-        if (index < (player?.mediaItemCount ?: 0) && (!isCurrentPlaying || !urlUnchanged)) {
-            player?.replaceMediaItem(index, resolved)
+        if (player != null && playerIndex in 0 until player.mediaItemCount && (!isCurrentPlaying || !urlUnchanged)) {
+            player.replaceMediaItem(playerIndex, resolved)
         }
         if (getCurrentItem()?.queueEntryId == resolved.queueEntryId ||
-            index == player?.currentMediaItemIndex
+            (player != null && playerIndex >= 0 && playerIndex == player.currentMediaItemIndex)
         ) {
             onSetCurrentItem(
                 resolved,
@@ -282,8 +303,9 @@ internal class PlaybackStreamRecoveryCoordinator(
 
     fun handlePlayerError(error: PlaybackException? = null) {
         val player = getController() ?: return
-        val index = player.currentMediaItemIndex
-        val queued = getQueue().getOrNull(index)
+        val items = getQueue()
+        val index = currentQueueIndex().let { idx -> if (idx in items.indices) idx else player.currentMediaItemIndex }
+        val queued = items.getOrNull(index)
         val trackKind = TrackKind.from(queued)
         val errorCode = error?.errorCode
         val isSinkOrHardwareError =
@@ -359,7 +381,10 @@ internal class PlaybackStreamRecoveryCoordinator(
             if (targetIndex >= 0) {
                 liveQueue[targetIndex] = streamingRemote
                 onUpdateQueue(liveQueue)
-                player.replaceMediaItem(targetIndex, streamingRemote)
+                val playerIndex = toPlayerIndex(targetIndex)
+                if (playerIndex in 0 until player.mediaItemCount) {
+                    player.replaceMediaItem(playerIndex, streamingRemote)
+                }
                 resolvePlayableWithFallback(
                     startIndex = targetIndex,
                     triggerQueueEntryId = streamingRemote.queueEntryId,
@@ -421,11 +446,18 @@ internal class PlaybackStreamRecoveryCoordinator(
                         ) {
                             return@launch
                         }
-                        if (refreshed != null && applyResolvedRemote(remote, refreshed) >= 0) {
+                        val resolvedQueueIndex =
+                            if (refreshed != null) applyResolvedRemote(remote, refreshed) else -1
+                        if (resolvedQueueIndex >= 0) {
                             val resumePos = getPlaybackPositionMs().coerceAtLeast(0L)
-                            expectedController.seekTo(index, resumePos)
-                            expectedController.prepare()
-                            if (isPlayWhenReadyIntent()) expectedController.play()
+                            val playerIndex = toPlayerIndex(resolvedQueueIndex)
+                            if (playerIndex in 0 until expectedController.mediaItemCount) {
+                                expectedController.seekTo(playerIndex, resumePos)
+                                expectedController.prepare()
+                                if (isPlayWhenReadyIntent()) expectedController.play()
+                            } else {
+                                reloadTimelineAt(resolvedQueueIndex, resumePos, isPlayWhenReadyIntent())
+                            }
                             activeFailure = null
                             return@launch
                         }
@@ -456,7 +488,7 @@ internal class PlaybackStreamRecoveryCoordinator(
         message?.let(onEmitEvent)
         val items = getQueue()
         if (items.isEmpty()) return
-        val index = player.currentMediaItemIndex.coerceIn(items.indices)
+        val index = currentQueueIndex().coerceIn(items.indices)
         val failed = items[index]
         rejectedQueueEntries += failed.queueEntryId
         consecutiveUnplayableErrors++
@@ -605,7 +637,21 @@ internal class PlaybackStreamRecoveryCoordinator(
         }
         val slot = getQueue().indexOfFirst { it.queueEntryId == queueEntryId }
         if (slot < 0) return
-        val isCurrentItem = slot == expectedController.currentMediaItemIndex
+        val targetPos =
+            if (queueEntryId == triggerQueueEntryId && !expectedController.hasPlayerError) {
+                getPlaybackPositionMs().coerceAtLeast(0L)
+            } else {
+                0L
+            }
+        val playerSlot = toPlayerIndex(slot)
+        if (playerSlot < 0) {
+            if (!isPlayWhenReadyIntent()) return
+            reloadTimelineAt(slot, targetPos, true)
+            activeFailure = null
+            prefetchAround(slot)
+            return
+        }
+        val isCurrentItem = playerSlot == expectedController.currentMediaItemIndex
         val needsSeek =
             !isCurrentItem ||
                 expectedController.playbackState == Player.STATE_IDLE ||
@@ -614,8 +660,8 @@ internal class PlaybackStreamRecoveryCoordinator(
         if (needsSeek) {
             if (!isPlayWhenReadyIntent()) return
             setLastMediaItemIndex(slot)
-            onSetPlaybackPositionMs(0L)
-            expectedController.seekTo(slot, 0L)
+            onSetPlaybackPositionMs(targetPos)
+            expectedController.seekTo(playerSlot, targetPos)
         }
         ensurePrepared()
         if (isPlayWhenReadyIntent() && getController() === expectedController) {

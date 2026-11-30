@@ -12,6 +12,7 @@ import com.bestiapop.android.data.model.TrackIdentity
 import com.bestiapop.android.data.model.isLocalArtworkUri
 import com.bestiapop.android.data.network.YouTubeExtractResult
 import com.bestiapop.android.data.network.YouTubeStreamResult
+import com.bestiapop.android.data.stream.BestiaPopMediaCache
 import com.bestiapop.android.data.stream.StreamResolver
 import com.bestiapop.android.testutil.MediumTest
 import com.bestiapop.android.testutil.MockWebServerRule
@@ -604,6 +605,184 @@ class MusicRepositoryDownloadIntegrationTest {
             repository.downloadAndSaveOnlineTrack(requested)
 
             assertEquals("Creep", queriedTitleOrAlbum)
+        }
+
+    @Test
+    fun cachedPrefixFromDifferentItag_isNotSplicedIntoDownload() =
+        runTest {
+            val oldStreamUrl = "https://rr1.googlevideo.com/videoplayback?itag=140&clen=10"
+            val newStreamUrl = server.url("/videoplayback?itag=251&clen=12").toString()
+            val oldBytes = "OLD_ITAG14".toByteArray()
+            val newBytes = "NEW_ITAG_251".toByteArray()
+            BestiaPopMediaCache.writeChunkToCache(
+                context = context,
+                videoId = "shared-vid-cache-test",
+                position = 0L,
+                bytes = oldBytes,
+                offset = 0,
+                length = oldBytes.size,
+                streamUrl = oldStreamUrl,
+            )
+
+            server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(newBytes)))
+            val customResolver =
+                StreamResolver(
+                    extract = {
+                        YouTubeExtractResult.Success(
+                            YouTubeStreamResult(
+                                identity = TrackIdentity(title = ""),
+                                videoId = "shared-vid-cache-test",
+                                audioUrl = newStreamUrl,
+                                userAgent = "BestiaPop-Test",
+                            ),
+                        )
+                    },
+                )
+            val repository = repository(customResolver)
+
+            val saved = repository.downloadAndSaveOnlineTrack(track(title = "Variant Isolation"))
+
+            assertArrayEquals(newBytes, java.io.File(saved.uriString).readBytes())
+        }
+
+    @Test
+    fun partialRetry_mismatchedContentRangeStart_discardsAndRetriesFromZero() =
+        runTest {
+            val stalePrefix = byteArrayOf(1, 2, 3)
+            val complete = "clean-full-audio".toByteArray()
+            server.enqueue(truncatedResponse(stalePrefix, declaredLength = complete.size.toLong()))
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("Content-Range", "bytes 99-110/200")
+                    .setBody("wrong-offset"),
+            )
+            server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(complete)))
+            val repository = repository(resolver(server.url("/mismatch-range.m4a").toString()))
+
+            val saved = repository.downloadAndSaveOnlineTrack(track(title = "Range Mismatch"))
+
+            assertArrayEquals(complete, java.io.File(saved.uriString).readBytes())
+            assertEquals(null, server.takeRequest().getHeader("Range"))
+            assertEquals("bytes=3-", server.takeRequest().getHeader("Range"))
+            assertEquals(null, server.takeRequest().getHeader("Range"))
+        }
+
+    @Test
+    fun htmlErrorResponse_isRejectedWithoutSavingCorruptAudio() =
+        runTest {
+            repeat(5) {
+                server.enqueue(
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "text/html; charset=utf-8")
+                        .setBody("<html><body>Error page</body></html>"),
+                )
+            }
+            val repository = repository(resolver(server.url("/html-error.m4a").toString()))
+
+            expectFailure {
+                repository.downloadAndSaveOnlineTrack(track(title = "Html Error"))
+            }
+
+            assertTrue(database.musicDao.getAllSongs().isEmpty())
+            assertTrue(
+                files.root
+                    .listFiles()
+                    .orEmpty()
+                    .isEmpty(),
+            )
+        }
+
+    @Test
+    fun shortTrackUnder200Kb_withValidContentRangeTotal_succeedsWithoutFalseIncompleteError() =
+        runTest {
+            val shortAudio = ByteArray(80 * 1024) { 3 }
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("Content-Range", "bytes 0-${shortAudio.size - 1}/${shortAudio.size}")
+                    .setHeader("Content-Length", "-1")
+                    .setBody(Buffer().write(shortAudio)),
+            )
+            val repository = repository(resolver(server.url("/short-interlude.m4a").toString()))
+
+            val saved = repository.downloadAndSaveOnlineTrack(track(title = "Short Interlude"))
+
+            assertTrue(java.io.File(saved.uriString).exists())
+            assertEquals(shortAudio.size.toLong(), java.io.File(saved.uriString).length())
+        }
+
+    @Test
+    fun forbiddenRetry_switchesFormatToWebm_andPublishesWebmExtensionInsteadOfM4a() =
+        runTest {
+            val webmPayload = ByteArray(256 * 1024) { 9 }
+            server.enqueue(MockResponse().setResponseCode(403))
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Length", webmPayload.size)
+                    .setBody(Buffer().write(webmPayload)),
+            )
+            val repository =
+                repository(
+                    resolver(
+                        listOf(
+                            server.url("/expired-audio?mime=audio%2Fmp4").toString(),
+                            server.url("/fresh-audio?mime=audio%2Fwebm").toString(),
+                        ),
+                    ),
+                )
+
+            val saved = repository.downloadAndSaveOnlineTrack(track(title = "Format Switch"))
+
+            assertTrue("Expected .webm file, got ${saved.uriString}", saved.uriString.endsWith(".webm"))
+            assertTrue(java.io.File(saved.uriString).exists())
+        }
+
+    @Test
+    fun overwrite_whenExistingIsMediaStoreInBestiaPopAndSavedHasSameBasename_preservesPublishedFile() =
+        runTest {
+            val freshPayload = ByteArray(256 * 1024) { 11 }
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Length", freshPayload.size)
+                    .setBody(Buffer().write(freshPayload)),
+            )
+            val managedDir = java.io.File(files.root, "Music/BestiaPop").apply { mkdirs() }
+            val managedStore = TemporaryRepositoryFileStore(managedDir)
+            val existingId =
+                database.musicDao.insertSong(
+                    com.bestiapop.android.data.model.Song(
+                        uriString = "content://media/external/audio/media/42",
+                        title = "Same Target",
+                        artist = "Artist",
+                        album = "Studio Album",
+                        durationMs = 210_000L,
+                        folderPath = "/storage/emulated/0/Music/BestiaPop/Artist_Same Target.m4a",
+                    ),
+                )
+            val repository =
+                MusicRepository(
+                    context = context,
+                    database = database.database,
+                    streamResolver = resolver(server.url("/same-target.m4a").toString()),
+                    audioStore = managedStore,
+                    metadataSource = NoNetworkRepositoryMetadata,
+                    downloadRetryDelay = {},
+                )
+
+            val updated =
+                repository.downloadAndSaveOnlineTrack(
+                    track(title = "Same Target"),
+                    conflictPolicy =
+                        com.bestiapop.android.data.model.DownloadConflictPolicy
+                            .Overwrite(existingId),
+                )
+
+            val savedFile = java.io.File(updated.uriString)
+            assertTrue("Overwritten file must stay intact on disk", savedFile.isFile && savedFile.length() == freshPayload.size.toLong())
         }
 
     private fun repository(

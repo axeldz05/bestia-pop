@@ -28,9 +28,14 @@ internal suspend fun settleOnlineDownloadLifetime(
     runtime: ProcessDownloadRuntime,
     backend: OnlineDownloadBackend,
     autoResume: Boolean,
+    finishPlatformService: () -> Unit = {},
 ) {
-    runtime.settleLane(backend.lane, autoResume)
-    OnlineDownloadServiceLauncher.settleBackend(backend)
+    try {
+        runtime.settleLane(backend.lane, autoResume)
+        OnlineDownloadServiceLauncher.settleBackend(backend, finishPlatformService)
+    } finally {
+        OnlineDownloadServiceLauncher.markStopped(backend)
+    }
 }
 
 internal fun handleOnlineDownloadJobStop(

@@ -120,4 +120,68 @@ class PlaylistUrlParserTest {
         val parsed = PlaylistUrlParser.parse(url)
         assertTrue(parsed is ParsedLinkTarget.Unsupported)
     }
+
+    @Test
+    fun parse_youtubeAutoMixOnWatchUrl_treatsAsSingleTrack() {
+        val url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ"
+        val parsed = PlaylistUrlParser.parse(url)
+        assertTrue("Expected Track for RD mix on watch URL, got $parsed", parsed is ParsedLinkTarget.Track)
+        assertEquals(PlaylistPlatform.YOUTUBE, (parsed as ParsedLinkTarget.Track).platform)
+    }
+
+    @Test
+    fun parse_youtubeExplicitPlaylistWithRd_orWatchWithPl_treatsAsPlaylist() {
+        val explicitRd = PlaylistUrlParser.parse("https://www.youtube.com/playlist?list=RDCLAK5uy_n9Fbdw7e6ap-98_A-8JYBmPv64v-Uaq1g")
+        val watchWithPl = PlaylistUrlParser.parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLMC9KNkIncKtPzgY-5rmhvj7fax8fdxoj")
+        assertTrue(explicitRd is ParsedLinkTarget.Playlist)
+        assertTrue(watchWithPl is ParsedLinkTarget.Playlist)
+    }
+
+    @Test
+    fun parse_youtubeShortsAndLive_detectTrack() {
+        val shorts = PlaylistUrlParser.parse("https://www.youtube.com/shorts/dQw4w9WgXcQ")
+        val live = PlaylistUrlParser.parse("https://www.youtube.com/live/dQw4w9WgXcQ")
+        assertTrue(shorts is ParsedLinkTarget.Track)
+        assertTrue(live is ParsedLinkTarget.Track)
+        assertEquals("dQw4w9WgXcQ", YouTubeExtractor.extractYouTubeId("https://www.youtube.com/shorts/dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", YouTubeExtractor.extractYouTubeId("https://www.youtube.com/live/dQw4w9WgXcQ"))
+    }
+
+    @Test
+    fun isKnownShortLink_recognizesDeezerAndSpotifyShortDomains() {
+        assertTrue(PlaylistUrlParser.isKnownShortLink("https://link.deezer.com/s/31AbCdEf"))
+        assertTrue(PlaylistUrlParser.isKnownShortLink("https://spotify.app.link/abc"))
+        assertTrue(PlaylistUrlParser.isKnownShortLink("https://spotify.link/abc"))
+        assertTrue(!PlaylistUrlParser.isKnownShortLink("http://spotify.link/abc"))
+        assertTrue(!PlaylistUrlParser.isKnownShortLink("https://evil.com/spotify.link"))
+        assertTrue(PlaylistUrlParser.parse("http://example.com/audio/song.mp3") is ParsedLinkTarget.Unsupported)
+        assertTrue(PlaylistUrlParser.parse("https://evil.com/watch?v=dQw4w9WgXcQ&youtube.com") is ParsedLinkTarget.Unsupported)
+    }
+
+    @Test
+    fun directAudioTrackIdentity_and_buildLinkCatalogTrack_preserveDirectUrlAndHints() {
+        val identity = PlaylistUrlParser.directAudioTrackIdentity("https://example.com/audio/Artist%20-%20Song.mp3")
+        assertTrue(identity.artist.isNotBlank())
+        assertTrue(identity.title.isNotBlank())
+
+        val directTrack =
+            PlaylistUrlParser.buildLinkCatalogTrack(
+                identity = PlaylistUrlParser.directAudioTrackIdentity("https://example.com/audio/test.mp3"),
+                platform = null,
+                sourceUrl = "https://example.com/audio/test.mp3",
+            )
+        assertEquals("https://example.com/audio/test.mp3", directTrack.audioUrl)
+
+        val spotifyTrack =
+            PlaylistUrlParser.buildLinkCatalogTrack(
+                identity =
+                    com.bestiapop.android.data.model.TrackIdentity(
+                        title = "One More Time",
+                        artist = "Daft Punk",
+                    ),
+                platform = PlaylistPlatform.SPOTIFY,
+                sourceUrl = "https://open.spotify.com/track/123",
+            )
+        assertEquals("Daft Punk One More Time", spotifyTrack.audioUrl)
+    }
 }

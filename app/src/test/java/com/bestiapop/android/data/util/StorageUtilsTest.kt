@@ -67,4 +67,21 @@ class StorageUtilsTest {
             destFile.delete()
         }
     }
+
+    @Test
+    fun prepareWrite_emptyStagingThrowsWithoutPublishing() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pending = StorageUtils.prepareWrite(context, "empty_should_fail.m4a")
+        pending.stagingFile.writeBytes(ByteArray(0))
+
+        var threw = false
+        try {
+            pending.publish()
+        } catch (_: java.io.IOException) {
+            threw = true
+        }
+        assertTrue(threw)
+        assertFalse(pending.stagingFile.exists())
+        assertFalse(File(StorageUtils.publicBestiaPopDir(), "empty_should_fail.m4a").exists())
+    }
 }

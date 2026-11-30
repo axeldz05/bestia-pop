@@ -608,6 +608,11 @@ class MusicRepository private constructor(
                 }
 
                 if (!audioStore.hasPhysicalFile(song.uriString, song.folderPath)) {
+                    if (song.uriString.startsWith("content://", ignoreCase = true) &&
+                        audioStore.isAccessPermissionDenied(song.uriString, song.folderPath)
+                    ) {
+                        continue
+                    }
                     batch.add(song)
                     toDelete.add(song)
                     if (batch.size >= PRUNE_BATCH_SIZE) {
@@ -661,16 +666,17 @@ class MusicRepository private constructor(
         identityCache.invalidate()
     }
 
-    override suspend fun deleteSongsFromDevice(songs: List<Song>) =
+    override suspend fun deleteSongsFromDevice(songs: List<Song>) {
+        deleteSongsFromDeviceConfirmable(songs)
+    }
+
+    override suspend fun deleteSongsFromDeviceConfirmable(songs: List<Song>): com.bestiapop.android.domain.repository.DeviceDeleteOutcome =
         withContext(Dispatchers.IO) {
-            songs.forEach { song ->
-                try {
-                    audioStore.delete(audioStore.canonicalize(song.uriString, song.folderPath))
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
+            val outcome = audioStore.deleteUserConfirmed(songs)
+            if (outcome.deletedSongs.isNotEmpty()) {
+                deleteSongRows(outcome.deletedSongs)
             }
-            deleteSongRows(songs)
+            outcome
         }
 
     override suspend fun updateSongDuration(
@@ -703,7 +709,11 @@ class MusicRepository private constructor(
             if (!item.youtubeQueryOrId.isNullOrBlank()) {
                 "remote://yt/${item.youtubeQueryOrId}"
             } else {
-                val hash = "${item.artist.trim().lowercase()}-${item.title.trim().lowercase()}".hashCode().toUInt().toString(16)
+                val hash =
+                    com.bestiapop.android.data.util.sha256Hex(
+                        "${item.artist.trim().lowercase()}-${item.title.trim().lowercase()}",
+                        24,
+                    )
                 "remote://stream/$hash"
             }
 

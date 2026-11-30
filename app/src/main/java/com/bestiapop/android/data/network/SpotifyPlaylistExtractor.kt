@@ -88,8 +88,8 @@ object SpotifyPlaylistExtractor {
                         TrackIdentity(
                             title = trackTitle,
                             artist = trackArtist,
-                            album = title,
-                            artworkUri = coverUrl,
+                            album = "",
+                            artworkUri = extractCoverUrl(trackObj),
                             durationMs = durationMs,
                             trackNumber = i + 1,
                         ),

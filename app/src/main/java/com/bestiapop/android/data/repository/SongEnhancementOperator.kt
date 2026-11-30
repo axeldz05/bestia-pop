@@ -138,7 +138,13 @@ internal class SongEnhancementOperator(
 
         if (!SongPathNormalizer.hasUsableArtwork(artUrl)) {
             val ref = audioStore.canonicalize(persisted.uriString, persisted.folderPath)
-            val embedded = libraryScanOperator.extractAndSaveEmbeddedArtwork(ref.uriString, "${persisted.artist}_$albumName")
+            val artworkIdentifier =
+                if (IdentifyRanking.isGenericAlbum(albumName) || IdentifyRanking.isPlaceholderArtist(persisted.artist)) {
+                    "song_${persisted.uriString}"
+                } else {
+                    "${persisted.artist}_$albumName"
+                }
+            val embedded = libraryScanOperator.extractAndSaveEmbeddedArtwork(ref.uriString, artworkIdentifier)
             if (!embedded.isNullOrEmpty()) {
                 artUrl = embedded
             } else if (!IdentifyRanking.isPlaceholderArtist(persisted.artist)) {
@@ -184,7 +190,7 @@ internal class SongEnhancementOperator(
         var durationMs: Long? = null
         if (!hasDuration) {
             val ref = audioStore.canonicalize(persisted.uriString, persisted.folderPath)
-            var calculatedDur = calculateAudioDurationMs(ref.uriString)
+            var calculatedDur = calculateAudioDurationMs(ref.uriString, ref.folderPath)
             if (calculatedDur <= 0 && !IdentifyRanking.isPlaceholderArtist(persisted.artist)) {
                 calculatedDur = metadataSource.fetchTrackDurationMs(persisted.artist, persisted.title)
             }
@@ -204,44 +210,50 @@ internal class SongEnhancementOperator(
         )
     }
 
-    fun calculateAudioDurationMs(audioPathOrUri: String): Long {
-        val ref = audioStore.canonicalize(audioPathOrUri)
+    fun calculateAudioDurationMs(
+        audioPathOrUri: String,
+        folderPath: String = "",
+    ): Long {
+        val ref = audioStore.canonicalize(audioPathOrUri, folderPath)
 
+        val retriever = MediaMetadataRetriever()
         try {
-            val retriever = MediaMetadataRetriever()
             audioStore.applyDataSource(retriever, ref)
             val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-            retriever.release()
             val dur = durStr?.toLongOrNull() ?: 0L
             if (dur > 0) return dur
         } catch (_: Exception) {
+        } finally {
+            runCatching { retriever.release() }
         }
 
+        val extractor = MediaExtractor()
         try {
-            val extractor = MediaExtractor()
             audioStore.applyDataSource(extractor, ref)
             for (i in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME)
                 if (mime?.startsWith("audio/") == true && format.containsKey(MediaFormat.KEY_DURATION)) {
                     val durationUs = format.getLong(MediaFormat.KEY_DURATION)
-                    extractor.release()
                     val durMs = durationUs / 1000L
                     if (durMs > 0) return durMs
                     break
                 }
             }
-            extractor.release()
         } catch (_: Exception) {
+        } finally {
+            runCatching { extractor.release() }
         }
 
+        val player = MediaPlayer()
         try {
-            val player = MediaPlayer()
             audioStore.applyDataSource(player, ref)
+            player.prepare()
             val dur = player.duration.toLong()
-            player.release()
             if (dur > 0) return dur
         } catch (_: Exception) {
+        } finally {
+            runCatching { player.release() }
         }
 
         return 0L

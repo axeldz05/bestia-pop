@@ -23,15 +23,15 @@ class GitHubReleaseParserTest {
                   "assets": [
                     {
                       "name": "notes.txt",
-                      "browser_download_url": "https://example.com/notes.txt"
+                      "browser_download_url": "https://github.com/o/r/releases/download/v1.0-beta.5/notes.txt"
                     },
                     {
                       "name": "other.apk",
-                      "browser_download_url": "https://example.com/other.apk"
+                      "browser_download_url": "https://github.com/o/r/releases/download/v1.0-beta.5/other.apk"
                     },
                     {
                       "name": "BestiaPop-1.0-beta.5.apk",
-                      "browser_download_url": "https://example.com/BestiaPop-1.0-beta.5.apk"
+                      "browser_download_url": "https://github.com/o/r/releases/download/v1.0-beta.5/BestiaPop-1.0-beta.5.apk"
                     }
                   ]
                 }
@@ -41,7 +41,7 @@ class GitHubReleaseParserTest {
         assertEquals(6, parsed.versionCode)
         assertEquals("1.0-beta.5", parsed.versionName)
         assertEquals("v1.0-beta.5", parsed.tag)
-        assertEquals("https://example.com/BestiaPop-1.0-beta.5.apk", parsed.apkUrl)
+        assertEquals("https://github.com/o/r/releases/download/v1.0-beta.5/BestiaPop-1.0-beta.5.apk", parsed.apkUrl)
         assertEquals("BestiaPop 1.0-beta.5\n\nFixes", parsed.notes)
         assertEquals("https://github.com/o/r/releases/tag/v1.0-beta.5", parsed.htmlUrl)
         assertEquals(1786371795000L, parsed.publishedAtMs)
@@ -59,14 +59,14 @@ class GitHubReleaseParserTest {
                   "assets": [
                     {
                       "name": "app-release.apk",
-                      "browser_download_url": "https://example.com/app-release.apk"
+                      "browser_download_url": "https://objects.githubusercontent.com/app-release.apk"
                     }
                   ]
                 }
                 """.trimIndent(),
             )!!
 
-        assertEquals("https://example.com/app-release.apk", parsed.apkUrl)
+        assertEquals("https://objects.githubusercontent.com/app-release.apk", parsed.apkUrl)
         assertEquals(10, parsed.versionCode)
         assertEquals("2.0", parsed.versionName)
         assertNull(parsed.notes)
@@ -104,7 +104,7 @@ class GitHubReleaseParserTest {
                     "assets": [
                       {
                         "name": "BestiaPop-1.2.apk",
-                        "browser_download_url": "https://example.com/BestiaPop-1.2.apk"
+                        "browser_download_url": "https://github.com/o/r/releases/download/v1.2/BestiaPop-1.2.apk"
                       }
                     ]
                   },
@@ -145,5 +145,31 @@ class GitHubReleaseParserTest {
             GitHubReleaseParser.stripVersionCodeLine("BestiaPop 1.0\n\nversionCode: 6\n\nFixes"),
         )
         assertEquals("", GitHubReleaseParser.stripVersionCodeLine("versionCode: 10"))
+    }
+
+    @Test
+    fun parseRelease_rejectsUntrustedOrCleartextApkUrls() {
+        val parsed =
+            parse(
+                """
+                {
+                  "tag_name": "v1.5",
+                  "body": "versionCode: 15",
+                  "assets": [
+                    {
+                      "name": "BestiaPop-http.apk",
+                      "browser_download_url": "http://github.com/o/r/releases/download/v1.5/BestiaPop.apk"
+                    },
+                    {
+                      "name": "BestiaPop-evil.apk",
+                      "browser_download_url": "https://evil.example/BestiaPop.apk"
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            )!!
+
+        assertNull(parsed.apkUrl)
+        assertFalse(parsed.isInstallable)
     }
 }

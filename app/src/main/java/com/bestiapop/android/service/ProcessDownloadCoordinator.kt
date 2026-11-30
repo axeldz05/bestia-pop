@@ -11,6 +11,7 @@ import com.bestiapop.android.data.model.matchesLane
 import com.bestiapop.android.data.network.ConnectivityObserver
 import com.bestiapop.android.data.preferences.ActiveDownloadsStore
 import com.bestiapop.android.data.preferences.DownloadPreferencesRepository
+import com.bestiapop.android.data.util.MusicFileStore
 import com.bestiapop.android.data.util.SongPathNormalizer
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import kotlinx.coroutines.CompletableDeferred
@@ -557,6 +558,7 @@ internal class ProcessDownloadCoordinator(
                 scope = scope,
                 persistence = ActiveDownloadsStorePersistence(ActiveDownloadsStore(context)),
                 onDownloadCompleted = { song ->
+                    val store = MusicFileStore(context)
                     val bytes =
                         runCatching {
                             SongPathNormalizer
@@ -564,6 +566,9 @@ internal class ProcessDownloadCoordinator(
                                 ?.let { java.io.File(it) }
                                 ?.takeIf { it.isFile }
                                 ?.length()
+                                ?: store
+                                    .openRead(store.canonicalize(song.uriString, song.folderPath))
+                                    ?.use { pfd -> pfd.statSize.takeIf { it > 0L } }
                         }.getOrNull() ?: 0L
                     preferences.addDownloadedBytes(
                         byteCount = bytes,

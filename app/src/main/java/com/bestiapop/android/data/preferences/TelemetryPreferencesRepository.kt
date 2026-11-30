@@ -36,9 +36,10 @@ class TelemetryPreferencesRepository(
     suspend fun setTelemetryEnabled(enabled: Boolean) {
         context.telemetryDataStore.put(Keys.TELEMETRY_ENABLED, enabled)
         syncPrefs.edit { putBoolean(KEY_TELEMETRY_ENABLED, enabled) }
-        CrashReporter.isEnabled = enabled
+        val permitted = enabled && !NetworkPreferencesRepository.isOfflineModeSync(context)
+        CrashReporter.isEnabled = permitted
         runCatching {
-            FirebaseCrashlytics.getInstance().setCrashlyticsCollectionEnabled(enabled && !BuildConfig.DEBUG)
+            FirebaseCrashlytics.getInstance().setCrashlyticsCollectionEnabled(permitted && !BuildConfig.DEBUG)
         }
     }
 

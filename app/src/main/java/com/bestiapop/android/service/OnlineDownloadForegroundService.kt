@@ -58,8 +58,10 @@ class OnlineDownloadForegroundService : Service() {
                     runtime = app.processDownloadRuntime,
                     backend = OnlineDownloadBackend.FOREGROUND_SERVICE,
                     autoResume = app.shouldAutoResumeDownloads,
+                    finishPlatformService = {
+                        stopDownloadService(startId)
+                    },
                 )
-                stopDownloadService(startId)
             }
         return START_REDELIVER_INTENT
     }
@@ -118,7 +120,15 @@ class OnlineDownloadForegroundService : Service() {
 
     private fun stopDownloadService(startId: Int = latestStartId) {
         if (!stopSelfResult(startId)) return
+        releaseWakeLock()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { lock ->
+            if (lock.isHeld) lock.release()
+        }
+        wakeLock = null
     }
 
     private fun forceStopDownloadService(startId: Int) {
@@ -126,11 +136,12 @@ class OnlineDownloadForegroundService : Service() {
             OnlineDownloadBackend.FOREGROUND_SERVICE,
             false,
         )
+        releaseWakeLock()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
     }
 
     private companion object {
-        const val MAX_WAKE_LOCK_MS = 6L * 60L * 60L * 1000L
+        const val MAX_WAKE_LOCK_MS = 30L * 60L * 1000L
     }
 }

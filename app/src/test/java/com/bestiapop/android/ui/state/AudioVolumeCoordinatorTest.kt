@@ -10,6 +10,7 @@ import com.bestiapop.android.testutil.MediumTest
 import com.bestiapop.android.testutil.TemporaryPreferencesDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -171,5 +172,148 @@ class AudioVolumeCoordinatorTest {
             assertEquals(1.2f, coordinator.volumeLevel.value, 0.01f)
             assertTrue(coordinator.consumeVolumeDownUpAction())
             assertFalse(coordinator.consumeVolumeDownUpAction())
+        }
+
+    @Test
+    fun handleVolumeUp_whenSystemVolumeBelowMaxAndBoostPositive_preservesBoostWithoutDrop() =
+        runTest {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(2)
+            val lowVol = (maxVol / 2).coerceAtLeast(1).coerceAtMost(maxVol - 1)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, lowVol, 0)
+
+            val storage = TemporaryPreferencesDataStore(context, "audio-volume-test-9")
+            val preferences = PlaybackPreferencesRepository(storage.dataStore)
+            preferences.setVolumeBoostEnabled(true)
+            preferences.setVolumeBoostAmount(0.5f)
+
+            val coordinator =
+                AudioVolumeCoordinator(
+                    audioManager = audioManager,
+                    playbackPreferences = preferences,
+                    scope = CoroutineScope(Dispatchers.Unconfined),
+                    isBoostPrefEnabled = { true },
+                    getPlaybackSettings = { PlaybackSettings(volumeBoostEnabled = true, volumeBoostAmount = 0.5f) },
+                )
+
+            val handled = coordinator.handleVolumeUp()
+            assertFalse(handled)
+            assertFalse(coordinator.consumeVolumeUpAction())
+            assertEquals(0.5f, preferences.settingsFlow.first().volumeBoostAmount, 0.01f)
+        }
+
+    @Test
+    fun handleVolumeDown_whenReachingZeroBoostBelowMax_dropsLevelToDeviceVolumeRatio() =
+        runTest {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(2)
+            val halfVol = (maxVol / 2).coerceAtLeast(1).coerceAtMost(maxVol - 1)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, halfVol, 0)
+
+            val storage = TemporaryPreferencesDataStore(context, "audio-volume-test-10")
+            val preferences = PlaybackPreferencesRepository(storage.dataStore)
+
+            val coordinator =
+                AudioVolumeCoordinator(
+                    audioManager = audioManager,
+                    playbackPreferences = preferences,
+                    scope = CoroutineScope(Dispatchers.Unconfined),
+                    isBoostPrefEnabled = { true },
+                    getPlaybackSettings = { PlaybackSettings(volumeBoostEnabled = true, volumeBoostAmount = 0.1f) },
+                )
+
+            val firstHandled = coordinator.handleVolumeDown()
+            assertTrue(firstHandled)
+            assertEquals(halfVol.toFloat() / maxVol.toFloat(), coordinator.volumeLevel.value, 0.02f)
+
+            val secondHandled = coordinator.handleVolumeDown()
+            assertFalse(secondHandled)
+        }
+
+    @Test
+    fun refreshDeviceVolume_updatesVolumeLevelAfterExternalChange() =
+        runTest {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(2)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxVol, 0)
+
+            val storage = TemporaryPreferencesDataStore(context, "audio-volume-test-11")
+            val preferences = PlaybackPreferencesRepository(storage.dataStore)
+
+            val coordinator =
+                AudioVolumeCoordinator(
+                    audioManager = audioManager,
+                    playbackPreferences = preferences,
+                    scope = CoroutineScope(Dispatchers.Unconfined),
+                    isBoostPrefEnabled = { false },
+                    getPlaybackSettings = { PlaybackSettings(volumeBoostEnabled = false, volumeBoostAmount = 0f) },
+                )
+            assertEquals(1.0f, coordinator.volumeLevel.value, 0.01f)
+
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 1, 0)
+            coordinator.refreshDeviceVolume()
+            assertEquals(1f / maxVol.toFloat(), coordinator.volumeLevel.value, 0.01f)
+        }
+
+    @Test
+    fun refreshDeviceVolume_syncsDownWhenSystemVolumeDropsDuringActiveBoost() =
+        runTest {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(2)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxVol, 0)
+
+            val storage = TemporaryPreferencesDataStore(context, "audio-volume-test-12")
+            val preferences = PlaybackPreferencesRepository(storage.dataStore)
+
+            val coordinator =
+                AudioVolumeCoordinator(
+                    audioManager = audioManager,
+                    playbackPreferences = preferences,
+                    scope = CoroutineScope(Dispatchers.Unconfined),
+                    isBoostPrefEnabled = { true },
+                    getPlaybackSettings = { PlaybackSettings(volumeBoostEnabled = true, volumeBoostAmount = 0.5f) },
+                )
+            coordinator.restoreVolumeBoost(PlaybackSettings(volumeBoostEnabled = true, volumeBoostAmount = 0.5f))
+            assertEquals(1.5f, coordinator.volumeLevel.value, 0.01f)
+
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 1, 0)
+            coordinator.refreshDeviceVolume()
+            assertEquals(1f / maxVol.toFloat(), coordinator.volumeLevel.value, 0.01f)
+            assertFalse(coordinator.isVolumeBoostActive())
+        }
+
+    @Test
+    fun setVolumeBoostEnabled_whenHardwareBelowMax_doesNotOverstateVolumeLevel() =
+        runTest {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(2)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 1, 0)
+
+            val storage = TemporaryPreferencesDataStore(context, "audio-volume-test-13")
+            val preferences = PlaybackPreferencesRepository(storage.dataStore)
+            var boostPref = false
+
+            val coordinator =
+                AudioVolumeCoordinator(
+                    audioManager = audioManager,
+                    playbackPreferences = preferences,
+                    scope = CoroutineScope(Dispatchers.Unconfined),
+                    isBoostPrefEnabled = { boostPref },
+                    getPlaybackSettings = { PlaybackSettings(volumeBoostEnabled = boostPref, volumeBoostAmount = 0f) },
+                )
+
+            boostPref = true
+            coordinator.setVolumeBoostEnabled(true)
+            assertEquals(1f / maxVol.toFloat(), coordinator.volumeLevel.value, 0.01f)
+
+            boostPref = false
+            coordinator.setVolumeBoostEnabled(false)
+            assertEquals(1f / maxVol.toFloat(), coordinator.volumeLevel.value, 0.01f)
+            assertFalse(coordinator.isVolumeBoostActive())
         }
 }

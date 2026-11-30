@@ -151,8 +151,11 @@ internal class LibraryScanOperator(
                 SongPathNormalizer
                     .toAbsolutePath(treeUri.toString())
                     ?.let(::File)
-                    ?.takeIf { it.isDirectory }
-            val diskFiles = mappedDir?.let { collectAudioFilesOrNull(it, onFound) }
+                    ?.takeIf { it.isDirectory && it.canRead() }
+            val diskFiles =
+                mappedDir
+                    ?.let { collectAudioFilesOrNull(it, onFound) }
+                    ?.takeIf { files -> files.isNotEmpty() && files.all { it.canRead() } }
             val sources =
                 if (diskFiles != null) {
                     diskFiles.map { IndexSource.fromFile(it, useCanonicalPathForMetadata = true) }
@@ -215,8 +218,16 @@ internal class LibraryScanOperator(
         return try {
             val artDir = File(context.filesDir, "album_art")
             if (!artDir.exists()) artDir.mkdirs()
-            val artFile = File(artDir, "art_${identifier.hashCode()}.jpg")
-            artFile.outputStream().use { out -> out.write(pictureBytes) }
+            val hash =
+                com.bestiapop.android.data.util
+                    .sha256Hex(identifier, 24)
+            val artFile = File(artDir, "art_$hash.jpg")
+            val tempFile = File(artDir, "art_${hash}_tmp.jpg")
+            tempFile.outputStream().use { out -> out.write(pictureBytes) }
+            if (!tempFile.renameTo(artFile)) {
+                tempFile.copyTo(artFile, overwrite = true)
+                tempFile.delete()
+            }
             artFile.toURI().toString()
         } catch (_: Exception) {
             null
@@ -471,21 +482,7 @@ internal class LibraryScanOperator(
             if (!shortOk) return false
         }
 
-        val pathLower = filePath.lowercase()
-        val excludedFolders =
-            listOf(
-                "whatsapp",
-                "telegram",
-                "notifications",
-                "ringtones",
-                "alarms",
-                "voice recorder",
-                "callrecord",
-                "recorder",
-                "voice_notes",
-                "cache",
-            )
-        if (excludedFolders.any { pathLower.contains(it) }) return false
+        if (isExcludedFolderPath(filePath)) return false
 
         val fileLower = fileName.lowercase()
         if (fileLower.startsWith("aud-") || fileLower.startsWith("ptt-") || fileLower.startsWith("rec_")) {
@@ -493,6 +490,35 @@ internal class LibraryScanOperator(
         }
 
         return true
+    }
+
+    internal fun isExcludedFolderPath(filePath: String): Boolean {
+        val normalized = (SongPathNormalizer.toAbsolutePath(filePath) ?: filePath).replace('\\', '/')
+        val dirPath = normalized.substringBeforeLast('/', "")
+        if (dirPath.isBlank()) return false
+        val exactExcludedSegments =
+            setOf(
+                "notifications",
+                "ringtones",
+                "alarms",
+                "voice recorder",
+                "voice_notes",
+                "callrecord",
+                "recorder",
+                "sound_recorder",
+                "cache",
+                ".cache",
+            )
+        val substringExcludedSegments = listOf("whatsapp", "telegram", "voice recorder", "callrecord")
+        return dirPath
+            .split('/', ':')
+            .asSequence()
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .any { segment ->
+                segment in exactExcludedSegments ||
+                    substringExcludedSegments.any { segment.contains(it) }
+            }
     }
 
     private fun isAudioFile(fileName: String): Boolean {

@@ -12,6 +12,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.io.FileOutputStream
 
@@ -65,37 +66,67 @@ object BestiaPopMediaCache {
     }
 
     /**
-     * Formats the cache key for a given YouTube video ID or stream query.
+     * Formats the cache key for a given YouTube video ID.
      */
     fun cacheKey(videoId: String): String = "yt:$videoId"
 
     /**
-     * Returns total cached bytes for [videoId] in [SimpleCache].
+     * Formats a stream-variant-aware cache key so different formats/bitrates (`itag`/`clen`)
+     * of the same [videoId] never share or splice incompatible byte ranges.
+     */
+    fun cacheKey(
+        videoId: String,
+        streamUrl: String?,
+    ): String {
+        val variant = streamVariantSignature(streamUrl)
+        return if (variant != null) "yt:$videoId:$variant" else cacheKey(videoId)
+    }
+
+    internal fun hasVerifiableStreamVariant(streamUrl: String?): Boolean = streamVariantSignature(streamUrl) != null
+
+    internal fun streamVariantSignature(streamUrl: String?): String? {
+        val parsed =
+            streamUrl
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.toHttpUrlOrNull()
+                ?: return null
+        val itag = parsed.queryParameter("itag")?.trim()?.takeIf { it.isNotEmpty() }
+        val clen = parsed.queryParameter("clen")?.trim()?.takeIf { it.isNotEmpty() }
+        if (itag == null && clen == null) return null
+        return "${itag.orEmpty()}:${clen.orEmpty()}"
+    }
+
+    /**
+     * Returns total cached bytes for [videoId] (and optional [streamUrl] variant) in [SimpleCache].
      */
     fun getCachedBytes(
         context: Context,
         videoId: String,
+        streamUrl: String? = null,
     ): Long {
         if (videoId.isBlank()) return 0L
         val cache = getCache(context)
-        val key = cacheKey(videoId)
+        val key = cacheKey(videoId, streamUrl)
         return cache.getCachedSpans(key).sumOf { it.length }
     }
 
     /**
      * Inspects the cache for [videoId] starting from offset 0. If contiguous cached bytes
-     * are found, reads them from the cache and writes them directly into [destination].
+     * matching [streamUrl]'s format variant are found, copies them into [destination].
      *
-     * @return Number of contiguous bytes successfully copied from cache (0 if none cached).
+     * @return Number of contiguous bytes successfully copied from cache (0 if none or unverifiable).
      */
     fun copyCachedPrefixToFile(
         context: Context,
         videoId: String,
         destination: File,
+        streamUrl: String? = null,
     ): Long {
         if (videoId.isBlank()) return 0L
+        if (streamUrl != null && !hasVerifiableStreamVariant(streamUrl)) return 0L
         val cache = getCache(context)
-        val key = cacheKey(videoId)
+        val key = cacheKey(videoId, streamUrl)
         val spans: Set<CacheSpan> = cache.getCachedSpans(key)
         if (spans.isEmpty()) return 0L
 
@@ -146,17 +177,23 @@ object BestiaPopMediaCache {
                 }
                 out.flush()
             }
-            totalRead
-        } catch (e: Exception) {
-            // If reading cache failed partially, return what was written or clean up
-            if (destination.exists() && destination.length() > 0) destination.length() else 0L
+            if (totalRead <= 0L) {
+                runCatching { destination.delete() }
+                0L
+            } else {
+                totalRead
+            }
+        } catch (_: Exception) {
+            // Never resume from a partially copied or failed cache read.
+            runCatching { destination.delete() }
+            0L
         } finally {
             runCatching { cacheDataSource.close() }
         }
     }
 
     /**
-     * Writes downloaded chunk bytes into [SimpleCache] so streaming playback can use them.
+     * Writes downloaded chunk bytes into [SimpleCache] under the stream variant key so streaming playback can use them.
      */
     fun writeChunkToCache(
         context: Context,
@@ -165,10 +202,12 @@ object BestiaPopMediaCache {
         bytes: ByteArray,
         offset: Int,
         length: Int,
+        streamUrl: String? = null,
     ) {
         if (videoId.isBlank() || length <= 0) return
+        if (streamUrl != null && !hasVerifiableStreamVariant(streamUrl)) return
         val cache = getCache(context)
-        val key = cacheKey(videoId)
+        val key = cacheKey(videoId, streamUrl)
         val sink =
             CacheDataSink
                 .Factory()

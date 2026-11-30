@@ -38,6 +38,7 @@ fun clampSaveWhileListeningPercent(percent: Int): Int = percent.coerceIn(MIN_SAV
 
 class ListenBrainzPreferencesRepository(
     private val context: Context,
+    private val tokenCipher: TokenCipher = KeystoreTokenCipher,
 ) {
     private object Keys {
         val ENABLED = booleanPreferencesKey("enabled")
@@ -59,7 +60,7 @@ class ListenBrainzPreferencesRepository(
                     clampSaveWhileListeningPercent(
                         prefs[Keys.SAVE_WHILE_LISTENING_PERCENT] ?: DEFAULT_SAVE_WHILE_LISTENING_PERCENT,
                     ),
-                userToken = prefs[Keys.USER_TOKEN].orEmpty(),
+                userToken = tokenCipher.decrypt(prefs[Keys.USER_TOKEN].orEmpty()),
                 username = prefs[Keys.USERNAME],
                 lastSyncAt = prefs[Keys.LAST_SYNC_AT],
             )
@@ -85,8 +86,10 @@ class ListenBrainzPreferencesRepository(
     }
 
     suspend fun setToken(token: String) {
+        val clean = token.trim()
+        val stored = if (clean.isEmpty()) "" else tokenCipher.encrypt(clean)
         context.listenBrainzDataStore.edit { prefs ->
-            prefs[Keys.USER_TOKEN] = token.trim()
+            prefs[Keys.USER_TOKEN] = stored
             // Clear username until re-validated with the new token.
             prefs.remove(Keys.USERNAME)
         }

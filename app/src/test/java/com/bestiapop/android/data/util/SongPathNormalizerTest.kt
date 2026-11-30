@@ -111,7 +111,8 @@ class SongPathNormalizerTest {
     @Test
     fun isSafeToDeleteAppManagedFile() {
         assertTrue(SongPathNormalizer.isSafeToDeleteAppManagedFile("/storage/emulated/0/Music/BestiaPop/a.mp3"))
-        assertTrue(SongPathNormalizer.isSafeToDeleteAppManagedFile("/storage/emulated/0/Download/a.flac"))
+        assertFalse(SongPathNormalizer.isSafeToDeleteAppManagedFile("/storage/emulated/0/Download/a.flac"))
+        assertFalse(SongPathNormalizer.isSafeToDeleteAppManagedFile("/storage/emulated/0/Music/Download/a.flac"))
         assertFalse(SongPathNormalizer.isSafeToDeleteAppManagedFile("/storage/emulated/0/DCIM/a.mp3"))
     }
 }

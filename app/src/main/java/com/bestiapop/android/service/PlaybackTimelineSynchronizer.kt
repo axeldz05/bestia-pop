@@ -29,7 +29,6 @@ internal class PlaybackTimelineSynchronizer(
     private val setPlayWhenReadyIntent: (Boolean) -> Unit,
     private val getPendingPlayIntentEpoch: () -> Long?,
     private val cancelPendingPlayIntent: () -> Unit,
-    private val setPendingNewPlaybackQueueEntryId: (String?) -> Unit,
     private val getPlaybackGeneration: () -> Long,
     private val isPlaybackGenerationCurrent: (Long) -> Boolean,
     private val ensureRemoteReadyAt: (index: Int, startPlaying: Boolean) -> Unit,
@@ -46,7 +45,8 @@ internal class PlaybackTimelineSynchronizer(
     var timelineMaterialized = false
     var suppressPlaylistMutationCallbacks = false
 
-    private val pendingDeferredTimelineItems = mutableMapOf<String, PlayableItem>()
+    private var materializedStart = 0
+    private var materializedEnd = 0
     private var queueAppendJob: Job? = null
 
     val isQueueAppendActive: Boolean
@@ -55,6 +55,45 @@ internal class PlaybackTimelineSynchronizer(
     fun cancelQueueAppend() {
         queueAppendJob?.cancel()
         queueAppendJob = null
+    }
+
+    fun resetWindowBounds(fullSize: Int = 0) {
+        materializedStart = 0
+        materializedEnd = fullSize.coerceAtLeast(0)
+    }
+
+    fun hasPartialWindow(queueSize: Int = getQueue().size): Boolean {
+        val player = getController() ?: return false
+        return timelineMaterialized &&
+            player.mediaItemCount in 1 until queueSize &&
+            (materializedStart > 0 || materializedEnd < queueSize)
+    }
+
+    fun toPlayerIndex(queueIndex: Int): Int {
+        if (!hasMaterializedTimeline()) return -1
+        val queue = getQueue()
+        if (queueIndex !in queue.indices) return -1
+        val player = getController() ?: return -1
+        if (player.mediaItemCount == queue.size && materializedStart == 0) {
+            return queueIndex
+        }
+        if (queueIndex in materializedStart until materializedEnd) {
+            val playerIndex = queueIndex - materializedStart
+            return playerIndex.takeIf { it in 0 until player.mediaItemCount } ?: -1
+        }
+        return -1
+    }
+
+    fun toQueueIndex(playerIndex: Int): Int {
+        if (!hasMaterializedTimeline()) return -1
+        val queue = getQueue()
+        if (queue.isEmpty() || playerIndex < 0) return -1
+        val player = getController() ?: return -1
+        if (player.mediaItemCount == queue.size && materializedStart == 0) {
+            return playerIndex.takeIf { it in queue.indices } ?: -1
+        }
+        val queueIndex = materializedStart + playerIndex
+        return queueIndex.takeIf { it in queue.indices } ?: -1
     }
 
     fun hasMaterializedTimeline(): Boolean = timelineMaterialized && (getController()?.mediaItemCount ?: 0) > 0
@@ -76,27 +115,139 @@ internal class PlaybackTimelineSynchronizer(
         }
     }
 
+    fun appendBatchToTimeline(
+        previousQueueSize: Int,
+        additions: List<PlayableItem>,
+    ) {
+        if (additions.isEmpty() || !hasMaterializedTimeline()) return
+        if (!hasPartialWindow(previousQueueSize) || materializedEnd == previousQueueSize) {
+            mutateMaterializedTimeline(syncShuffle = true) { it.addMediaItems(additions) }
+            materializedEnd += additions.size
+        } else {
+            scheduleRemainingWindowAppend()
+        }
+    }
+
+    fun insertBatchToTimeline(
+        insertAt: Int,
+        additions: List<PlayableItem>,
+    ) {
+        if (additions.isEmpty() || !hasMaterializedTimeline()) return
+        val player = getController() ?: return
+        if (player.mediaItemCount == getQueue().size - additions.size && materializedStart == 0) {
+            mutateMaterializedTimeline(syncShuffle = true) { it.addMediaItems(insertAt, additions) }
+            materializedEnd += additions.size
+            return
+        }
+        when {
+            insertAt < materializedStart -> {
+                materializedStart += additions.size
+                materializedEnd += additions.size
+                scheduleRemainingWindowAppend()
+            }
+
+            insertAt in materializedStart..materializedEnd -> {
+                val playerInsert = (insertAt - materializedStart).coerceIn(0, player.mediaItemCount)
+                mutateMaterializedTimeline(syncShuffle = true) { it.addMediaItems(playerInsert, additions) }
+                materializedEnd += additions.size
+                if (hasPartialWindow()) scheduleRemainingWindowAppend()
+            }
+
+            else -> {
+                scheduleRemainingWindowAppend()
+            }
+        }
+    }
+
+    fun removeItemFromTimeline(
+        globalIndex: Int,
+        previousQueueSize: Int,
+    ) {
+        if (!hasMaterializedTimeline()) return
+        val player = getController() ?: return
+        if (player.mediaItemCount == previousQueueSize && materializedStart == 0) {
+            mutateMaterializedTimeline(syncShuffle = true) { it.removeMediaItem(globalIndex) }
+            materializedEnd = (materializedEnd - 1).coerceAtLeast(0)
+            return
+        }
+        when {
+            globalIndex < materializedStart -> {
+                materializedStart = (materializedStart - 1).coerceAtLeast(0)
+                materializedEnd = (materializedEnd - 1).coerceAtLeast(materializedStart)
+            }
+
+            globalIndex in materializedStart until materializedEnd -> {
+                val playerIndex = globalIndex - materializedStart
+                if (playerIndex in 0 until player.mediaItemCount) {
+                    mutateMaterializedTimeline(syncShuffle = true) { it.removeMediaItem(playerIndex) }
+                }
+                materializedEnd = (materializedEnd - 1).coerceAtLeast(materializedStart)
+            }
+        }
+        if (hasPartialWindow()) scheduleRemainingWindowAppend()
+    }
+
+    fun moveItemInTimeline(
+        fromIndex: Int,
+        toIndex: Int,
+        focusIndex: Int,
+    ) {
+        if (!hasMaterializedTimeline()) return
+        val player = getController() ?: return
+        val queueSize = getQueue().size
+        if (player.mediaItemCount == queueSize && materializedStart == 0) {
+            mutateMaterializedTimeline(syncShuffle = true) { it.moveMediaItem(fromIndex, toIndex) }
+            return
+        }
+        if (fromIndex in materializedStart until materializedEnd &&
+            toIndex in materializedStart until materializedEnd
+        ) {
+            val fromPlayer = fromIndex - materializedStart
+            val toPlayer = toIndex - materializedStart
+            if (fromPlayer in 0 until player.mediaItemCount && toPlayer in 0 until player.mediaItemCount) {
+                mutateMaterializedTimeline(syncShuffle = true) { it.moveMediaItem(fromPlayer, toPlayer) }
+                return
+            }
+        }
+        val position = player.currentPosition.coerceAtLeast(0L)
+        reloadPlayerTimeline(
+            items = getQueue(),
+            startIndex = focusIndex,
+            startPositionMs = position,
+            startPlaying = getPlayWhenReadyIntent(),
+        )
+    }
+
     fun syncChangedTimelineItems(
         oldQueue: List<PlayableItem>,
         newQueue: List<PlayableItem>,
     ) {
         val player = getController()
-        val currentIndex = player?.currentMediaItemIndex ?: -1
+        val currentPlayerIndex = player?.currentMediaItemIndex ?: -1
         val currentQueueEntryId = getCurrentItem()?.queueEntryId
         mutateMaterializedTimeline(syncShuffle = false) { p ->
             val playerItems = p.items()
             val playerIndexByEntryId = playerItems.mapIndexed { idx, it -> it.queueEntryId to idx }.toMap()
             newQueue.forEachIndexed { index, item ->
                 val oldItem = oldQueue.getOrNull(index)
-                if (item !== oldItem) {
-                    val isRemoteToLocalUpgrade = oldItem is PlayableItem.Remote && item is PlayableItem.Local
-                    val isCurrent = (index == currentIndex) || (currentQueueEntryId != null && item.queueEntryId == currentQueueEntryId)
-                    if (isCurrent && isRemoteToLocalUpgrade) {
-                        pendingDeferredTimelineItems[item.queueEntryId] = item
-                    } else {
-                        pendingDeferredTimelineItems.remove(item.queueEntryId)
-                        val targetIndex = playerIndexByEntryId[item.queueEntryId]
-                        if (targetIndex != null && targetIndex in 0 until p.mediaItemCount) {
+                if (item !== oldItem && hasVisibleTimelineChange(oldItem, item)) {
+                    val targetIndex = playerIndexByEntryId[item.queueEntryId]
+                    if (targetIndex != null && targetIndex in 0 until p.mediaItemCount) {
+                        val isRemoteToLocalUpgrade = oldItem is PlayableItem.Remote && item is PlayableItem.Local
+                        val isCurrent =
+                            (targetIndex == currentPlayerIndex) ||
+                                (currentQueueEntryId != null && item.queueEntryId == currentQueueEntryId)
+                        if (isCurrent && isRemoteToLocalUpgrade) {
+                            val wasPlaying = p.isPlaying || getPlayWhenReadyIntent()
+                            val resumePositionMs = p.currentPosition.coerceAtLeast(0L)
+                            setPlaybackPositionMs(resumePositionMs)
+                            p.replaceMediaItem(targetIndex, item)
+                            if (targetIndex == p.currentMediaItemIndex) {
+                                p.seekTo(targetIndex, resumePositionMs)
+                                p.prepare()
+                                if (wasPlaying) p.play()
+                            }
+                        } else {
                             p.replaceMediaItem(targetIndex, item)
                         }
                     }
@@ -105,38 +256,33 @@ internal class PlaybackTimelineSynchronizer(
         }
     }
 
-    fun applyDeferredTimelineReplacements(newIndex: Int) {
-        if (pendingDeferredTimelineItems.isEmpty()) return
-        val player = getController() ?: return
-        mutateMaterializedTimeline(syncShuffle = false) { p ->
-            val isRepeatOne = p.repeatMode == Player.REPEAT_MODE_ONE
-            val playerItems = p.items()
-            val playerIndexByEntryId = playerItems.mapIndexed { idx, it -> it.queueEntryId to idx }.toMap()
-            val currentEntryId =
-                if (newIndex in 0 until p.mediaItemCount) {
-                    playerItems.getOrNull(newIndex)?.queueEntryId ?: getCurrentItem()?.queueEntryId
-                } else {
-                    null
-                }
-            val iterator = pendingDeferredTimelineItems.entries.iterator()
-            while (iterator.hasNext()) {
-                val (entryId, item) = iterator.next()
-                val targetIndex = playerIndexByEntryId[entryId]
-                if (targetIndex == null) {
-                    iterator.remove()
-                } else if (targetIndex in 0 until p.mediaItemCount) {
-                    val isCurrentPlaying = (targetIndex == newIndex || entryId == currentEntryId)
-                    if (!isCurrentPlaying || isRepeatOne) {
-                        p.replaceMediaItem(targetIndex, item)
-                        iterator.remove()
-                    }
-                }
+    private fun hasVisibleTimelineChange(
+        oldItem: PlayableItem?,
+        newItem: PlayableItem,
+    ): Boolean {
+        if (oldItem == null) return true
+        if (oldItem::class != newItem::class) return true
+        return when {
+            oldItem is PlayableItem.Local && newItem is PlayableItem.Local -> {
+                oldItem.song.uriString != newItem.song.uriString ||
+                    oldItem.title != newItem.title ||
+                    oldItem.artist != newItem.artist ||
+                    oldItem.song.album != newItem.song.album ||
+                    oldItem.artworkUri != newItem.artworkUri ||
+                    oldItem.durationMs != newItem.durationMs ||
+                    oldItem.song.trackNumber != newItem.song.trackNumber
+            }
+
+            oldItem is PlayableItem.Remote && newItem is PlayableItem.Remote -> {
+                oldItem.resolved?.audioUrl != newItem.resolved?.audioUrl ||
+                    oldItem.resolved?.userAgent != newItem.resolved?.userAgent ||
+                    oldItem.identity != newItem.identity
+            }
+
+            else -> {
+                true
             }
         }
-    }
-
-    fun clearDeferredTimelineItems() {
-        pendingDeferredTimelineItems.clear()
     }
 
     fun rebuildPlayerQueueAroundCurrent(newOrder: List<PlayableItem>): Boolean {
@@ -149,6 +295,7 @@ internal class PlaybackTimelineSynchronizer(
                 .takeIf { it >= 0 } ?: return false
         val playerIndex = player.currentMediaItemIndex
         if (playerIndex !in 0 until player.mediaItemCount) return false
+        cancelQueueAppend()
         suppressPlaylistMutationCallbacks = true
         try {
             if (playerIndex + 1 < player.mediaItemCount) {
@@ -159,7 +306,8 @@ internal class PlaybackTimelineSynchronizer(
             if (playIndex < newOrder.lastIndex) {
                 player.addMediaItems(newOrder.subList(playIndex + 1, newOrder.size))
             }
-            setLastMediaItemIndex(player.currentMediaItemIndex.coerceAtLeast(0))
+            resetWindowBounds(newOrder.size)
+            setLastMediaItemIndex(playIndex)
         } finally {
             suppressPlaylistMutationCallbacks = false
         }
@@ -193,13 +341,10 @@ internal class PlaybackTimelineSynchronizer(
         val player = getController() ?: return
         if (items.isEmpty()) return
         val validIndex = startIndex.coerceIn(items.indices)
-        pendingDeferredTimelineItems.clear()
-        if (newPlayback) setPendingNewPlaybackQueueEntryId(items[validIndex].queueEntryId)
         setPlayWhenReadyIntent(startPlaying)
         if (!startPlaying || (newPlayback && player.isPlaying)) player.pause()
 
-        queueAppendJob?.cancel()
-        queueAppendJob = null
+        cancelQueueAppend()
 
         val useWindow = items.size > INITIAL_PLAYBACK_WINDOW_SIZE
         val windowStart = if (useWindow) (validIndex - 10).coerceAtLeast(0) else 0
@@ -207,6 +352,9 @@ internal class PlaybackTimelineSynchronizer(
             if (useWindow) (windowStart + INITIAL_PLAYBACK_WINDOW_SIZE).coerceAtMost(items.size) else items.size
         val initialItems = if (useWindow) items.subList(windowStart, windowEnd) else items
         val initialIndex = validIndex - windowStart
+
+        materializedStart = windowStart
+        materializedEnd = windowEnd
 
         suppressPlaylistMutationCallbacks = true
         try {
@@ -234,47 +382,83 @@ internal class PlaybackTimelineSynchronizer(
         updateTickerLifecycle()
 
         if (useWindow) {
-            val generation = getPlaybackGeneration()
-            queueAppendJob =
-                scope.launch(Dispatchers.Default) {
-                    var addedAny = false
-                    if (windowEnd < items.size) {
-                        val tail = items.subList(windowEnd, items.size)
-                        for (chunk in tail.chunked(QUEUE_APPEND_CHUNK_SIZE)) {
-                            if (!isActive || !isPlaybackGenerationCurrent(generation)) break
-                            delay(40L)
-                            withContext(Dispatchers.Main.immediate) {
-                                if (hasMaterializedTimeline() && isPlaybackGenerationCurrent(generation)) {
-                                    mutateMaterializedTimeline(syncShuffle = false) { it.addMediaItems(chunk) }
-                                    addedAny = true
-                                }
+            scheduleRemainingWindowAppend()
+        }
+    }
+
+    private fun scheduleRemainingWindowAppend() {
+        queueAppendJob?.cancel()
+        val generation = getPlaybackGeneration()
+        queueAppendJob =
+            scope.launch(Dispatchers.Default) {
+                var addedAny = false
+                while (isActive && isPlaybackGenerationCurrent(generation)) {
+                    val tailBatch =
+                        withContext(scope.coroutineContext) {
+                            val live = getQueue()
+                            if (!hasMaterializedTimeline() || !isPlaybackGenerationCurrent(generation)) {
+                                null
+                            } else if (materializedEnd < live.size) {
+                                val expectedEnd = materializedEnd
+                                val end = (expectedEnd + QUEUE_APPEND_CHUNK_SIZE).coerceAtMost(live.size)
+                                expectedEnd to live.subList(expectedEnd, end).toList()
+                            } else {
+                                null
                             }
                         }
-                    }
-                    if (windowStart > 0) {
-                        val head = items.subList(0, windowStart)
-                        var insertIndex = 0
-                        for (chunk in head.chunked(QUEUE_APPEND_CHUNK_SIZE)) {
-                            if (!isActive || !isPlaybackGenerationCurrent(generation)) break
-                            delay(40L)
-                            withContext(Dispatchers.Main.immediate) {
-                                if (hasMaterializedTimeline() && isPlaybackGenerationCurrent(generation)) {
-                                    mutateMaterializedTimeline(syncShuffle = false) { it.addMediaItems(insertIndex, chunk) }
-                                    insertIndex += chunk.size
-                                    addedAny = true
-                                }
+                    if (tailBatch != null) {
+                        delay(40L)
+                        withContext(scope.coroutineContext) {
+                            if (hasMaterializedTimeline() &&
+                                isPlaybackGenerationCurrent(generation) &&
+                                tailBatch.first == materializedEnd
+                            ) {
+                                mutateMaterializedTimeline(syncShuffle = false) { it.addMediaItems(tailBatch.second) }
+                                materializedEnd += tailBatch.second.size
+                                addedAny = true
                             }
                         }
+                        continue
                     }
-                    if (addedAny && isActive && isPlaybackGenerationCurrent(generation)) {
-                        withContext(Dispatchers.Main.immediate) {
-                            if (hasMaterializedTimeline() && isPlaybackGenerationCurrent(generation)) {
-                                syncShuffleToPlayer()
+
+                    val headBatch =
+                        withContext(scope.coroutineContext) {
+                            val live = getQueue()
+                            if (!hasMaterializedTimeline() || !isPlaybackGenerationCurrent(generation)) {
+                                null
+                            } else if (materializedStart > 0 && materializedStart <= live.size) {
+                                val expectedStart = materializedStart
+                                val start = (expectedStart - QUEUE_APPEND_CHUNK_SIZE).coerceAtLeast(0)
+                                expectedStart to live.subList(start, expectedStart).toList()
+                            } else {
+                                null
                             }
+                        }
+                    if (headBatch != null) {
+                        delay(40L)
+                        withContext(scope.coroutineContext) {
+                            if (hasMaterializedTimeline() &&
+                                isPlaybackGenerationCurrent(generation) &&
+                                headBatch.first == materializedStart
+                            ) {
+                                mutateMaterializedTimeline(syncShuffle = false) { it.addMediaItems(0, headBatch.second) }
+                                materializedStart -= headBatch.second.size
+                                addedAny = true
+                            }
+                        }
+                        continue
+                    }
+
+                    break
+                }
+                if (addedAny && isActive && isPlaybackGenerationCurrent(generation)) {
+                    withContext(scope.coroutineContext) {
+                        if (hasMaterializedTimeline() && isPlaybackGenerationCurrent(generation)) {
+                            syncShuffleToPlayer()
                         }
                     }
                 }
-        }
+            }
     }
 
     fun reconcileTimelineFromController() {
@@ -288,6 +472,7 @@ internal class PlaybackTimelineSynchronizer(
             setQueue(emptyList())
             setLastMediaItemIndex(-1)
             timelineMaterialized = false
+            resetWindowBounds(0)
             setPlayWhenReadyIntent(false)
             cancelPendingPlayIntent()
             setPlaybackPositionMs(0L)
@@ -304,16 +489,20 @@ internal class PlaybackTimelineSynchronizer(
         val oldQueueEntryIds = oldQueue.map { it.queueEntryId }
         val newQueueEntryIds = rebuilt.map { it.queueEntryId }
 
-        val isWindowOfOldQueue =
-            oldQueue.size > INITIAL_PLAYBACK_WINDOW_SIZE &&
-                newQueueEntryIds.size <= INITIAL_PLAYBACK_WINDOW_SIZE &&
-                newQueueEntryIds.isNotEmpty() &&
-                run {
-                    val firstIndex = oldQueueEntryIds.indexOf(newQueueEntryIds.first())
-                    firstIndex >= 0 &&
-                        firstIndex + newQueueEntryIds.size <= oldQueueEntryIds.size &&
-                        oldQueueEntryIds.subList(firstIndex, firstIndex + newQueueEntryIds.size) == newQueueEntryIds
+        val firstIndexInOld =
+            if (oldQueue.size > INITIAL_PLAYBACK_WINDOW_SIZE &&
+                newQueueEntryIds.size < oldQueueEntryIds.size &&
+                newQueueEntryIds.isNotEmpty()
+            ) {
+                oldQueueEntryIds.indexOf(newQueueEntryIds.first()).takeIf { idx ->
+                    idx >= 0 &&
+                        idx + newQueueEntryIds.size <= oldQueueEntryIds.size &&
+                        oldQueueEntryIds.subList(idx, idx + newQueueEntryIds.size) == newQueueEntryIds
                 }
+            } else {
+                null
+            }
+        val isWindowOfOldQueue = firstIndexInOld != null
         val structureChanged = !isWindowOfOldQueue && oldQueueEntryIds != newQueueEntryIds
         if (structureChanged) invalidatePlaybackWork(false)
 
@@ -330,6 +519,13 @@ internal class PlaybackTimelineSynchronizer(
             } else {
                 oldQueue
             }
+
+        if (isWindowOfOldQueue) {
+            materializedStart = firstIndexInOld!!
+            materializedEnd = firstIndexInOld + newQueueEntryIds.size
+        } else {
+            resetWindowBounds(liveQueue.size)
+        }
 
         val liveCurrentItem = liveQueue.firstOrNull { it.queueEntryId == targetQueueEntryId } ?: rebuilt[index]
         val occurrenceChanged = getCurrentItem()?.queueEntryId != liveCurrentItem.queueEntryId

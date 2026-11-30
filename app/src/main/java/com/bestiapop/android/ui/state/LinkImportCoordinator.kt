@@ -35,6 +35,8 @@ sealed interface LinkImportUiState {
     data class SingleTrackPreview(
         val track: TrackIdentity,
         val platform: PlaylistPlatform,
+        val sourceUrl: String = "",
+        val isDirectAudio: Boolean = false,
     ) : LinkImportUiState
 
     data class Importing(
@@ -110,30 +112,17 @@ class LinkImportCoordinator(
                     }
 
                     is ParsedLinkTarget.Track -> {
-                        val trackResult =
-                            when (parsed.platform) {
-                                PlaylistPlatform.SPOTIFY -> {
-                                    SpotifyPlaylistExtractor.fetchTrack(parsed.trackIdOrUrl)
-                                }
-
-                                PlaylistPlatform.DEEZER -> {
-                                    DeezerPlaylistExtractor.fetchTrack(parsed.trackIdOrUrl)
-                                }
-
-                                PlaylistPlatform.YOUTUBE -> {
-                                    Result.success(
-                                        TrackIdentity(
-                                            title = trimmed,
-                                            artist = "",
-                                            album = "",
-                                        ),
-                                    )
-                                }
-                            }
+                        val trackResult = PlaylistUrlParser.resolveTrackIdentity(parsed)
 
                         trackResult.fold(
                             onSuccess = { identity ->
-                                _uiState.value = LinkImportUiState.SingleTrackPreview(identity, parsed.platform)
+                                _uiState.value =
+                                    LinkImportUiState.SingleTrackPreview(
+                                        track = identity,
+                                        platform = parsed.platform,
+                                        sourceUrl = trimmed,
+                                        isDirectAudio = false,
+                                    )
                             },
                             onFailure = { error ->
                                 val importError =
@@ -147,15 +136,12 @@ class LinkImportCoordinator(
                     }
 
                     is ParsedLinkTarget.DirectAudio -> {
-                        val fileName = trimmed.substringAfterLast("/").substringBeforeLast("?")
                         _uiState.value =
                             LinkImportUiState.SingleTrackPreview(
-                                TrackIdentity(
-                                    title = fileName,
-                                    artist = "",
-                                    album = "",
-                                ),
-                                PlaylistPlatform.YOUTUBE,
+                                track = PlaylistUrlParser.directAudioTrackIdentity(trimmed),
+                                platform = PlaylistPlatform.YOUTUBE,
+                                sourceUrl = trimmed,
+                                isDirectAudio = true,
                             )
                     }
 
@@ -179,23 +165,29 @@ class LinkImportCoordinator(
                 try {
                     val summary = importPlaylistFromLinkUseCase.execute(current.data, isDownloading = downloadAfterImport)
 
-                    if (downloadAfterImport && summary.pendingStreamCount > 0) {
-                        _uiState.value =
-                            LinkImportUiState.Importing(
-                                message = "Encolando ${summary.pendingStreamCount} canciones para descargar...",
-                            )
-                        val pending = repository.getPlaylistPendingTracks(summary.playlistId)
-                        if (pending.isNotEmpty()) {
+                    val pending =
+                        if (downloadAfterImport && summary.pendingStreamCount > 0) {
+                            repository.getPlaylistPendingTracks(summary.playlistId)
+                        } else {
+                            emptyList()
+                        }
+
+                    _uiState.value = LinkImportUiState.Success(summary)
+                    toast("Playlist «${summary.playlistTitle}» guardada")
+
+                    if (pending.isNotEmpty()) {
+                        scope.launch {
                             enqueuePendingDownloads(
                                 summary.playlistId,
                                 pending.map { it.toOnlineCatalogTrack() },
                                 true,
                             )
                         }
+                    } else if (summary.pendingStreamCount > 0) {
+                        scope.launch(ioDispatcher) {
+                            repository.enrichPlaylistPendingArtworks(summary.playlistId)
+                        }
                     }
-
-                    _uiState.value = LinkImportUiState.Success(summary)
-                    toast("Playlist «${summary.playlistTitle}» guardada")
                 } catch (e: Exception) {
                     _uiState.value = LinkImportUiState.Error(PlaylistImportError.Generic(e.message ?: "Error al importar la playlist"))
                 }
@@ -203,30 +195,24 @@ class LinkImportCoordinator(
     }
 
     fun downloadSingleTrackFromPreview(customUrl: String? = null) {
-        val state = _uiState.value
-        val trackIdentity =
-            (state as? LinkImportUiState.SingleTrackPreview)?.track
-                ?: return
-
-        val audioQueryOrUrl =
-            if (trackIdentity.artist.isNotBlank() && trackIdentity.title.isNotBlank()) {
-                "${trackIdentity.artist} ${trackIdentity.title}"
-            } else {
-                customUrl?.takeIf { it.isNotBlank() } ?: trackIdentity.title
-            }
-
+        val preview = _uiState.value as? LinkImportUiState.SingleTrackPreview ?: return
+        val sourceUrl =
+            preview.sourceUrl.takeIf { it.isNotBlank() }
+                ?: customUrl?.takeIf { it.isNotBlank() }
+                ?: preview.track.title
         val catalogTrack =
-            OnlineCatalogTrack
-                .fromUrl(
-                    url = audioQueryOrUrl,
-                    title = trackIdentity.title,
-                    artist = trackIdentity.artist,
-                ).copy(
-                    identity = trackIdentity,
-                )
+            PlaylistUrlParser.buildLinkCatalogTrack(
+                identity = preview.track,
+                platform = if (preview.isDirectAudio) null else preview.platform,
+                sourceUrl = sourceUrl,
+            )
 
         downloadOnlineTrack(catalogTrack, ActiveDownloadSource.LINK)
         _uiState.value = LinkImportUiState.Idle
+    }
+
+    internal fun setPreviewForTest(data: ImportedPlaylistData) {
+        _uiState.value = LinkImportUiState.PlaylistPreview(data)
     }
 
     fun clear() {

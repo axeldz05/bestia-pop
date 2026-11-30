@@ -117,7 +117,7 @@ internal class PlaybackRadioCoordinator(
             return
         }
         if (_radioLoading.value) return
-        if (mode != null) radioPreferredMode = mode
+        if (mode != null && !auto) radioPreferredMode = mode
         val resolvedMode =
             mode ?: radioPreferredMode
                 ?: if (dependencies.isOnline()) RadioMode.BOTH else RadioMode.KNOWN
@@ -207,16 +207,17 @@ internal class PlaybackRadioCoordinator(
             }
     }
 
-    fun maybeAutoStartRadioOnQueueEnd() {
-        if (getRepeatMode() != RepeatMode.OFF || _radioLoading.value) return
-        if (getQueue().isEmpty() || !isPlayWhenReadyIntent()) return
-        val seed = getCurrentItem() ?: return
-        if (seed.artist.isBlank() || seed.title.isBlank()) return
+    fun maybeAutoStartRadioOnQueueEnd(): Boolean {
+        if (getRepeatMode() != RepeatMode.OFF || _radioLoading.value) return false
+        if (getQueue().isEmpty() || !isPlayWhenReadyIntent()) return false
+        val seed = getCurrentItem() ?: return false
+        if (seed.artist.isBlank() || seed.title.isBlank()) return false
         startRadio(auto = true)
+        return true
     }
 
     fun maybeRefillRadio(currentIndex: Int) {
-        if (!_radioActive.value || radioRefillJob?.isActive == true) return
+        if (!_radioActive.value || _radioLoading.value || radioRefillJob?.isActive == true) return
         val remaining = getQueue().size - currentIndex - 1
         if (remaining >= RADIO_REFILL_THRESHOLD) return
         val seed = getCurrentItem() ?: return

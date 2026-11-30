@@ -8,8 +8,6 @@ import android.content.Intent
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 
 internal enum class IdentifyExecutionBackend {
     USER_INITIATED_JOB,
@@ -39,115 +37,43 @@ internal class IdentifyExecutionLease(
 internal object IdentifyExecutionLauncher {
     const val UIDT_JOB_ID = 0xB359
 
-    private sealed interface BackendStatus {
-        data object Idle : BackendStatus
-
-        data object Pending : BackendStatus
-
-        data object Running : BackendStatus
-
-        data class Failed(
-            val error: Throwable,
-        ) : BackendStatus
-    }
-
-    private data class BackendState(
-        val leaseCount: MutableStateFlow<Int> = MutableStateFlow(0),
-        val status: MutableStateFlow<BackendStatus> = MutableStateFlow(BackendStatus.Idle),
-    )
-
-    private val lock = Any()
-    private val states = IdentifyExecutionBackend.entries.associateWith { BackendState() }
+    private val delegate = PlatformExecutionLauncher(IdentifyExecutionBackend.entries)
 
     suspend fun acquire(context: Context): IdentifyExecutionLease {
         val backend = identifyExecutionBackend(Build.VERSION.SDK_INT)
-        val shouldStart =
-            synchronized(lock) {
-                val state = states.getValue(backend)
-                state.leaseCount.value++
-                when (state.status.value) {
-                    BackendStatus.Idle,
-                    is BackendStatus.Failed,
-                    -> {
-                        state.status.value = BackendStatus.Pending
-                        true
-                    }
-
-                    BackendStatus.Pending,
-                    BackendStatus.Running,
-                    -> {
-                        false
-                    }
-                }
-            }
-        try {
-            if (shouldStart) {
-                try {
-                    startBackend(context.applicationContext, backend)
-                } catch (error: Throwable) {
-                    synchronized(lock) {
-                        states.getValue(backend).status.value = BackendStatus.Failed(error)
-                    }
-                    throw error
-                }
-            }
-            when (
-                val status =
-                    states.getValue(backend).status.first {
-                        it == BackendStatus.Running || it is BackendStatus.Failed
-                    }
-            ) {
-                is BackendStatus.Failed -> throw status.error
-                else -> Unit
-            }
-            return IdentifyExecutionLease(backend, ::release)
-        } catch (error: Throwable) {
-            release(backend)
-            throw error
+        delegate.acquire(
+            backend = backend,
+            deferredMessage = "El sistema pospuso la identificación en segundo plano",
+        ) {
+            startBackend(context.applicationContext, backend)
         }
+        return IdentifyExecutionLease(backend, delegate::release)
     }
 
     suspend fun awaitNoLeases(backend: IdentifyExecutionBackend) {
-        states.getValue(backend).leaseCount.first { it == 0 }
+        delegate.awaitNoLeases(backend)
     }
 
-    suspend fun settleBackend(backend: IdentifyExecutionBackend) {
-        do {
-            awaitNoLeases(backend)
-        } while (!closeIfIdle(backend))
+    suspend fun settleBackend(
+        backend: IdentifyExecutionBackend,
+        finishPlatformService: () -> Unit = {},
+    ) {
+        delegate.settleBackend(backend, finishPlatformService)
     }
 
-    fun closeIfIdle(backend: IdentifyExecutionBackend): Boolean =
-        synchronized(lock) {
-            val state = states.getValue(backend)
-            if (state.leaseCount.value != 0) {
-                false
-            } else {
-                state.status.value = BackendStatus.Idle
-                true
-            }
-        }
+    fun tryBeginStop(backend: IdentifyExecutionBackend): Boolean = delegate.tryBeginStop(backend)
+
+    fun closeIfIdle(backend: IdentifyExecutionBackend): Boolean = delegate.closeIfIdle(backend)
+
+    fun markStopped(backend: IdentifyExecutionBackend) {
+        delegate.markStopped(backend)
+    }
 
     fun markRunning(
         backend: IdentifyExecutionBackend,
         running: Boolean,
     ) {
-        synchronized(lock) {
-            val state = states.getValue(backend)
-            state.status.value =
-                if (running) {
-                    BackendStatus.Running
-                } else {
-                    BackendStatus.Idle
-                }
-        }
-    }
-
-    private fun release(backend: IdentifyExecutionBackend) {
-        synchronized(lock) {
-            val state = states.getValue(backend)
-            state.leaseCount.value = (state.leaseCount.value - 1).coerceAtLeast(0)
-        }
+        delegate.markRunning(backend, running)
     }
 
     private fun startBackend(

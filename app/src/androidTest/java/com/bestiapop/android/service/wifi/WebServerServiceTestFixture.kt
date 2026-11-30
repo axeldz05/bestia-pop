@@ -42,6 +42,7 @@ internal object WebServerServiceTestContract {
 internal data class TestHttpResponse(
     val code: Int,
     val body: String,
+    val cookiePair: String? = null,
 )
 
 internal data class RunningWebServer(
@@ -70,6 +71,9 @@ internal class WebServerServiceTestFixture : AutoCloseable {
     private val audioStore = MusicFileStore(context)
     private var activityScenario: ActivityScenario<MainActivity>? = null
 
+    private var sessionCookie: String? = null
+    private var csrfToken: String? = null
+
     fun prepare() {
         grantStartupPermissions()
         stopAndAwait()
@@ -95,16 +99,42 @@ internal class WebServerServiceTestFixture : AutoCloseable {
         }
     }
 
-    fun getExistingFiles(): TestHttpResponse = executeLocalHttp(method = "GET", path = "/existing-files")
+    fun getExistingFiles(): TestHttpResponse {
+        ensureAuthenticated()
+        return executeLocalHttp(method = "GET", path = "/existing-files", includeAuth = true)
+    }
 
     fun uploadGeneratedPcmWav(): TestHttpResponse {
+        ensureAuthenticated()
         val wav = PcmWavFixture.generate(durationMs = 750, toneHz = 440.0)
         return executeLocalHttp(
             method = "POST",
             path = "/upload-file?name=${WebServerServiceTestContract.FILE_NAME}",
             body = wav,
             contentType = "audio/wav",
+            includeAuth = true,
         )
+    }
+
+    private fun ensureAuthenticated() {
+        if (sessionCookie != null && csrfToken != null) return
+        val pin =
+            awaitValue("WebServerService serverPin") {
+                WebServerService.serverPin.value
+            }
+        val payload = """{"pin":"$pin"}""".toByteArray(Charsets.UTF_8)
+        val authResponse =
+            executeLocalHttp(
+                method = "POST",
+                path = "/auth",
+                body = payload,
+                contentType = "application/json",
+                includeAuth = false,
+            )
+        check(authResponse.code == 200) { "WiFi auth failed: ${authResponse.code}" }
+        val json = org.json.JSONObject(authResponse.body)
+        csrfToken = json.getString("csrfToken")
+        sessionCookie = authResponse.cookiePair ?: error("Missing Set-Cookie from /auth")
     }
 
     fun awaitCompletedTransfer(): WifiTransferItem =
@@ -178,6 +208,8 @@ internal class WebServerServiceTestFixture : AutoCloseable {
     }
 
     fun stopAndAwait() {
+        sessionCookie = null
+        csrfToken = null
         context.stopService(Intent(context, WebServerService::class.java))
         await("WebServerService stop, foreground demotion and notification removal") {
             WebServerService.serverState.value == null &&
@@ -237,6 +269,7 @@ internal class WebServerServiceTestFixture : AutoCloseable {
         path: String,
         body: ByteArray = ByteArray(0),
         contentType: String? = null,
+        includeAuth: Boolean = false,
     ): TestHttpResponse {
         val responseBytes =
             Socket().use { socket ->
@@ -250,6 +283,10 @@ internal class WebServerServiceTestFixture : AutoCloseable {
                         append("$method $path HTTP/1.1\r\n")
                         append("Host: localhost:${WebServerService.PORT}\r\n")
                         append("Connection: close\r\n")
+                        if (includeAuth) {
+                            sessionCookie?.let { append("Cookie: $it\r\n") }
+                            csrfToken?.let { append("X-BestiaPop-Token: $it\r\n") }
+                        }
                         contentType?.let { append("Content-Type: $it\r\n") }
                         append("Content-Length: ${body.size}\r\n")
                         append("\r\n")
@@ -284,7 +321,15 @@ internal class WebServerServiceTestFixture : AutoCloseable {
             } else {
                 encodedBody
             }
-        return TestHttpResponse(statusCode, responseBody.toString(Charsets.UTF_8))
+        val cookiePair =
+            headerText
+                .lineSequence()
+                .firstOrNull { it.startsWith("Set-Cookie:", ignoreCase = true) }
+                ?.substringAfter(':')
+                ?.trim()
+                ?.substringBefore(';')
+                ?.takeIf { it.isNotBlank() }
+        return TestHttpResponse(statusCode, responseBody.toString(Charsets.UTF_8), cookiePair)
     }
 
     private fun grantStartupPermissions() {

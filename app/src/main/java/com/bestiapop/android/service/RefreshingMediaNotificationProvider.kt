@@ -11,10 +11,9 @@ import androidx.media3.session.MediaSession
 import com.google.common.collect.ImmutableList
 
 /**
- * Routes async artwork completion back through MediaSessionService's normal update hook.
- *
- * Media3's internal artwork callback recomputes foreground demand without the Remote-IDLE
- * override supplied by MusicService. Triggering a fresh update keeps that policy in one place.
+ * Tracks the latest built [MediaNotification] while delegating notification creation and async
+ * callback delivery to [DefaultMediaNotificationProvider] so [MusicService] can recover foreground
+ * promotion directly when Android rejects background FGS start.
  */
 @UnstableApi
 internal class RefreshingMediaNotificationProvider(
@@ -22,7 +21,6 @@ internal class RefreshingMediaNotificationProvider(
     notificationId: Int,
     channelId: String,
     channelNameResourceId: Int,
-    private val requestNotificationRefresh: () -> Unit,
 ) : MediaNotification.Provider {
     private val delegate =
         DefaultMediaNotificationProvider

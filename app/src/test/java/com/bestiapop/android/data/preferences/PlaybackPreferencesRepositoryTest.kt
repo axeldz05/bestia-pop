@@ -8,6 +8,8 @@ import com.bestiapop.android.testutil.TemporaryPreferencesDataStore
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.experimental.categories.Category
 import org.junit.runner.RunWith
@@ -97,6 +99,66 @@ class PlaybackPreferencesRepositoryTest {
                         .first(),
                 )
             } finally {
+                storage.close()
+            }
+        }
+
+    @Test
+    fun equalizerOverlay_staysSyncedAcrossDynamicToggleAndRuleMutations() =
+        runTest {
+            val storage =
+                TemporaryPreferencesDataStore(
+                    ApplicationProvider.getApplicationContext(),
+                    "playback-preferences-eq-overlay",
+                )
+            val repository = PlaybackPreferencesRepository(storage.dataStore)
+            try {
+                val live =
+                    EqualizerSettings(
+                        enabled = true,
+                        dynamicEnabled = true,
+                        bandCount = 5,
+                        bandGainsDb = listOf(4f, 1f, 0f, -1f, 3f),
+                        presetName = EQUALIZER_PRESET_CUSTOM,
+                    )
+                repository.setEqualizerSettingsLive(live)
+
+                repository.setDynamicEqualizerEnabled(false)
+                assertFalse(
+                    repository.settingsFlow
+                        .first()
+                        .equalizerSettings.dynamicEnabled,
+                )
+
+                val rule =
+                    DynamicEqualizerRule(
+                        id = "rule-overlay-test",
+                        targetType = EqualizerTargetType.SONG,
+                        targetKey = "artist|title",
+                        targetName = "Title",
+                        targetArtist = "Artist",
+                        bandCount = 5,
+                        bandGainsDb = listOf(4f, 1f, 0f, -1f, 3f),
+                        presetName = EQUALIZER_PRESET_CUSTOM,
+                    )
+                repository.saveDynamicEqualizerRule(rule)
+                assertTrue(
+                    repository.settingsFlow
+                        .first()
+                        .equalizerSettings.dynamicRules
+                        .any { it.id == rule.id },
+                )
+
+                repository.removeDynamicEqualizerRule(rule.id)
+                assertTrue(
+                    repository.settingsFlow
+                        .first()
+                        .equalizerSettings.dynamicRules
+                        .none { it.id == rule.id },
+                )
+            } finally {
+                repository.setEqualizerSettings(EqualizerSettings())
+                repository.settingsFlow.first()
                 storage.close()
             }
         }

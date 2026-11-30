@@ -37,12 +37,13 @@ internal class PlaybackAnalyticsCoordinator(
     fun creditItemPlayback(
         item: PlayableItem?,
         completed: Boolean = false,
+        positionOverrideMs: Long? = null,
     ) {
         val playedMs =
             if (completed && item != null && item.durationMs > 0L) {
                 item.durationMs
             } else {
-                getPlaybackPositionMs()
+                maxOf(getPlaybackPositionMs(), positionOverrideMs ?: 0L)
             }
         if (playedMs > 0L) {
             dependencies.listenTracker.creditPlaybackTime(playedMs)

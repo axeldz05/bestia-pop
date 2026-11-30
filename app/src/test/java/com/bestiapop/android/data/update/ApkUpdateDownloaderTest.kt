@@ -116,7 +116,39 @@ class ApkUpdateDownloaderTest {
             assertEquals(TEST_USER_AGENT, server.takeRequest().getHeader("User-Agent"))
         }
 
-    private fun downloader(validator: ApkValidator = ApkValidator { Result.success(Unit) }): ApkUpdateDownloader =
+    @Test
+    fun untrustedUrlAndRedirect_failWithoutWritingFiles() =
+        runBlocking {
+            val untrustedInitial =
+                downloader(isAllowedDownloadUrl = GitHubReleaseUrls::isAllowedAssetUrl).download(
+                    "http://github.com/o/r/releases/download/v1/BestiaPop.apk",
+                    destination,
+                    TEST_USER_AGENT,
+                ) {}
+            assertTrue(untrustedInitial.isFailure)
+            assertNoPublishedFiles()
+
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .setHeader("Location", "https://evil.example/payload.apk"),
+            )
+            val untrustedRedirect =
+                downloader(
+                    isAllowedDownloadUrl = { url -> url.host == server.url("/").host },
+                ).download(
+                    server.url("/redirect.apk").toString(),
+                    destination,
+                    TEST_USER_AGENT,
+                ) {}
+            assertTrue(untrustedRedirect.isFailure)
+            assertNoPublishedFiles()
+        }
+
+    private fun downloader(
+        validator: ApkValidator = ApkValidator { Result.success(Unit) },
+        isAllowedDownloadUrl: (okhttp3.HttpUrl) -> Boolean = { true },
+    ): ApkUpdateDownloader =
         ApkUpdateDownloader(
             http =
                 OkHttpClient
@@ -125,6 +157,7 @@ class ApkUpdateDownloaderTest {
                     .readTimeout(1, TimeUnit.SECONDS)
                     .build(),
             validator = validator,
+            isAllowedDownloadUrl = isAllowedDownloadUrl,
         )
 
     private fun partFile(): File = File(directory, "${destination.name}.part")

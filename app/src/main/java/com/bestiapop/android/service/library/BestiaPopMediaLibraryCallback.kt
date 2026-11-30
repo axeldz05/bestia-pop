@@ -51,7 +51,7 @@ internal class BestiaPopMediaLibraryCallback(
     private val audioStore: MusicFileStore,
     private val browseProvider: MediaLibraryBrowseProvider,
     private val publishShuffleExtras: () -> Unit,
-    private val applyShuffleOrder: (IntArray?) -> Unit,
+    private val applyShuffleOrder: (IntArray?, Boolean?) -> Unit,
 ) : MediaLibrarySession.Callback {
     override fun onConnectAsync(
         session: MediaSession,
@@ -219,7 +219,21 @@ internal class BestiaPopMediaLibraryCallback(
         val indices =
             args.getIntArray(MusicService.EXTRA_SHUFFLE_ORDER)
                 ?: customCommand.customExtras.getIntArray(MusicService.EXTRA_SHUFFLE_ORDER)
-        applyShuffleOrder(indices)
+        val explicitEnabled =
+            when {
+                args.containsKey(MusicService.EXTRA_SHUFFLE_ENABLED) -> {
+                    args.getBoolean(MusicService.EXTRA_SHUFFLE_ENABLED)
+                }
+
+                customCommand.customExtras.containsKey(MusicService.EXTRA_SHUFFLE_ENABLED) -> {
+                    customCommand.customExtras.getBoolean(MusicService.EXTRA_SHUFFLE_ENABLED)
+                }
+
+                else -> {
+                    null
+                }
+            }
+        applyShuffleOrder(indices, explicitEnabled)
         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
     }
 
@@ -229,7 +243,7 @@ internal class BestiaPopMediaLibraryCallback(
         isForPlayback: Boolean,
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
         serviceFuture {
-            val playbackSettings = application.playbackRuntime.playbackSettings.value
+            val playbackSettings = application.playbackRuntime.awaitPlaybackSettings()
             val shouldAutoPlay = !isForPlayback || playbackSettings.autoplayOnLaunch || application.playbackRuntime.isPlaying.value
             if (isForPlayback && !shouldAutoPlay) {
                 throw UnsupportedOperationException("Playback resumption for auto-playback is disabled")

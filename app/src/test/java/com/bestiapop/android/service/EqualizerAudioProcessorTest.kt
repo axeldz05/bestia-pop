@@ -128,6 +128,164 @@ class EqualizerAudioProcessorTest {
         assertEquals(1.0f, processor.autoPreampGain, 0.001f)
     }
 
+    @Test
+    fun supportsPcmFloat24BitAnd32BitEncodings_modifiesAudioWithoutBypass() {
+        val freqs = listOf(60, 250, 1000, 4000, 16000)
+        val gains = listOf(6f, 4f, 0f, 3f, 6f)
+
+        // PCM Float
+        val floatProc =
+            EqualizerAudioProcessor().apply {
+                configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
+                isEnabled = true
+                flush(AudioProcessor.StreamMetadata.DEFAULT)
+                updateBands(freqs, gains)
+            }
+        val floatInput = List(32) { i -> (0.4 * kotlin.math.sin(2.0 * Math.PI * 1000.0 * i / 48000.0)).toFloat() }
+        val floatInBuf =
+            ByteBuffer.allocateDirect(floatInput.size * 4).order(ByteOrder.nativeOrder()).apply {
+                floatInput.forEach { putFloat(it) }
+                flip()
+            }
+        floatProc.queueInput(floatInBuf)
+        val floatOutBuf = floatProc.output
+        val floatOutput =
+            buildList {
+                while (floatOutBuf.remaining() >= 4) add(floatOutBuf.float)
+            }
+        assertEquals(floatInput.size, floatOutput.size)
+        assertTrue(floatOutput.all { it.isFinite() && it in -1f..1f })
+        assertNotEquals(floatInput, floatOutput)
+
+        // PCM 24-bit
+        val proc24 =
+            EqualizerAudioProcessor().apply {
+                configure(AudioProcessor.AudioFormat(48_000, 1, C.ENCODING_PCM_24BIT))
+                isEnabled = true
+                flush(AudioProcessor.StreamMetadata.DEFAULT)
+                updateBands(freqs, gains)
+            }
+        val samples24 = List(24) { i -> (4_000_000.0 * kotlin.math.sin(2.0 * Math.PI * 1000.0 * i / 48000.0)).toInt() }
+        val in24 =
+            ByteBuffer.allocateDirect(samples24.size * 3).order(ByteOrder.LITTLE_ENDIAN).apply {
+                samples24.forEach { v ->
+                    put((v and 0xFF).toByte())
+                    put(((v ushr 8) and 0xFF).toByte())
+                    put(((v ushr 16) and 0xFF).toByte())
+                }
+                flip()
+            }
+        proc24.queueInput(in24)
+        val out24 = proc24.output
+        assertEquals(samples24.size * 3, out24.remaining())
+
+        // PCM 32-bit
+        val proc32 =
+            EqualizerAudioProcessor().apply {
+                configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_32BIT))
+                isEnabled = true
+                flush(AudioProcessor.StreamMetadata.DEFAULT)
+                updateBands(freqs, gains)
+            }
+        val samples32 = List(24) { i -> (900_000_000.0 * kotlin.math.sin(2.0 * Math.PI * 1000.0 * i / 48000.0)).toInt() }
+        val in32 =
+            ByteBuffer.allocateDirect(samples32.size * 4).order(ByteOrder.nativeOrder()).apply {
+                samples32.forEach { putInt(it) }
+                flip()
+            }
+        proc32.queueInput(in32)
+        val out32 = proc32.output
+        val decoded32 =
+            buildList {
+                while (out32.remaining() >= 4) add(out32.int)
+            }
+        assertEquals(samples32.size, decoded32.size)
+        assertNotEquals(samples32, decoded32)
+    }
+
+    @Test
+    fun concurrentUpdateBandsOnConfigureAndQueueInput_remainsThreadSafe() {
+        val processor = configuredProcessor(channels = 2, enabled = true)
+        val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val running =
+            java.util.concurrent.atomic
+                .AtomicBoolean(true)
+
+        val writer =
+            Thread {
+                try {
+                    val freqs5 = listOf(60, 250, 1000, 4000, 16000)
+                    val freqs10 = listOf(32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
+                    for (iter in 0 until 200) {
+                        if (iter % 2 == 0) {
+                            processor.updateBands(freqs5, listOf(5f, 2f, 0f, -2f, 4f))
+                        } else {
+                            processor.updateBands(freqs10, List(10) { (it % 5).toFloat() })
+                        }
+                        if (iter % 15 == 0) {
+                            processor.isEnabled = false
+                            processor.isEnabled = true
+                        }
+                    }
+                } catch (t: Throwable) {
+                    errors.add(t)
+                } finally {
+                    running.set(false)
+                }
+            }
+
+        val reader =
+            Thread {
+                try {
+                    val samples = List(64) { i -> ((i - 32) * 400).toShort() }
+                    var step = 0
+                    while (running.get()) {
+                        if (step % 25 == 0) {
+                            val sr = if (step % 50 == 0) 44_100 else 48_000
+                            processor.configure(AudioProcessor.AudioFormat(sr, 2, C.ENCODING_PCM_16BIT))
+                            processor.flush(AudioProcessor.StreamMetadata.DEFAULT)
+                        }
+                        val out = queue(processor, samples)
+                        assertEquals(samples.size, out.size)
+                        step++
+                    }
+                } catch (t: Throwable) {
+                    errors.add(t)
+                }
+            }
+
+        writer.start()
+        reader.start()
+        writer.join(10_000)
+        running.set(false)
+        reader.join(10_000)
+
+        assertTrue("Expected zero concurrency errors, got $errors", errors.isEmpty())
+    }
+
+    @Test
+    fun partialPcm16Frames_doNotThrowAndLeaveRemainderUnconsumed() {
+        val processor =
+            configuredProcessor(channels = 2, enabled = true).apply {
+                updateBands(listOf(60, 250, 1000, 4000, 16000), listOf(3f, 0f, 0f, 0f, 0f))
+            }
+        val input =
+            ByteBuffer
+                .allocateDirect(5)
+                .order(ByteOrder.nativeOrder())
+                .apply {
+                    putShort(1_000)
+                    putShort(2_000)
+                    put(0x42.toByte())
+                    flip()
+                }
+
+        processor.queueInput(input)
+
+        assertEquals(4, processor.output.remaining())
+        assertEquals(1, input.remaining())
+    }
+
     private fun configuredProcessor(
         channels: Int,
         enabled: Boolean,

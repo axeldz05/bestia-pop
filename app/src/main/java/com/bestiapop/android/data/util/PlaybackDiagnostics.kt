@@ -248,8 +248,9 @@ object PlaybackDiagnostics {
                     com.bestiapop.android.data.system.SystemStabilityMonitor
                         .formatReason(info.reason)
                 val description = info.description ?: "none"
-                val pssMb = info.pss / 1024 / 1024
-                val rssMb = info.rss / 1024 / 1024
+                // ApplicationExitInfo reports pss and rss in KiB.
+                val pssMb = info.pss / 1024L
+                val rssMb = info.rss / 1024L
                 log(
                     TAG_SYSTEM,
                     "  [$index] reason=$reasonName (${info.reason}), timestamp=${info.timestamp}, " +
@@ -264,11 +265,9 @@ object PlaybackDiagnostics {
     private fun installUncaughtExceptionHandler() {
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            error(
-                TAG_SYSTEM,
-                "!!! UNCAUGHT EXCEPTION on thread '${thread.name}' !!!: ${throwable.message}",
-                throwable,
-            )
+            val msg = "!!! UNCAUGHT EXCEPTION on thread '${thread.name}' !!!: ${throwable.message}"
+            safeLogE(TAG_SYSTEM, msg, throwable)
+            CrashReporter.log("[FATAL][$TAG_SYSTEM] $msg")
             defaultHandler?.uncaughtException(thread, throwable)
         }
     }
@@ -292,19 +291,9 @@ object PlaybackDiagnostics {
                     ?.clear()
             } catch (_: Throwable) {
             }
-            System.gc()
         }
 
         override fun onTrimMemory(level: Int) {
-            if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-                try {
-                    coil.Coil
-                        .imageLoader(application)
-                        .memoryCache
-                        ?.clear()
-                } catch (_: Throwable) {
-                }
-            }
             val levelName =
                 com.bestiapop.android.data.system.SystemStabilityMonitor
                     .formatTrimMemoryLevel(level) ?: "LEVEL_$level"

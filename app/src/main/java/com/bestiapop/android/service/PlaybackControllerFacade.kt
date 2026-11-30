@@ -36,6 +36,12 @@ internal interface PlaybackControllerFacade {
 
         fun onPositionDiscontinuity(positionMs: Long) = Unit
 
+        fun onPositionDiscontinuity(
+            oldPositionMs: Long,
+            newPositionMs: Long,
+            mediaItemChanged: Boolean,
+        ) = onPositionDiscontinuity(newPositionMs)
+
         fun onRepeatModeChanged(repeatMode: Int) = Unit
 
         fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = Unit
@@ -233,7 +239,11 @@ internal class MediaControllerFacade(
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
-                runtimeListener?.onPositionDiscontinuity(newPosition.positionMs)
+                runtimeListener?.onPositionDiscontinuity(
+                    oldPositionMs = oldPosition.positionMs,
+                    newPositionMs = newPosition.positionMs,
+                    mediaItemChanged = oldPosition.mediaItemIndex != newPosition.mediaItemIndex,
+                )
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
@@ -264,6 +274,7 @@ internal class MediaControllerFacade(
             controller.shuffleModeEnabled = value
             val args =
                 Bundle().apply {
+                    putBoolean(MusicService.EXTRA_SHUFFLE_ENABLED, value)
                     putIntArray(
                         MusicService.EXTRA_SHUFFLE_ORDER,
                         if (value) IntArray(controller.mediaItemCount) { it } else IntArray(0),

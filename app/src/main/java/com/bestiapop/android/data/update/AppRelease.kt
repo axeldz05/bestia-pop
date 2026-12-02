@@ -51,5 +51,5 @@ object GitHubReleaseUrls {
     fun apiReleasesUrl(repository: String): String =
         "https://api.github.com/repos/${repository.trim()}/releases?per_page=$RELEASES_PAGE_SIZE"
 
-    private const val RELEASES_PAGE_SIZE = 30
+    private const val RELEASES_PAGE_SIZE = 10
 }

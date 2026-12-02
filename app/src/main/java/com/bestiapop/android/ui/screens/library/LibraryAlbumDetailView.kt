@@ -102,6 +102,14 @@ fun LibraryAlbumDetailView(
         } else if (matchingCatalog?.isLoading == true) {
             fetchedCandidates = emptyList()
         } else if (!isOfflineMode && albumArtist.isNotBlank() && albumName.isNotBlank()) {
+            val hasCached =
+                MetadataFetcher.getCachedAlbumTrackCandidates(
+                    albumTitle = albumName,
+                    artistName = albumArtist,
+                ) != null
+            if (!hasCached && localSongs.isNotEmpty() && viewModel.isNetworkMetered()) {
+                return@LaunchedEffect
+            }
             try {
                 val candidates =
                     withContext(Dispatchers.IO) {

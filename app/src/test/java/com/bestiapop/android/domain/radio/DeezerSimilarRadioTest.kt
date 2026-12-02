@@ -4,11 +4,15 @@ import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.TrackIdentity
 import com.bestiapop.android.data.model.toPlayable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 class DeezerSimilarRadioTest {
     private fun song(
@@ -172,5 +176,37 @@ class DeezerSimilarRadioTest {
             assertTrue(result.any { it.title == "Radio Track" })
             assertTrue(result.any { it.title == "Top 101" })
             assertTrue(result.any { it.title == "Top 102" })
+        }
+
+    @Test
+    fun deduplicatesConcurrentPoolRequestsForSameArtist() =
+        runBlocking {
+            val resolveCount = AtomicInteger(0)
+            val radioCount = AtomicInteger(0)
+            val radio =
+                DeezerSimilarRadio(
+                    resolveArtistId = {
+                        resolveCount.incrementAndGet()
+                        delay(40)
+                        77L
+                    },
+                    fetchArtistRadio = {
+                        radioCount.incrementAndGet()
+                        listOf(hint("Track 1", "Neighbor"), hint("Track 2", "Neighbor 2"))
+                    },
+                    fetchRelatedArtistIds = { _, _ -> emptyList() },
+                    fetchArtistTop = { _, _ -> emptyList() },
+                    fetchItunesArtistSongs = { _, _ -> emptyList() },
+                )
+            val seed = song(1, "Seed", "Artist A").toPlayable()
+            val results =
+                (1..3)
+                    .map {
+                        async { radio.suggest(seed, emptyList(), emptySet(), limit = 2) }
+                    }.awaitAll()
+
+            assertEquals(1, resolveCount.get())
+            assertEquals(1, radioCount.get())
+            assertTrue(results.all { it.size == 2 })
         }
 }

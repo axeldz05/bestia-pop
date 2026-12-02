@@ -443,6 +443,14 @@ class MetadataFetcherIntegrationTest {
     @Test
     fun fetchArtistDiscography_singleFlightDeduplicatesConcurrentCalls_andCachesSingles() =
         runBlocking {
+            val local = server.url("/").toString().trimEnd('/')
+            YouTubeExtractor.configureForTest(
+                OkHttpClient
+                    .Builder()
+                    .callTimeout(1, TimeUnit.SECONDS)
+                    .build(),
+                YouTubeEndpoints(webBaseUrl = "$local/", googleApiBaseUrl = "$local/"),
+            )
             val artistSearchCount = AtomicInteger(0)
             val albumsCount = AtomicInteger(0)
             val topCount = AtomicInteger(0)
@@ -483,18 +491,22 @@ class MetadataFetcherIntegrationTest {
                     }
                 }
 
-            val results =
-                listOf(
-                    async { MetadataFetcher.fetchArtistDiscography("Solo Artist") },
-                    async { MetadataFetcher.fetchArtistDiscography("solo artist") },
-                ).awaitAll()
+            try {
+                val results =
+                    listOf(
+                        async { MetadataFetcher.fetchArtistDiscography("Solo Artist") },
+                        async { MetadataFetcher.fetchArtistDiscography("solo artist") },
+                    ).awaitAll()
 
-            assertEquals(1, artistSearchCount.get())
-            assertEquals(1, albumsCount.get())
-            assertEquals(1, topCount.get())
-            assertEquals(1, results[0].singlesAndEps.size)
-            assertEquals(1, results[1].singlesAndEps.size)
-            assertNotNull(MetadataFetcher.getCachedArtistDiscography("Solo Artist"))
+                assertEquals(1, artistSearchCount.get())
+                assertEquals(1, albumsCount.get())
+                assertEquals(1, topCount.get())
+                assertEquals(1, results[0].singlesAndEps.size)
+                assertEquals(1, results[1].singlesAndEps.size)
+                assertNotNull(MetadataFetcher.getCachedArtistDiscography("Solo Artist"))
+            } finally {
+                YouTubeExtractor.resetTestOverrides()
+            }
         }
 
     @Test
@@ -514,6 +526,86 @@ class MetadataFetcherIntegrationTest {
             assertTrue(json!!.optBoolean("ok"))
             assertEquals(2, server.server.requestCount)
         }
+
+    @Test
+    fun fetchFullTrackMetadata_skipsItunesAndCachesWhenDeezerComplete() =
+        runBlocking {
+            enqueueJson(
+                """
+                {
+                  "data": [{
+                    "id": 202,
+                    "title": "Complete Song",
+                    "duration": 210,
+                    "track_position": 3,
+                    "artist": {"name": "Artist X"},
+                    "album": {"title": "Real Album", "cover_big": "https://cdn.invalid/cover.jpg"}
+                  }]
+                }
+                """,
+            )
+
+            val first = MetadataFetcher.fetchFullTrackMetadata("Artist X", "Complete Song")
+            val second = MetadataFetcher.fetchFullTrackMetadata("Artist X", "Complete Song")
+
+            assertNotNull(first)
+            assertEquals("Real Album", first?.album)
+            assertEquals(3, first?.trackNumber)
+            assertEquals(first, second)
+            // Only 1 Deezer request — iTunes skipped and repeat call hits cache
+            assertEquals(1, server.server.requestCount)
+        }
+
+    @Test
+    fun fetchAlbumTrackCandidates_skipsItunesWhenDeezerMatchesExpectedTrackCount() =
+        runBlocking {
+            enqueueJson("""{"data":[{"id":777,"name":"Band Y"}]}""")
+            enqueueJson(
+                """
+                {
+                  "id": 888,
+                  "title": "Full Album",
+                  "nb_tracks": 1,
+                  "tracks": {
+                    "data": [{
+                      "id": 3001,
+                      "title": "Only Track",
+                      "artist": {"name": "Band Y"},
+                      "duration": 240,
+                      "track_position": 1
+                    }]
+                  }
+                }
+                """,
+            )
+
+            val tracks =
+                MetadataFetcher.fetchAlbumTrackCandidates(
+                    albumId = "888",
+                    albumTitle = "Full Album",
+                    artistName = "Band Y",
+                    albumCoverUrl = "https://cdn.invalid/album.jpg",
+                )
+
+            assertEquals(1, tracks.size)
+            assertEquals(2, server.server.requestCount)
+        }
+
+    @Test
+    fun coverHelpers_prefer500pxDeezerTracksAnd400pxItunes() {
+        assertEquals(
+            "https://cdn.invalid/500.jpg",
+            MetadataFetcher.pickTrackCoverUrl(null, "https://cdn.invalid/500.jpg", "https://cdn.invalid/1000.jpg"),
+        )
+        assertEquals(
+            "https://cdn.invalid/1000.jpg",
+            MetadataFetcher.pickCoverUrl("https://cdn.invalid/1000.jpg", "https://cdn.invalid/500.jpg"),
+        )
+        assertEquals(
+            "https://cdn.invalid/400x400bb.jpg",
+            MetadataFetcher.normalizeItunesArtwork("https://cdn.invalid/100x100bb.jpg"),
+        )
+    }
 
     private fun enqueueJson(body: String) {
         server.enqueue(

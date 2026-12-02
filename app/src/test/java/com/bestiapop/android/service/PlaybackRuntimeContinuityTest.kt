@@ -212,6 +212,23 @@ class PlaybackRuntimeContinuityTest {
     }
 
     @Test
+    fun meteredNetwork_limitsPrefetchToNextTrackOnly() {
+        val stream = FakeStreamAccess()
+        val fixture = fixture(streamAccess = stream, isMetered = { true })
+        try {
+            val remotes = (0..3).map { remote("q$it", "Remote $it") }
+            fixture.runtime.attachUi()
+            fixture.runtime.playPlayableCollection(remotes, rotate = false)
+
+            assertTrue("current track N should resolve", "q0" in stream.resolvedQueries)
+            assertTrue("N+1 should still prefetch on metered", "q1" in stream.resolvedQueries)
+            assertTrue("N+2 must NOT prefetch on metered", "q2" !in stream.resolvedQueries)
+        } finally {
+            fixture.close()
+        }
+    }
+
+    @Test
     fun detachUi_keepsRemoteErrorRecoveryOwnedByRuntime() {
         val stream = FakeStreamAccess()
         val fixture = fixture(streamAccess = stream)
@@ -2876,6 +2893,7 @@ class PlaybackRuntimeContinuityTest {
         touchItemLastPlayed: suspend (PlayableItem, Long) -> Unit = { _, _ -> },
         ioDispatcher: CoroutineDispatcher = dispatcher,
         isOnline: () -> Boolean = { true },
+        isMetered: () -> Boolean = { false },
     ): Fixture {
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
         val clock = AtomicLong(10_000L)
@@ -2894,6 +2912,7 @@ class PlaybackRuntimeContinuityTest {
                     saveDownloads = saveDownloads,
                     radioSuggester = radioSuggester,
                     isOnline = isOnline,
+                    isMetered = isMetered,
                     clockMs = clockMs ?: clock::get,
                     elapsedRealtimeMs = clock::get,
                     controllerReconnectBackoffMs = controllerReconnectBackoffMs,

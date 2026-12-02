@@ -79,7 +79,7 @@ internal class OnlineTrackDownloadOperator(
             }
 
             val ytStream =
-                resolveTrackStreamForDownload(track, forceRefresh = true).getOrElse { e ->
+                resolveTrackStreamForDownload(track, forceRefresh = false).getOrElse { e ->
                     throw IOException(e.message ?: "No se pudo resolver el stream de YouTube")
                 }
             val downloadUrl = ytStream.audioUrl

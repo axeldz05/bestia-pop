@@ -21,14 +21,7 @@ class StreamResolver internal constructor(
         expected: TrackMeta?,
         fallbackQuery: String?,
         excludedClients: Set<String>,
-    ) -> YouTubeExtractResult = { q, exp, fb, excl ->
-        YouTubeExtractor.extractAudioStreamDetailed(
-            urlOrQuery = q,
-            expected = exp,
-            fallbackQuery = fb,
-            excludedClients = excl,
-        )
-    },
+    ) -> YouTubeExtractResult = DEFAULT_EXTRACT,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val ttlMs: Long = DEFAULT_TTL_MS,
     private val onKeyLockReserved: suspend (String, Any) -> Unit = { _, _ -> },
@@ -111,6 +104,7 @@ class StreamResolver internal constructor(
                 expected = expected,
                 fallbackQuery = fallbackQuery,
                 excludedClients = excludedClients,
+                forDownload = true,
             ).map { it.stream }
         }
     }
@@ -262,15 +256,26 @@ class StreamResolver internal constructor(
         expected: TrackMeta? = null,
         fallbackQuery: String? = null,
         excludedClients: Set<String> = emptySet(),
+        forDownload: Boolean = false,
     ): Result<CachedExtraction> =
         when (
             val result =
-                extractDetailed(
-                    query,
-                    expected,
-                    fallbackQuery,
-                    excludedClients,
-                )
+                if (forDownload && extractDetailed === DEFAULT_EXTRACT) {
+                    YouTubeExtractor.extractAudioStreamDetailed(
+                        urlOrQuery = query,
+                        expected = expected,
+                        fallbackQuery = fallbackQuery,
+                        excludedClients = excludedClients,
+                        forDownload = true,
+                    )
+                } else {
+                    extractDetailed(
+                        query,
+                        expected,
+                        fallbackQuery,
+                        excludedClients,
+                    )
+                }
         ) {
             is YouTubeExtractResult.Success -> {
                 val stream = result.result
@@ -366,5 +371,19 @@ class StreamResolver internal constructor(
 
         /** Two keys per resolution (`q:` + `id:`), so this holds a few hundred distinct tracks. */
         private const val MAX_CACHE_ENTRIES = 256
+
+        private val DEFAULT_EXTRACT: suspend (
+            queryOrId: String,
+            expected: TrackMeta?,
+            fallbackQuery: String?,
+            excludedClients: Set<String>,
+        ) -> YouTubeExtractResult = { q, exp, fb, excl ->
+            YouTubeExtractor.extractAudioStreamDetailed(
+                urlOrQuery = q,
+                expected = exp,
+                fallbackQuery = fb,
+                excludedClients = excl,
+            )
+        }
     }
 }

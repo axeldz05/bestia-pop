@@ -1966,6 +1966,7 @@ class PlaybackRuntime internal constructor(
                             }
                         },
                         isOnline = connectivity::isCurrentlyOnline,
+                        isMetered = connectivity::isMetered,
                         persistShuffle = playbackPreferences::setLastShuffleEnabled,
                         persistRepeat = playbackPreferences::setLastRepeatMode,
                         touchItemLastPlayed = repository::touchItemLastPlayed,

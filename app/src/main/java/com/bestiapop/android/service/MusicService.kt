@@ -45,6 +45,7 @@ import com.bestiapop.android.MainActivity
 import com.bestiapop.android.R
 import com.bestiapop.android.data.model.TrackIdentity
 import com.bestiapop.android.data.model.TrackMeta
+import com.bestiapop.android.data.network.ConnectivityObserver
 import com.bestiapop.android.data.network.GoogleVideoRange
 import com.bestiapop.android.data.preferences.MAX_VOLUME_BOOST_GAIN_MB
 import com.bestiapop.android.data.preferences.PlaybackPreferencesRepository
@@ -71,10 +72,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private const val EXOPLAYER_MIN_BUFFER_MS = 15_000
-private const val EXOPLAYER_MAX_BUFFER_MS = 50_000
+private const val EXOPLAYER_MAX_BUFFER_MS = 35_000
+private const val EXOPLAYER_METERED_MIN_BUFFER_MS = 10_000
+private const val EXOPLAYER_METERED_MAX_BUFFER_MS = 20_000
 private const val EXOPLAYER_BUFFER_FOR_PLAYBACK_MS = 250
 private const val EXOPLAYER_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 500
 private const val EXOPLAYER_TARGET_AUDIO_BUFFER_BYTES = 1024 * 1024 // 1 MB
+private const val EXOPLAYER_METERED_TARGET_AUDIO_BUFFER_BYTES = 512 * 1024 // 512 KB
 
 @OptIn(UnstableApi::class)
 class MusicService : MediaLibraryService() {
@@ -143,6 +147,7 @@ class MusicService : MediaLibraryService() {
             MediaLibrarySession
                 .Builder(this, p, callback)
                 .setSessionActivity(mainActivityPendingIntent())
+                .setBitmapLoader(CoilBitmapLoader(this, serviceScope))
                 .build()
 
         val playbackPreferences = PlaybackPreferencesRepository(this)
@@ -331,16 +336,18 @@ class MusicService : MediaLibraryService() {
                         .build()
             }
 
+        val metered = ConnectivityObserver(this).isMetered()
         val loadControl =
             DefaultLoadControl
                 .Builder()
                 .setBufferDurationsMs(
-                    EXOPLAYER_MIN_BUFFER_MS,
-                    EXOPLAYER_MAX_BUFFER_MS,
+                    if (metered) EXOPLAYER_METERED_MIN_BUFFER_MS else EXOPLAYER_MIN_BUFFER_MS,
+                    if (metered) EXOPLAYER_METERED_MAX_BUFFER_MS else EXOPLAYER_MAX_BUFFER_MS,
                     EXOPLAYER_BUFFER_FOR_PLAYBACK_MS,
                     EXOPLAYER_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
-                ).setTargetBufferBytes(EXOPLAYER_TARGET_AUDIO_BUFFER_BYTES)
-                .setPrioritizeTimeOverSizeThresholds(true)
+                ).setTargetBufferBytes(
+                    if (metered) EXOPLAYER_METERED_TARGET_AUDIO_BUFFER_BYTES else EXOPLAYER_TARGET_AUDIO_BUFFER_BYTES,
+                ).setPrioritizeTimeOverSizeThresholds(false)
                 .build()
 
         val newPlayer =

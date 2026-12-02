@@ -1,5 +1,7 @@
 package com.bestiapop.android.data.network
 
+import android.content.Context
+import androidx.core.content.edit
 import com.bestiapop.android.BuildConfig
 import com.bestiapop.android.data.model.CatalogPlaylist
 import com.bestiapop.android.data.model.CatalogTrackCandidate
@@ -21,7 +23,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.io.Reader
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 
@@ -292,6 +296,8 @@ internal fun extractSearchItemObjects(
     reader: Reader,
     maxItems: Int = 25,
     stopAfterFirstNonEmptySection: Boolean = false,
+    onVisitorData: ((String) -> Unit)? = null,
+    itemPredicate: (JSONObject) -> Boolean = { true },
     onEachItem: (JSONObject) -> Unit,
 ) {
     JsonStreamReader(reader).use { json ->
@@ -302,11 +308,33 @@ internal fun extractSearchItemObjects(
             val key = json.readString()
             json.skipWhitespace()
             if (json.peekChar() == ':'.code) json.nextChar()
-            if (key == "contents") {
-                count += parseStreamingContents(json, maxItems - count, stopAfterFirstNonEmptySection, onEachItem)
-                if (count >= maxItems) break
-            } else {
-                json.skipValue()
+            when {
+                key == "responseContext" && onVisitorData != null -> {
+                    val ctxJson = json.readSubtreeJson()
+                    val visitorData =
+                        runCatching { JSONObject(ctxJson).optString("visitorData") }
+                            .getOrNull()
+                            ?.takeIf { it.isNotBlank() }
+                    if (visitorData != null) {
+                        onVisitorData(visitorData)
+                    }
+                }
+
+                key == "contents" -> {
+                    count +=
+                        parseStreamingContents(
+                            json = json,
+                            remainingLimit = maxItems - count,
+                            stopAfterFirstNonEmptySection = stopAfterFirstNonEmptySection,
+                            itemPredicate = itemPredicate,
+                            onEachItem = onEachItem,
+                        )
+                    if (count >= maxItems) break
+                }
+
+                else -> {
+                    json.skipValue()
+                }
             }
         }
     }
@@ -316,6 +344,7 @@ private fun parseStreamingContents(
     json: JsonStreamReader,
     remainingLimit: Int,
     stopAfterFirstNonEmptySection: Boolean,
+    itemPredicate: (JSONObject) -> Boolean,
     onEachItem: (JSONObject) -> Unit,
 ): Int {
     if (json.skipWhitespace() != '{'.code) {
@@ -330,12 +359,26 @@ private fun parseStreamingContents(
         if (json.peekChar() == ':'.code) json.nextChar()
         when (key) {
             "sectionListRenderer" -> {
-                emitted += parseStreamingSectionList(json, remainingLimit - emitted, stopAfterFirstNonEmptySection, onEachItem)
+                emitted +=
+                    parseStreamingSectionList(
+                        json = json,
+                        remainingLimit = remainingLimit - emitted,
+                        stopAfterFirstNonEmptySection = stopAfterFirstNonEmptySection,
+                        itemPredicate = itemPredicate,
+                        onEachItem = onEachItem,
+                    )
                 if (emitted >= remainingLimit) break
             }
 
             "twoColumnSearchResultsRenderer" -> {
-                emitted += parseStreamingTwoColumn(json, remainingLimit - emitted, stopAfterFirstNonEmptySection, onEachItem)
+                emitted +=
+                    parseStreamingTwoColumn(
+                        json = json,
+                        remainingLimit = remainingLimit - emitted,
+                        stopAfterFirstNonEmptySection = stopAfterFirstNonEmptySection,
+                        itemPredicate = itemPredicate,
+                        onEachItem = onEachItem,
+                    )
                 if (emitted >= remainingLimit) break
             }
 
@@ -352,6 +395,7 @@ private fun parseStreamingTwoColumn(
     json: JsonStreamReader,
     remainingLimit: Int,
     stopAfterFirstNonEmptySection: Boolean,
+    itemPredicate: (JSONObject) -> Boolean,
     onEachItem: (JSONObject) -> Unit,
 ): Int {
     if (json.skipWhitespace() != '{'.code) {
@@ -365,7 +409,14 @@ private fun parseStreamingTwoColumn(
         json.skipWhitespace()
         if (json.peekChar() == ':'.code) json.nextChar()
         if (key == "primaryContents" && json.skipWhitespace() == '{'.code) {
-            emitted += parseStreamingPrimaryContents(json, remainingLimit - emitted, stopAfterFirstNonEmptySection, onEachItem)
+            emitted +=
+                parseStreamingPrimaryContents(
+                    json = json,
+                    remainingLimit = remainingLimit - emitted,
+                    stopAfterFirstNonEmptySection = stopAfterFirstNonEmptySection,
+                    itemPredicate = itemPredicate,
+                    onEachItem = onEachItem,
+                )
             if (emitted >= remainingLimit) break
         } else {
             json.skipValue()
@@ -379,6 +430,7 @@ private fun parseStreamingPrimaryContents(
     json: JsonStreamReader,
     remainingLimit: Int,
     stopAfterFirstNonEmptySection: Boolean,
+    itemPredicate: (JSONObject) -> Boolean,
     onEachItem: (JSONObject) -> Unit,
 ): Int {
     json.nextChar()
@@ -388,7 +440,14 @@ private fun parseStreamingPrimaryContents(
         json.skipWhitespace()
         if (json.peekChar() == ':'.code) json.nextChar()
         if (key == "sectionListRenderer") {
-            emitted += parseStreamingSectionList(json, remainingLimit - emitted, stopAfterFirstNonEmptySection, onEachItem)
+            emitted +=
+                parseStreamingSectionList(
+                    json = json,
+                    remainingLimit = remainingLimit - emitted,
+                    stopAfterFirstNonEmptySection = stopAfterFirstNonEmptySection,
+                    itemPredicate = itemPredicate,
+                    onEachItem = onEachItem,
+                )
             if (emitted >= remainingLimit) break
         } else {
             json.skipValue()
@@ -402,6 +461,7 @@ private fun parseStreamingSectionList(
     json: JsonStreamReader,
     remainingLimit: Int,
     stopAfterFirstNonEmptySection: Boolean,
+    itemPredicate: (JSONObject) -> Boolean,
     onEachItem: (JSONObject) -> Unit,
 ): Int {
     if (json.skipWhitespace() != '{'.code) {
@@ -418,7 +478,7 @@ private fun parseStreamingSectionList(
             json.nextChar() // consume [
             while (json.hasNext()) {
                 val before = emitted
-                emitted += parseStreamingSection(json, remainingLimit - emitted, onEachItem)
+                emitted += parseStreamingSection(json, remainingLimit - emitted, itemPredicate, onEachItem)
                 if (stopAfterFirstNonEmptySection && emitted > before) {
                     while (json.hasNext()) {
                         json.skipValue()
@@ -444,6 +504,7 @@ private fun parseStreamingSectionList(
 private fun parseStreamingSection(
     json: JsonStreamReader,
     remainingLimit: Int,
+    itemPredicate: (JSONObject) -> Boolean,
     onEachItem: (JSONObject) -> Unit,
 ): Int {
     if (json.skipWhitespace() != '{'.code) {
@@ -457,7 +518,7 @@ private fun parseStreamingSection(
         json.skipWhitespace()
         if (json.peekChar() == ':'.code) json.nextChar()
         if (key == "itemSectionRenderer" && json.skipWhitespace() == '{'.code) {
-            emitted += parseStreamingItemSection(json, remainingLimit - emitted, onEachItem)
+            emitted += parseStreamingItemSection(json, remainingLimit - emitted, itemPredicate, onEachItem)
             if (emitted >= remainingLimit) break
         } else {
             json.skipValue()
@@ -470,6 +531,7 @@ private fun parseStreamingSection(
 private fun parseStreamingItemSection(
     json: JsonStreamReader,
     remainingLimit: Int,
+    itemPredicate: (JSONObject) -> Boolean,
     onEachItem: (JSONObject) -> Unit,
 ): Int {
     json.nextChar() // consume {
@@ -488,8 +550,11 @@ private fun parseStreamingItemSection(
                 val itemJson = json.readSubtreeJson()
                 if (itemJson.isNotBlank()) {
                     try {
-                        onEachItem(JSONObject(itemJson))
-                        emitted++
+                        val obj = JSONObject(itemJson)
+                        if (itemPredicate(obj)) {
+                            onEachItem(obj)
+                            emitted++
+                        }
                     } catch (_: Exception) {
                     }
                 }
@@ -573,6 +638,26 @@ object YouTubeExtractor {
     private const val SEARCH_CACHE_TTL_MS = 15 * 60 * 1000L
     private const val VISITOR_DATA_TTL_MS = 30 * 60 * 1000L
     private const val MAX_SEARCH_CACHE_ENTRIES = 100
+    private const val METERED_STREAM_MAX_BITRATE_BPS = 160_000
+    private const val VISITOR_DATA_PREFS = "youtube_extractor_cache"
+    private const val PREF_VISITOR_DATA = "visitor_data"
+    private const val PREF_VISITOR_DATA_AT = "visitor_data_at"
+    private const val VIDEO_SEARCH_PARAMS = "EgIQAQ%3D%3D"
+    private const val SEARCH_FIELDS_PROJECTION =
+        "responseContext.visitorData," +
+            "contents.sectionListRenderer.contents.itemSectionRenderer.contents(videoRenderer,compactVideoRenderer)"
+
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    var isMeteredNetwork: () -> Boolean = { false }
+
+    private val visitorDataLock = Any()
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
 
     private fun <T> pruneTimedCache(cache: java.util.concurrent.ConcurrentHashMap<String, TimedCacheEntry<T>>) {
         val now = System.currentTimeMillis()
@@ -594,6 +679,8 @@ object YouTubeExtractor {
     ) {
         client = http
         this.endpoints = endpoints
+        appContext = null
+        isMeteredNetwork = { false }
         cachedVisitorData = null
         clearSearchCaches()
     }
@@ -601,6 +688,8 @@ object YouTubeExtractor {
     internal fun resetTestOverrides() {
         client = defaultClient
         endpoints = YouTubeEndpoints()
+        appContext = null
+        isMeteredNetwork = { false }
         cachedVisitorData = null
         resetClientCooldowns()
         clearSearchCaches()
@@ -776,6 +865,9 @@ object YouTubeExtractor {
     private val NON_ALPHANUM_SPACE = Regex("""[^a-zA-Z0-9\s]""")
 
     private val VISITOR_DATA_REGEX = Regex(""""visitorData"\s*:\s*"([^"]+)"""")
+
+    internal val YT_INITIAL_DATA_PATTERN: Pattern =
+        Pattern.compile("""var ytInitialData = (\{.*?\});</script>""", Pattern.DOTALL)
 
     fun extractYouTubeId(urlOrId: String): String? {
         val trimmed = urlOrId.trim()
@@ -1295,12 +1387,14 @@ object YouTubeExtractor {
                     JSONObject().apply {
                         put("context", JSONObject().put("client", clientCtx))
                         put("query", trimmed)
+                        put("params", VIDEO_SEARCH_PARAMS)
                     }
 
+                val encodedFields = URLEncoder.encode(SEARCH_FIELDS_PROJECTION, "UTF-8")
                 val request =
                     Request
                         .Builder()
-                        .url(endpoint(endpoints.webBaseUrl, "youtubei/v1/search"))
+                        .url(endpoint(endpoints.webBaseUrl, "youtubei/v1/search?\$fields=$encodedFields"))
                         .header("X-YouTube-Client-Name", ANDROID_MAIN.clientId)
                         .header("X-YouTube-Client-Version", ANDROID_MAIN.version)
                         .header("User-Agent", ANDROID_MAIN.userAgent)
@@ -1316,6 +1410,8 @@ object YouTubeExtractor {
                                 reader = body.charStream(),
                                 maxItems = 25,
                                 stopAfterFirstNonEmptySection = true,
+                                onVisitorData = ::cacheVisitorData,
+                                itemPredicate = { it.has("compactVideoRenderer") || it.has("videoRenderer") },
                             ) { itemObj ->
                                 parseVideoItem(itemObj)?.let { hits.add(it) }
                             }
@@ -1329,7 +1425,7 @@ object YouTubeExtractor {
             // 2. Fallback to HTML Scraping if InnerTube returned empty
             if (hits.isEmpty()) {
                 try {
-                    val encodedQ = java.net.URLEncoder.encode(trimmed, "UTF-8")
+                    val encodedQ = URLEncoder.encode(trimmed, "UTF-8")
                     val url = endpoint(endpoints.webBaseUrl, "results?search_query=$encodedQ")
                     val request =
                         Request
@@ -1344,8 +1440,7 @@ object YouTubeExtractor {
                     client.newCall(request).execute().use { resp ->
                         if (resp.isSuccessful) {
                             val html = resp.body?.string() ?: ""
-                            val p = Pattern.compile("var ytInitialData = (\\{.*?\\});</script>")
-                            val m = p.matcher(html)
+                            val m = YT_INITIAL_DATA_PATTERN.matcher(html)
                             if (m.find()) {
                                 val jsonStr = m.group(1) ?: ""
                                 val data = JSONObject(jsonStr)
@@ -1540,8 +1635,7 @@ object YouTubeExtractor {
                     client.newCall(request).execute().use { resp ->
                         if (resp.isSuccessful) {
                             val html = resp.body?.string() ?: ""
-                            val p = Pattern.compile("var ytInitialData = (\\{.*?\\});</script>")
-                            val m = p.matcher(html)
+                            val m = YT_INITIAL_DATA_PATTERN.matcher(html)
                             if (m.find()) {
                                 val jsonStr = m.group(1) ?: ""
                                 val data = JSONObject(jsonStr)
@@ -1758,8 +1852,7 @@ object YouTubeExtractor {
                 client.newCall(request).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val html = resp.body?.string() ?: ""
-                        val p = Pattern.compile("var ytInitialData = (\\{.*?\\});</script>")
-                        val m = p.matcher(html)
+                        val m = YT_INITIAL_DATA_PATTERN.matcher(html)
                         if (m.find()) {
                             val jsonStr = m.group(1) ?: ""
                             val data = JSONObject(jsonStr)
@@ -1985,6 +2078,7 @@ object YouTubeExtractor {
         expected: TrackMeta? = null,
         fallbackQuery: String? = null,
         excludedClients: Set<String> = emptySet(),
+        forDownload: Boolean = false,
     ): YouTubeExtractResult =
         withContext(Dispatchers.IO) {
             val trimmed = urlOrQuery.trim()
@@ -2033,7 +2127,7 @@ object YouTubeExtractor {
                 lastTestedVideoId = vid
                 for (clientProfile in candidateProfiles) {
                     try {
-                        val (res, reason) = callPlayerApi(clientProfile, vid)
+                        val (res, reason) = callPlayerApi(clientProfile, vid, forDownload = forDownload)
                         if (res != null) {
                             return res
                         }
@@ -2182,49 +2276,96 @@ object YouTubeExtractor {
     @Volatile
     private var cachedVisitorData: TimedCacheEntry<String>? = null
 
-    private fun fetchVisitorData(videoId: String): String? {
-        val cached = cachedVisitorData
-        if (cached != null) {
-            if (System.currentTimeMillis() - cached.cachedAtMs < VISITOR_DATA_TTL_MS) {
-                return cached.value.ifEmpty { null }
+    private fun cacheVisitorData(value: String) {
+        val clean = value.trim()
+        if (clean.isEmpty()) return
+        val now = System.currentTimeMillis()
+        cachedVisitorData = TimedCacheEntry(clean, now)
+        appContext?.let { ctx ->
+            runCatching {
+                ctx.getSharedPreferences(VISITOR_DATA_PREFS, Context.MODE_PRIVATE).edit {
+                    putString(PREF_VISITOR_DATA, clean)
+                    putLong(PREF_VISITOR_DATA_AT, now)
+                }
+            }
+        }
+    }
+
+    private fun readFreshCachedVisitorDataLocked(): String? {
+        val now = System.currentTimeMillis()
+        val mem = cachedVisitorData
+        if (mem != null) {
+            if (now - mem.cachedAtMs < VISITOR_DATA_TTL_MS) {
+                return mem.value.ifEmpty { null }
             }
             cachedVisitorData = null
         }
-        return try {
-            val url = endpoint(endpoints.webBaseUrl, "watch?v=$videoId")
-            val req =
-                Request
-                    .Builder()
-                    .url(url)
-                    .header(
-                        "User-Agent",
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
-                    ).header("Accept-Language", "es-ES,es;q=0.9")
-                    .build()
-
-            client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val html = resp.body?.string() ?: ""
-                    val match = VISITOR_DATA_REGEX.find(html)
-                    val vData = match?.groupValues?.get(1)
-                    if (!vData.isNullOrEmpty()) {
-                        cachedVisitorData = TimedCacheEntry(vData, System.currentTimeMillis())
-                    }
-                    vData
-                } else {
-                    null
-                }
-            }
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            e.printStackTrace()
-            null
+        val ctx = appContext ?: return null
+        val prefs = runCatching { ctx.getSharedPreferences(VISITOR_DATA_PREFS, Context.MODE_PRIVATE) }.getOrNull() ?: return null
+        val saved = prefs.getString(PREF_VISITOR_DATA, null)?.takeIf { it.isNotBlank() } ?: return null
+        val savedAt = prefs.getLong(PREF_VISITOR_DATA_AT, 0L)
+        if (now - savedAt < VISITOR_DATA_TTL_MS) {
+            cachedVisitorData = TimedCacheEntry(saved, savedAt)
+            return saved
         }
+        return null
     }
+
+    private fun readVisitorDataFromStream(reader: Reader): String? {
+        val buffered = BufferedReader(reader, 8192)
+        val buffer = CharArray(8192)
+        var tail = ""
+        while (true) {
+            val read = buffered.read(buffer)
+            if (read <= 0) break
+            val window = tail + String(buffer, 0, read)
+            val match = VISITOR_DATA_REGEX.find(window)
+            if (match != null) {
+                return match.groupValues[1]
+            }
+            tail = if (window.length > 128) window.takeLast(128) else window
+        }
+        return null
+    }
+
+    private fun fetchVisitorData(videoId: String): String? =
+        synchronized(visitorDataLock) {
+            readFreshCachedVisitorDataLocked()?.let { return@synchronized it }
+            try {
+                val url = endpoint(endpoints.webBaseUrl, "watch?v=$videoId")
+                val req =
+                    Request
+                        .Builder()
+                        .url(url)
+                        .header(
+                            "User-Agent",
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+                        ).header("Accept-Language", "es-ES,es;q=0.9")
+                        .build()
+
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body ?: return@use null
+                        val vData = readVisitorDataFromStream(InputStreamReader(body.byteStream(), Charsets.UTF_8))
+                        if (!vData.isNullOrEmpty()) {
+                            cacheVisitorData(vData)
+                        }
+                        vData
+                    } else {
+                        null
+                    }
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                e.printStackTrace()
+                null
+            }
+        }
 
     private fun callPlayerApi(
         clientProfile: ClientProfile,
         videoId: String,
+        forDownload: Boolean = false,
     ): Pair<YouTubeStreamResult?, String?> {
         val playerEndpoint =
             if (clientProfile.apiKey.isEmpty()) {
@@ -2284,6 +2425,11 @@ object YouTubeExtractor {
             if (!response.isSuccessful) return Pair(null, "HTTP ${response.code}")
             val bodyString = response.body?.string() ?: return Pair(null, "Respuesta vacía")
             val json = JSONObject(bodyString)
+            json
+                .optJSONObject("responseContext")
+                ?.optString("visitorData")
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::cacheVisitorData)
 
             val playability = json.optJSONObject("playabilityStatus")
             val status = playability?.optString("status")
@@ -2315,7 +2461,14 @@ object YouTubeExtractor {
             val streamingData = json.optJSONObject("streamingData") ?: return Pair(null, "Formatos de streaming no disponibles")
             val adaptiveFormats = streamingData.optJSONArray("adaptiveFormats")
             val regularFormats = streamingData.optJSONArray("formats")
-            val bestAudioUrl = selectBestAudioFormatUrl(adaptiveFormats, regularFormats)
+            val compactMeteredStreaming = !forDownload && isMeteredNetwork()
+            val bestAudioUrl =
+                selectBestAudioFormatUrl(
+                    adaptiveFormats = adaptiveFormats,
+                    regularFormats = regularFormats,
+                    preferCompactStreaming = compactMeteredStreaming,
+                    maxBitrateBps = if (compactMeteredStreaming) METERED_STREAM_MAX_BITRATE_BPS else Int.MAX_VALUE,
+                )
 
             if (bestAudioUrl != null) {
                 val streamResult =
@@ -2342,7 +2495,39 @@ object YouTubeExtractor {
     internal fun selectBestAudioFormatUrl(
         adaptiveFormats: JSONArray?,
         regularFormats: JSONArray?,
+        preferCompactStreaming: Boolean = false,
+        maxBitrateBps: Int = Int.MAX_VALUE,
     ): String? {
+        fun isCandidateBetter(
+            trackTier: Int,
+            isMp4Audio: Boolean,
+            isWebmAudio: Boolean,
+            bitrate: Int,
+            bestTrackTier: Int,
+            bestIsMp4: Boolean,
+            bestIsWebm: Boolean,
+            bestBitrate: Int,
+        ): Boolean {
+            if (trackTier != bestTrackTier) return trackTier > bestTrackTier
+            if (!preferCompactStreaming && maxBitrateBps == Int.MAX_VALUE) {
+                if (isMp4Audio != bestIsMp4) return isMp4Audio
+                return bitrate > bestBitrate
+            }
+            if (bestBitrate < 0) return true
+            val inCap = bitrate in 1..maxBitrateBps
+            val bestInCap = bestBitrate in 1..maxBitrateBps
+            if (inCap != bestInCap) return inCap
+            if (inCap) {
+                if (bitrate != bestBitrate) return bitrate > bestBitrate
+                return if (preferCompactStreaming) isWebmAudio && !bestIsWebm else isMp4Audio && !bestIsMp4
+            }
+            // Both exceed maxBitrateBps: pick the lightest stream above cap
+            if (bitrate > 0 && bestBitrate > 0 && bitrate != bestBitrate) {
+                return bitrate < bestBitrate
+            }
+            return if (preferCompactStreaming) isWebmAudio && !bestIsWebm else isMp4Audio && !bestIsMp4
+        }
+
         fun findBest(
             arr: JSONArray?,
             isAdaptive: Boolean,
@@ -2351,6 +2536,7 @@ object YouTubeExtractor {
             var bestUrl: String? = null
             var bestTrackTier = -1
             var bestIsMp4 = false
+            var bestIsWebm = false
             var bestBitrate = -1
             for (i in 0 until arr.length()) {
                 val fmt = arr.optJSONObject(i) ?: continue
@@ -2363,15 +2549,23 @@ object YouTubeExtractor {
 
                 val trackTier = audioTrackOriginTier(fmt, url)
                 val isMp4Audio = isAudioOnly && (mime.contains("audio/mp4") || mime.contains("mp4a"))
+                val isWebmAudio = isAudioOnly && (mime.contains("audio/webm") || mime.contains("opus"))
                 val bitrate = fmt.optInt("bitrate", 0)
-                val isBetter =
-                    trackTier > bestTrackTier ||
-                        (trackTier == bestTrackTier && isMp4Audio && !bestIsMp4) ||
-                        (trackTier == bestTrackTier && isMp4Audio == bestIsMp4 && bitrate > bestBitrate)
-                if (isBetter) {
+                if (isCandidateBetter(
+                        trackTier = trackTier,
+                        isMp4Audio = isMp4Audio,
+                        isWebmAudio = isWebmAudio,
+                        bitrate = bitrate,
+                        bestTrackTier = bestTrackTier,
+                        bestIsMp4 = bestIsMp4,
+                        bestIsWebm = bestIsWebm,
+                        bestBitrate = bestBitrate,
+                    )
+                ) {
                     bestUrl = url
                     bestTrackTier = trackTier
                     bestIsMp4 = isMp4Audio
+                    bestIsWebm = isWebmAudio
                     bestBitrate = bitrate
                 }
             }

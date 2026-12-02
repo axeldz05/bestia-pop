@@ -251,14 +251,10 @@ class CatalogSearchCoordinator(
                                     }
                                 }
                                 launch {
-                                    var tracks = MetadataFetcher.searchOnlineCatalog(effectiveQuery)
-                                    if (tracks.isEmpty() && effectiveQuery.isNotEmpty()) {
-                                        val ytTracks = YouTubeExtractor.searchYouTube(effectiveQuery)
-                                        if (ytTracks.isNotEmpty()) {
-                                            tracks = ytTracks
-                                        }
-                                    }
-                                    val uniqueTracks = tracks.distinctBy { it.id }
+                                    val uniqueTracks =
+                                        MetadataFetcher
+                                            .searchOnlineCatalog(effectiveQuery)
+                                            .distinctBy { it.id }
                                     updateIfCurrent(generation) { current ->
                                         val extraArtists =
                                             uniqueTracks

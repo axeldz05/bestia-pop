@@ -349,4 +349,31 @@ class YouTubeAudioPreferenceTest {
             ranked.first().title.contains("Parannoul") && !ranked.first().title.contains("Full Album"),
         )
     }
+
+    @Test
+    fun selectBestAudioFormatUrl_respectsMeteredBitrateCapAndOpusPreference() {
+        val formats =
+            org.json.JSONArray(
+                """
+                [
+                  {"url": "https://cdn.example/opus-70", "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 70000},
+                  {"url": "https://cdn.example/aac-128", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128000},
+                  {"url": "https://cdn.example/opus-150", "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 150000},
+                  {"url": "https://cdn.example/aac-256", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 256000}
+                ]
+                """.trimIndent(),
+            )
+
+        val defaultChoice = YouTubeExtractor.selectBestAudioFormatUrl(formats, null)
+        val meteredChoice =
+            YouTubeExtractor.selectBestAudioFormatUrl(
+                adaptiveFormats = formats,
+                regularFormats = null,
+                preferCompactStreaming = true,
+                maxBitrateBps = 160_000,
+            )
+
+        assertTrue("Default/download prefers highest bitrate AAC ($defaultChoice)", defaultChoice == "https://cdn.example/aac-256")
+        assertTrue("Metered streaming caps <=160kbps and allows Opus ($meteredChoice)", meteredChoice == "https://cdn.example/opus-150")
+    }
 }

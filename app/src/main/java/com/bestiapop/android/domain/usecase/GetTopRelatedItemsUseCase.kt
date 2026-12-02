@@ -14,6 +14,7 @@ import com.bestiapop.android.domain.util.CollectionUtils
 import com.bestiapop.android.domain.util.IdentifyRanking
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.domain.util.matchKey
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -82,9 +83,9 @@ class GetTopRelatedItemsUseCase {
                 val lbUser = username?.takeIf { it.isNotBlank() }
                 val lbToken = token?.takeIf { it.isNotBlank() }
 
-                // 1. Single deferred fetch for recent listens as fallback for all stats
+                // 1. Lazy deferred fetch for recent listens — executed only if any stats bucket is empty
                 val recentListensDeferred =
-                    async {
+                    async(start = CoroutineStart.LAZY) {
                         if (lbUser == null) return@async emptyList<ListenPayload>()
                         try {
                             val listensRes = ListenBrainzClient.fetchUserRecentListens(lbUser, count = 30, token = lbToken)
@@ -141,6 +142,8 @@ class GetTopRelatedItemsUseCase {
                 val lbArtists = lbArtistsDeferred.await()
                 val lbReleases = lbReleasesDeferred.await()
                 val lbRecordings = lbRecordingsDeferred.await()
+                // Cancel unstarted LAZY child so coroutineScope does not suspend forever waiting for it
+                recentListensDeferred.cancel()
 
                 // 2. Local stats processing
                 val localArtists =

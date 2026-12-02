@@ -309,6 +309,8 @@ class MusicPlayerViewModel(
         networkPreferences.offlineModeFlow
             .stateIn(viewModelScope, SharingStarted.Eagerly, networkPreferences.initialOfflineMode)
 
+    fun isNetworkMetered(): Boolean = connectivityObserver.isMetered()
+
     fun setOfflineMode(enabled: Boolean) {
         viewModelScope.launch {
             networkPreferences.setOfflineMode(enabled)
@@ -730,8 +732,11 @@ class MusicPlayerViewModel(
     val resolvingRemote = playbackRuntime.resolvingRemote
     val isPlaybackLoading = playbackRuntime.isPlaybackLoading
 
-    /** Artists already looked up this session (hit or miss) — a miss must not be retried forever. */
+    /** Artists already looked up this session or persisted as confirmed misses. */
     private val artistPhotoAttempted = mutableSetOf<String>()
+    private val artistPhotoMissStore =
+        com.bestiapop.android.data.preferences
+            .TtlNegativeCacheStore(application, "artist_photo_misses")
 
     val radioActive = playbackRuntime.radioActive
     val radioLoading = playbackRuntime.radioLoading
@@ -789,35 +794,53 @@ class MusicPlayerViewModel(
     private val _isLoadingQueueSuggestions = MutableStateFlow(false)
     val isLoadingQueueSuggestions: StateFlow<Boolean> = _isLoadingQueueSuggestions.asStateFlow()
 
-    fun refreshQueueSuggestions() {
+    private var queueSuggestionsJob: Job? = null
+    private var lastQueueSuggestionsSeedKey: String? = null
+
+    fun refreshQueueSuggestions(force: Boolean = false) {
         val seed = currentItem.value ?: return
-        viewModelScope.launch(Dispatchers.Default) {
-            _isLoadingQueueSuggestions.value = true
-            try {
-                val library = repository.allSongsFlow.first()
-                val excludeKeys = displayQueue.value.map { TrackMatchKeys.matchKey(it.artist, it.title) }.toSet()
-                val mode = resolvePreferredRadioMode(null)
-                val networkOnline = connectivityObserver.isCurrentlyOnline()
-                val lb = listenBrainzSettings.value
-                val result =
-                    radioEngine.suggest(
-                        seed = seed,
-                        library = library,
-                        mode = mode,
-                        excludeKeys = excludeKeys,
-                        limit = 8,
-                        lbToken = lb.userToken.takeIf { lb.enabled },
-                        lbAvailable = lb.enabled && !lb.userToken.isNullOrBlank(),
-                        lbUsername = lb.username.takeIf { lb.enabled },
-                        networkAvailable = networkOnline,
-                    )
-                _suggestedQueueTracks.value = result.items.distinctBy { it.mediaId }
-            } catch (_: Exception) {
-                _suggestedQueueTracks.value = emptyList()
-            } finally {
-                _isLoadingQueueSuggestions.value = false
+        val seedKey = "${seed.mediaId}|${TrackMatchKeys.matchKey(seed.artist, seed.title)}"
+        if (!force && lastQueueSuggestionsSeedKey == seedKey) {
+            if (queueSuggestionsJob?.isActive == true || !_isLoadingQueueSuggestions.value) {
+                return
             }
         }
+        queueSuggestionsJob?.cancel()
+        lastQueueSuggestionsSeedKey = seedKey
+        lateinit var job: Job
+        job =
+            viewModelScope.launch(Dispatchers.Default) {
+                _isLoadingQueueSuggestions.value = true
+                try {
+                    val library = repository.allSongsFlow.first()
+                    val excludeKeys = displayQueue.value.map { TrackMatchKeys.matchKey(it.artist, it.title) }.toSet()
+                    val mode = resolvePreferredRadioMode(null)
+                    val networkOnline = connectivityObserver.isCurrentlyOnline()
+                    val lb = listenBrainzSettings.value
+                    val result =
+                        radioEngine.suggest(
+                            seed = seed,
+                            library = library,
+                            mode = mode,
+                            excludeKeys = excludeKeys,
+                            limit = 8,
+                            lbToken = lb.userToken.takeIf { lb.enabled },
+                            lbAvailable = lb.enabled && !lb.userToken.isNullOrBlank(),
+                            lbUsername = lb.username.takeIf { lb.enabled },
+                            networkAvailable = networkOnline,
+                        )
+                    _suggestedQueueTracks.value = result.items.distinctBy { it.mediaId }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    lastQueueSuggestionsSeedKey = null
+                    _suggestedQueueTracks.value = emptyList()
+                } finally {
+                    if (queueSuggestionsJob === job) {
+                        _isLoadingQueueSuggestions.value = false
+                    }
+                }
+            }
+        queueSuggestionsJob = job
     }
 
     fun addPlayableToQueue(item: PlayableItem) {
@@ -1648,6 +1671,7 @@ class MusicPlayerViewModel(
         // rawSongs, not libraryProjection.songs: the latter also re-emits on every search keystroke and sort
         // change, which restarted these network passes over the whole library each time.
         viewModelScope.launch(Dispatchers.IO) {
+            artistPhotoAttempted.addAll(artistPhotoMissStore.loadActiveKeys())
             val persisted = runCatching { repository.getPersistedArtistPhotos() }.getOrDefault(emptyMap())
             if (persisted.isNotEmpty()) {
                 artistPhotos.update { persisted + it }
@@ -1688,24 +1712,32 @@ class MusicPlayerViewModel(
                     if (unattempted.isEmpty()) return@collect
                     val semaphore = Semaphore(4)
                     for (chunk in unattempted.chunked(8)) {
-                        val fetched =
+                        val results =
                             coroutineScope {
                                 chunk
                                     .map { (norm, name) ->
                                         artistPhotoAttempted.add(norm)
                                         async {
                                             semaphore.withPermit {
-                                                val photoUrl = MetadataFetcher.fetchArtistPhotoUrl(name)
-                                                if (!photoUrl.isNullOrEmpty()) {
-                                                    Triple(norm, name, photoUrl)
-                                                } else {
-                                                    null
-                                                }
+                                                val lookup = MetadataFetcher.fetchArtistPhotoLookup(name)
+                                                Triple(norm, name, lookup)
                                             }
                                         }
                                     }.awaitAll()
-                                    .filterNotNull()
                             }
+                        val fetched = ArrayList<Triple<String, String, String>>()
+                        val confirmedMisses = ArrayList<String>()
+                        for ((norm, name, lookup) in results) {
+                            val photoUrl = lookup.url
+                            if (!photoUrl.isNullOrEmpty()) {
+                                fetched.add(Triple(norm, name, photoUrl))
+                            } else if (lookup.confirmedByServer) {
+                                confirmedMisses.add(norm)
+                            }
+                        }
+                        if (confirmedMisses.isNotEmpty()) {
+                            artistPhotoMissStore.markMisses(confirmedMisses)
+                        }
                         if (fetched.isNotEmpty()) {
                             val newPhotos = LinkedHashMap<String, String>(fetched.size * 2)
                             for ((norm, name, photoUrl) in fetched) {

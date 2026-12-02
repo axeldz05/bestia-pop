@@ -785,6 +785,62 @@ class MusicRepositoryDownloadIntegrationTest {
             assertTrue("Overwritten file must stay intact on disk", savedFile.isFile && savedFile.length() == freshPayload.size.toLong())
         }
 
+    @Test
+    fun downloadAfterPlayback_reusesCachedStreamAndCachedPrefixWithoutReExtracting() =
+        runTest {
+            val extractCalls = AtomicInteger()
+            val fullAudio = ByteArray(256 * 1024) { 7 }
+            val prefixBytes = fullAudio.copyOfRange(0, 128 * 1024)
+            val suffixBytes = fullAudio.copyOfRange(128 * 1024, fullAudio.size)
+            val streamUrl = server.url("/videoplayback?itag=140&clen=${fullAudio.size}").toString()
+
+            val sharedResolver =
+                StreamResolver(
+                    extract = {
+                        extractCalls.incrementAndGet()
+                        YouTubeExtractResult.Success(
+                            YouTubeStreamResult(
+                                identity = TrackIdentity(title = "Streamed First", artist = "Artist"),
+                                videoId = "reuse-vid-1",
+                                audioUrl = streamUrl,
+                                userAgent = "BestiaPop-Test",
+                            ),
+                        )
+                    },
+                )
+
+            val remoteItem =
+                com.bestiapop.android.data.model.PlayableItem.remoteFrom(
+                    identity = TrackIdentity(title = "Streamed First", artist = "Artist"),
+                    youtubeQueryOrId = "Artist Streamed First",
+                )
+            sharedResolver.resolveForPlayback(remoteItem, maxCachedAgeMs = StreamResolver.DEFAULT_TTL_MS).getOrThrow()
+            BestiaPopMediaCache.writeChunkToCache(
+                context = context,
+                videoId = "reuse-vid-1",
+                position = 0L,
+                bytes = prefixBytes,
+                offset = 0,
+                length = prefixBytes.size,
+                streamUrl = streamUrl,
+            )
+
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(206)
+                    .setHeader("Content-Range", "bytes ${prefixBytes.size}-${fullAudio.size - 1}/${fullAudio.size}")
+                    .setBody(Buffer().write(suffixBytes)),
+            )
+
+            val repository = repository(sharedResolver)
+            val saved = repository.downloadAndSaveOnlineTrack(track(title = "Streamed First").copy(id = "Artist Streamed First"))
+
+            assertEquals(1, extractCalls.get())
+            assertArrayEquals(fullAudio, java.io.File(saved.uriString).readBytes())
+            val req = server.takeRequest()
+            assertEquals("bytes=${prefixBytes.size}-", req.getHeader("Range"))
+        }
+
     private fun repository(
         streamResolver: StreamResolver,
         retryDelay: suspend (Long) -> Unit = {},

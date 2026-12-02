@@ -72,4 +72,19 @@ class GenreTaxonomyRepositoryTest {
             assertTrue(GenreTaxonomy.hasMapping("niche metal"))
             assertTrue(GenreTaxonomy.matchesGenre("Niche Metal", "metal de nicho"))
         }
+
+    @Test
+    fun ttlNegativeCacheStore_persistsActiveKeysAndExpiresPastTtl() {
+        val store = TtlNegativeCacheStore(app, "test_negative_cache", defaultTtlMs = 1_000L)
+        store.clear()
+
+        store.markMisses(listOf("post rock", "math rock"), ttlMs = 1_000L, nowMs = 10_000L)
+        assertTrue(store.isMiss("post rock", nowMs = 10_500L))
+        assertEquals(setOf("post rock", "math rock"), store.loadActiveKeys(nowMs = 10_500L))
+
+        assertFalse(store.isMiss("post rock", nowMs = 11_000L))
+        assertEquals(setOf("math rock"), store.loadActiveKeys(nowMs = 10_999L))
+        assertTrue(store.loadActiveKeys(nowMs = 11_000L).isEmpty())
+        store.clear()
+    }
 }

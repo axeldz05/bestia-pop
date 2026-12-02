@@ -31,6 +31,7 @@ import coil.imageLoader
 import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import coil.size.Precision
+import com.bestiapop.android.data.model.isYouTubeArtworkUri
 import java.util.Collections
 import java.util.LinkedHashMap
 
@@ -50,6 +51,16 @@ internal fun artworkMemoryCacheKey(
     uri: String,
     sizePx: Int?,
 ): String = if (sizePx != null) "$uri@$sizePx" else uri
+
+internal fun artworkDiskCacheKey(
+    uri: String,
+    sizePx: Int?,
+): String =
+    if (sizePx != null && sizePx <= 512 && isYouTubeArtworkUri(uri)) {
+        "$uri@thumb"
+    } else {
+        uri
+    }
 
 fun isArtworkCachedInMemory(
     context: Context,
@@ -76,7 +87,7 @@ internal fun buildArtworkImageRequest(
             }
         }.crossfade(false)
         .memoryCacheKey(artworkMemoryCacheKey(uri, sizePx))
-        .diskCacheKey(uri)
+        .diskCacheKey(artworkDiskCacheKey(uri, sizePx))
         .build()
 
 fun preloadArtwork(
@@ -90,7 +101,7 @@ fun preloadArtwork(
     context.imageLoader.enqueue(request)
 }
 
-private fun isRemoteNetworkUri(uri: String): Boolean =
+internal fun isRemoteNetworkUri(uri: String): Boolean =
     uri.startsWith("http://", ignoreCase = true) ||
         uri.startsWith("https://", ignoreCase = true)
 

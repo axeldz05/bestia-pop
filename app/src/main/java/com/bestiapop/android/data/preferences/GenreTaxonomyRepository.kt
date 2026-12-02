@@ -2,7 +2,9 @@ package com.bestiapop.android.data.preferences
 
 import android.content.Context
 import com.bestiapop.android.data.network.GenreTranslationClient
+import com.bestiapop.android.data.network.GenreTranslationOutcome
 import com.bestiapop.android.domain.util.GenreTaxonomy
+import com.bestiapop.android.domain.util.MetadataSplitter
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -19,6 +21,7 @@ class GenreTaxonomyRepository(
     private val context: Context,
 ) {
     private val cacheFile = File(context.filesDir, "genre_taxonomy_cache.json")
+    private val missStore = TtlNegativeCacheStore(context, "genre_translation_misses")
     private val writeLock = Any()
 
     /**
@@ -82,33 +85,56 @@ class GenreTaxonomyRepository(
      */
     suspend fun resolveUnknownGenres(genres: Collection<String>) =
         withContext(Dispatchers.IO) {
-            val unmapped =
-                genres
-                    .mapNotNull { raw ->
-                        val clean = raw.trim()
-                        if (clean.isEmpty() || GenreTaxonomy.hasMapping(clean)) null else clean
-                    }.distinct()
+            val activeMisses = missStore.loadActiveKeys()
+            val unmappedByNorm = LinkedHashMap<String, String>()
+            for (raw in genres) {
+                for (token in MetadataSplitter.splitGenres(raw)) {
+                    val norm = TrackMatchKeys.normalize(token)
+                    if (norm.isEmpty() || GenreTaxonomy.hasMapping(token) || norm in activeMisses) continue
+                    unmappedByNorm.putIfAbsent(norm, token)
+                }
+            }
 
-            if (unmapped.isEmpty()) return@withContext
+            if (unmappedByNorm.isEmpty()) return@withContext
 
             val newTranslations = mutableMapOf<String, String>()
-            for (genre in unmapped) {
+            val newMisses = ArrayList<String>()
+            for ((norm, genre) in unmappedByNorm) {
                 // Try translate English -> Spanish first, then Spanish -> English
-                val esTranslation = GenreTranslationClient.translateGenre(genre, targetLang = "es", sourceLang = "en")
-                if (esTranslation != null) {
-                    newTranslations[genre] = esTranslation
-                    GenreTaxonomy.registerDynamicTranslation(genre, esTranslation)
-                } else {
-                    val enTranslation = GenreTranslationClient.translateGenre(genre, targetLang = "en", sourceLang = "es")
-                    if (enTranslation != null) {
-                        newTranslations[genre] = enTranslation
-                        GenreTaxonomy.registerDynamicTranslation(genre, enTranslation)
+                when (val esRes = GenreTranslationClient.translateGenreWithOutcome(genre, targetLang = "es", sourceLang = "en")) {
+                    is GenreTranslationOutcome.Translated -> {
+                        newTranslations[genre] = esRes.text
+                        GenreTaxonomy.registerDynamicTranslation(genre, esRes.text)
+                    }
+
+                    GenreTranslationOutcome.Unchanged -> {
+                        when (val enRes = GenreTranslationClient.translateGenreWithOutcome(genre, targetLang = "en", sourceLang = "es")) {
+                            is GenreTranslationOutcome.Translated -> {
+                                newTranslations[genre] = enRes.text
+                                GenreTaxonomy.registerDynamicTranslation(genre, enRes.text)
+                            }
+
+                            GenreTranslationOutcome.Unchanged -> {
+                                newMisses.add(norm)
+                            }
+
+                            GenreTranslationOutcome.Failed -> {
+                                Unit
+                            }
+                        }
+                    }
+
+                    GenreTranslationOutcome.Failed -> {
+                        Unit
                     }
                 }
             }
 
             if (newTranslations.isNotEmpty()) {
                 persistTranslations(newTranslations)
+            }
+            if (newMisses.isNotEmpty()) {
+                missStore.markMisses(newMisses)
             }
         }
 

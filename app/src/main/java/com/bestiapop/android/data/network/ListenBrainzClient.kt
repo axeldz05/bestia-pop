@@ -14,6 +14,8 @@ import com.bestiapop.android.data.listenbrainz.LbUserStatRecording
 import com.bestiapop.android.data.listenbrainz.LbUserStatRelease
 import com.bestiapop.android.data.model.TrackIdentity
 import com.bestiapop.android.domain.util.HtmlSanitizer
+import com.bestiapop.android.domain.util.SingleFlightGroup
+import com.bestiapop.android.domain.util.boundedLruMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -106,6 +108,7 @@ object ListenBrainzClient {
     internal fun resetTestOverrides() {
         client = defaultClient
         endpoints = ListenBrainzEndpoints()
+        clearUserStatsCache()
     }
 
     private fun endpoint(pathAndQuery: String): String = "${endpoints.apiBaseUrl.trimEnd('/')}/${pathAndQuery.trimStart('/')}"
@@ -343,6 +346,17 @@ object ListenBrainzClient {
             lbGet(url, token) { body -> parseLbRadioArtist(JSONObject(body)) }
         }
 
+    private data class CachedCfEntry(
+        val timestampMs: Long,
+        val requestedCount: Int,
+        val payload: CfRecommendationsPayload,
+    )
+
+    private val cfCache = java.util.concurrent.ConcurrentHashMap<String, CachedCfEntry>()
+    private val cfFlight = SingleFlightGroup<String, LbApiResult<CfRecommendationsPayload>>()
+    private val recordingMetaCache = boundedLruMap<String, LbRecordingMetadata>(512)
+    private val recordingMetaFlight = SingleFlightGroup<String, LbApiResult<Map<String, LbRecordingMetadata>>>()
+
     suspend fun fetchCfRecordingRecommendations(
         username: String,
         token: String? = null,
@@ -354,19 +368,44 @@ object ListenBrainzClient {
             if (username.isBlank()) {
                 return@withContext LbApiResult.Failure("Usuario vacío")
             }
-            val utf8 = Charsets.UTF_8.name()
-            val encodedUser = URLEncoder.encode(username.trim(), utf8)
-            val encodedType = URLEncoder.encode(artistType.trim().ifBlank { "top" }, utf8)
-            val url =
-                endpoint("cf/recommendation/user/$encodedUser/recording") +
-                    "?count=$count&offset=$offset&artist_type=$encodedType"
-            val empty = CfRecommendationsPayload(userName = username.trim(), recordings = emptyList())
-            lbCall(buildGetRequest(url, token)) { code, body ->
-                when {
-                    code == 204 || body.isBlank() -> LbApiResult.Success(empty)
-                    code !in 200..299 -> LbApiResult.Failure(message = errorMessageFromBody(body, code))
-                    else -> LbApiResult.Success(parseCfRecommendations(JSONObject(body), username.trim()))
+            val cleanUser = username.trim()
+            val cleanType = artistType.trim().ifBlank { "top" }
+            val cacheKey = "${cleanUser.lowercase()}:${cleanType.lowercase()}:$offset"
+            val now = System.currentTimeMillis()
+            val cached = cfCache[cacheKey]
+            if (cached != null && (now - cached.timestampMs) < STATS_CACHE_TTL_MS && cached.requestedCount >= count) {
+                return@withContext LbApiResult.Success(
+                    cached.payload.copy(recordings = cached.payload.recordings.take(count)),
+                )
+            }
+
+            cfFlight.run("$cacheKey:$count") {
+                val fresh = cfCache[cacheKey]
+                val freshNow = System.currentTimeMillis()
+                if (fresh != null && (freshNow - fresh.timestampMs) < STATS_CACHE_TTL_MS && fresh.requestedCount >= count) {
+                    return@run LbApiResult.Success(
+                        fresh.payload.copy(recordings = fresh.payload.recordings.take(count)),
+                    )
                 }
+                val utf8 = Charsets.UTF_8.name()
+                val encodedUser = URLEncoder.encode(cleanUser, utf8)
+                val encodedType = URLEncoder.encode(cleanType, utf8)
+                val url =
+                    endpoint("cf/recommendation/user/$encodedUser/recording") +
+                        "?count=$count&offset=$offset&artist_type=$encodedType"
+                val empty = CfRecommendationsPayload(userName = cleanUser, recordings = emptyList())
+                val result =
+                    lbCall(buildGetRequest(url, token)) { code, body ->
+                        when {
+                            code == 204 || body.isBlank() -> LbApiResult.Success(empty)
+                            code !in 200..299 -> LbApiResult.Failure(message = errorMessageFromBody(body, code))
+                            else -> LbApiResult.Success(parseCfRecommendations(JSONObject(body), cleanUser))
+                        }
+                    }
+                if (result is LbApiResult.Success) {
+                    cfCache[cacheKey] = CachedCfEntry(timestampMs = freshNow, requestedCount = count, payload = result.data)
+                }
+                result
             }
         }
 
@@ -380,25 +419,67 @@ object ListenBrainzClient {
             if (mbids.isEmpty()) {
                 return@withContext LbApiResult.Success(emptyMap())
             }
-            // POST avoids URL length limits for larger batches
-            val payload =
-                JSONObject().apply {
-                    put("recording_mbids", JSONArray(mbids))
-                    put("inc", inc)
-                }
-            val builder =
-                Request
-                    .Builder()
-                    .url(endpoint("metadata/recording/"))
-                    .post(payload.toString().toRequestBody(JSON))
-            if (!token.isNullOrBlank()) {
-                builder.header("Authorization", "Token ${token.trim()}")
-            }
-            lbCall(builder.build()) { code, body ->
-                if (code !in 200..299) {
-                    LbApiResult.Failure(message = errorMessageFromBody(body, code))
+            val result = LinkedHashMap<String, LbRecordingMetadata>(mbids.size)
+            val missing = ArrayList<String>()
+            for (mbid in mbids) {
+                val cached = recordingMetaCache["$inc:$mbid"]
+                if (cached != null) {
+                    result[mbid] = cached
                 } else {
-                    LbApiResult.Success(parseRecordingMetadataMap(JSONObject(body)))
+                    missing.add(mbid)
+                }
+            }
+            if (missing.isEmpty()) {
+                return@withContext LbApiResult.Success(result)
+            }
+
+            val flightKey = "$inc:${missing.sorted().joinToString(",")}"
+            val fetchedResult =
+                recordingMetaFlight.run(flightKey) {
+                    val stillMissing = missing.filter { recordingMetaCache["$inc:$it"] == null }
+                    if (stillMissing.isEmpty()) {
+                        return@run LbApiResult.Success(
+                            missing.mapNotNull { id -> recordingMetaCache["$inc:$id"]?.let { id to it } }.toMap(),
+                        )
+                    }
+                    // POST avoids URL length limits for larger batches
+                    val payload =
+                        JSONObject().apply {
+                            put("recording_mbids", JSONArray(stillMissing))
+                            put("inc", inc)
+                        }
+                    val builder =
+                        Request
+                            .Builder()
+                            .url(endpoint("metadata/recording/"))
+                            .post(payload.toString().toRequestBody(JSON))
+                    if (!token.isNullOrBlank()) {
+                        builder.header("Authorization", "Token ${token.trim()}")
+                    }
+                    val apiRes =
+                        lbCall(builder.build()) { code, body ->
+                            if (code !in 200..299) {
+                                LbApiResult.Failure(message = errorMessageFromBody(body, code))
+                            } else {
+                                LbApiResult.Success(parseRecordingMetadataMap(JSONObject(body)))
+                            }
+                        }
+                    if (apiRes is LbApiResult.Success) {
+                        for ((id, meta) in apiRes.data) {
+                            recordingMetaCache["$inc:$id"] = meta
+                        }
+                    }
+                    apiRes
+                }
+
+            when (fetchedResult) {
+                is LbApiResult.Success -> {
+                    result.putAll(fetchedResult.data)
+                    LbApiResult.Success(result)
+                }
+
+                is LbApiResult.Failure -> {
+                    if (result.isNotEmpty()) LbApiResult.Success(result) else fetchedResult
                 }
             }
         }
@@ -441,17 +522,84 @@ object ListenBrainzClient {
             LbApiResult.Success(combined)
         }
 
-    private data class CachedStatsEntry<T>(
-        val timestampMs: Long,
-        val data: List<T>,
-    )
+    private class TimedStatsBucket<T> {
+        private data class Entry<T>(
+            val timestampMs: Long,
+            val requestedCount: Int,
+            val data: List<T>,
+        )
 
-    private val statsCache = java.util.concurrent.ConcurrentHashMap<String, CachedStatsEntry<*>>()
+        private val cache = java.util.concurrent.ConcurrentHashMap<String, Entry<T>>()
+        private val flight = SingleFlightGroup<String, LbApiResult<List<T>>>()
+
+        suspend fun getOrFetch(
+            cacheKey: String,
+            count: Int,
+            requestCount: Int,
+            forceRefresh: Boolean,
+            ttlMs: Long,
+            fetch: suspend () -> LbApiResult<List<T>>,
+        ): LbApiResult<List<T>> {
+            val now = System.currentTimeMillis()
+            if (!forceRefresh) {
+                val cached = cache[cacheKey]
+                if (cached != null && (now - cached.timestampMs) < ttlMs && cached.requestedCount >= requestCount) {
+                    return LbApiResult.Success(cached.data.take(count))
+                }
+            }
+
+            return when (
+                val res =
+                    flight.run("$cacheKey:$requestCount:$forceRefresh") {
+                        val recheckNow = System.currentTimeMillis()
+                        if (!forceRefresh) {
+                            val cached = cache[cacheKey]
+                            if (cached != null &&
+                                (recheckNow - cached.timestampMs) < ttlMs &&
+                                cached.requestedCount >= requestCount
+                            ) {
+                                return@run LbApiResult.Success(cached.data)
+                            }
+                        }
+                        val apiRes = fetch()
+                        if (apiRes is LbApiResult.Success) {
+                            cache[cacheKey] =
+                                Entry(
+                                    timestampMs = System.currentTimeMillis(),
+                                    requestedCount = requestCount,
+                                    data = apiRes.data,
+                                )
+                        }
+                        apiRes
+                    }
+            ) {
+                is LbApiResult.Success -> LbApiResult.Success(res.data.take(count))
+                is LbApiResult.Failure -> res
+            }
+        }
+
+        fun clear() {
+            cache.clear()
+            flight.clear()
+        }
+    }
+
     private const val STATS_CACHE_TTL_MS = 5 * 60 * 1000L // 5 minutes
+    private val topArtistsBucket = TimedStatsBucket<LbUserStatArtist>()
+    private val topReleasesBucket = TimedStatsBucket<LbUserStatRelease>()
+    private val topRecordingsBucket = TimedStatsBucket<LbUserStatRecording>()
+    private val recentListensBucket = TimedStatsBucket<ListenPayload>()
 
-    /** Clears in-memory cache of user statistics (artists, releases, recordings, listens). */
+    /** Clears in-memory cache of user statistics (artists, releases, recordings, listens, CF, metadata). */
     fun clearUserStatsCache() {
-        statsCache.clear()
+        topArtistsBucket.clear()
+        topReleasesBucket.clear()
+        topRecordingsBucket.clear()
+        recentListensBucket.clear()
+        cfCache.clear()
+        cfFlight.clear()
+        recordingMetaCache.clear()
+        recordingMetaFlight.clear()
     }
 
     private suspend fun <T> fetchUserStats(
@@ -461,34 +609,24 @@ object ListenBrainzClient {
         count: Int,
         token: String?,
         forceRefresh: Boolean = false,
+        bucket: TimedStatsBucket<T>,
         parser: (JSONObject) -> List<T>,
     ): LbApiResult<List<T>> =
         withContext(Dispatchers.IO) {
             if (username.isBlank()) return@withContext LbApiResult.Failure("Usuario vacío")
             val cleanUser = username.trim()
             val cacheKey = "${cleanUser.lowercase()}:$entity:$range"
-            val now = System.currentTimeMillis()
-
-            if (!forceRefresh) {
-                val cached = statsCache[cacheKey]
-                if (cached != null && (now - cached.timestampMs) < STATS_CACHE_TTL_MS) {
-                    @Suppress("UNCHECKED_CAST")
-                    val items = cached.data as? List<T>
-                    if (items != null && items.isNotEmpty()) {
-                        return@withContext LbApiResult.Success(items.take(count))
-                    }
-                }
-            }
-
             val requestCount = maxOf(count, 25)
             val encodedUser = URLEncoder.encode(cleanUser, Charsets.UTF_8.name())
             val url = endpoint("stats/user/$encodedUser/$entity?range=$range&count=$requestCount")
-            val result = lbGet(url, token) { body -> parser(JSONObject(body)) }
-            if (result is LbApiResult.Success) {
-                statsCache[cacheKey] = CachedStatsEntry(timestampMs = now, data = result.data)
-                LbApiResult.Success(result.data.take(count))
-            } else {
-                result
+            bucket.getOrFetch(
+                cacheKey = cacheKey,
+                count = count,
+                requestCount = requestCount,
+                forceRefresh = forceRefresh,
+                ttlMs = STATS_CACHE_TTL_MS,
+            ) {
+                lbGet(url, token) { body -> parser(JSONObject(body)) }
             }
         }
 
@@ -498,7 +636,8 @@ object ListenBrainzClient {
         count: Int = 20,
         token: String? = null,
         forceRefresh: Boolean = false,
-    ): LbApiResult<List<LbUserStatArtist>> = fetchUserStats(username, "artists", range, count, token, forceRefresh, ::parseUserTopArtists)
+    ): LbApiResult<List<LbUserStatArtist>> =
+        fetchUserStats(username, "artists", range, count, token, forceRefresh, topArtistsBucket, ::parseUserTopArtists)
 
     suspend fun fetchUserTopReleases(
         username: String,
@@ -507,7 +646,7 @@ object ListenBrainzClient {
         token: String? = null,
         forceRefresh: Boolean = false,
     ): LbApiResult<List<LbUserStatRelease>> =
-        fetchUserStats(username, "releases", range, count, token, forceRefresh, ::parseUserTopReleases)
+        fetchUserStats(username, "releases", range, count, token, forceRefresh, topReleasesBucket, ::parseUserTopReleases)
 
     suspend fun fetchUserTopRecordings(
         username: String,
@@ -516,7 +655,7 @@ object ListenBrainzClient {
         token: String? = null,
         forceRefresh: Boolean = false,
     ): LbApiResult<List<LbUserStatRecording>> =
-        fetchUserStats(username, "recordings", range, count, token, forceRefresh, ::parseUserTopRecordings)
+        fetchUserStats(username, "recordings", range, count, token, forceRefresh, topRecordingsBucket, ::parseUserTopRecordings)
 
     suspend fun fetchUserRecentListens(
         username: String,
@@ -528,28 +667,17 @@ object ListenBrainzClient {
             if (username.isBlank()) return@withContext LbApiResult.Failure("Usuario vacío")
             val cleanUser = username.trim()
             val cacheKey = "${cleanUser.lowercase()}:recent_listens"
-            val now = System.currentTimeMillis()
-
-            if (!forceRefresh) {
-                val cached = statsCache[cacheKey]
-                if (cached != null && (now - cached.timestampMs) < STATS_CACHE_TTL_MS) {
-                    @Suppress("UNCHECKED_CAST")
-                    val items = cached.data as? List<ListenPayload>
-                    if (items != null && items.isNotEmpty()) {
-                        return@withContext LbApiResult.Success(items.take(count))
-                    }
-                }
-            }
-
             val requestCount = maxOf(count, 30)
             val encodedUser = URLEncoder.encode(cleanUser, Charsets.UTF_8.name())
             val url = endpoint("user/$encodedUser/listens?count=$requestCount")
-            val result = lbGet(url, token) { body -> parseUserRecentListens(JSONObject(body)) }
-            if (result is LbApiResult.Success) {
-                statsCache[cacheKey] = CachedStatsEntry(timestampMs = now, data = result.data)
-                LbApiResult.Success(result.data.take(count))
-            } else {
-                result
+            recentListensBucket.getOrFetch(
+                cacheKey = cacheKey,
+                count = count,
+                requestCount = requestCount,
+                forceRefresh = forceRefresh,
+                ttlMs = STATS_CACHE_TTL_MS,
+            ) {
+                lbGet(url, token) { body -> parseUserRecentListens(JSONObject(body)) }
             }
         }
 

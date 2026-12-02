@@ -7,6 +7,7 @@ import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.network.ListenBrainzClient
 import com.bestiapop.android.domain.usecase.FetchAndMatchCfRecommendationsUseCase
+import com.bestiapop.android.domain.util.SingleFlightGroup
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -55,6 +56,7 @@ class CfRecommendationsRadio(
     )
 
     private val mutex = Mutex()
+    private val poolFlight = SingleFlightGroup<String, List<PlayableItem>>()
     private var cachedUsername: String? = null
     private var cachedAtMs: Long = 0L
     private var cachedPlayables: List<PlayableItem> = emptyList()
@@ -85,35 +87,42 @@ class CfRecommendationsRadio(
         token: String,
         library: List<Song>,
     ): List<PlayableItem> {
+        readFreshPool(username)?.let { return it }
+
+        return poolFlight.run("${username.lowercase()}:$artistType") {
+            readFreshPool(username)?.let { return@run it }
+
+            val matchedResult =
+                matcher.execute(
+                    username = username,
+                    token = token,
+                    library = library,
+                    count = fetchCount,
+                    artistType = artistType,
+                )
+            val playables =
+                when (matchedResult) {
+                    is LbApiResult.Success -> matchedResult.data.toPlayableItems()
+                    is LbApiResult.Failure -> emptyList()
+                }
+
+            mutex.withLock {
+                cachedUsername = username
+                cachedAtMs = clockMs()
+                cachedPlayables = playables
+            }
+            playables
+        }
+    }
+
+    private suspend fun readFreshPool(username: String): List<PlayableItem>? =
         mutex.withLock {
             val fresh =
                 cachedUsername == username &&
                     clockMs() - cachedAtMs < cacheTtlMs &&
                     cachedPlayables.isNotEmpty()
-            if (fresh) return cachedPlayables
+            if (fresh) cachedPlayables else null
         }
-
-        val matchedResult =
-            matcher.execute(
-                username = username,
-                token = token,
-                library = library,
-                count = fetchCount,
-                artistType = artistType,
-            )
-        val playables =
-            when (matchedResult) {
-                is LbApiResult.Success -> matchedResult.data.toPlayableItems()
-                is LbApiResult.Failure -> emptyList()
-            }
-
-        mutex.withLock {
-            cachedUsername = username
-            cachedAtMs = clockMs()
-            cachedPlayables = playables
-        }
-        return playables
-    }
 
     companion object {
         const val CACHE_TTL_MS = 20L * 60L * 1000L

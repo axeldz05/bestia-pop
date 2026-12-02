@@ -3,6 +3,7 @@ package com.bestiapop.android.domain.radio
 import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.TrackIdentity
+import com.bestiapop.android.domain.util.SingleFlightGroup
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -30,6 +31,7 @@ class DeezerSimilarRadio(
     override val id: String = "deezer"
 
     private val mutex = Mutex()
+    private val poolFlight = SingleFlightGroup<String, List<TrackIdentity>>()
     private var cachedArtistKey: String? = null
     private var cachedAtMs: Long = 0L
     private var cachedHints: List<TrackIdentity> = emptyList()
@@ -85,66 +87,73 @@ class DeezerSimilarRadio(
         val artistKey = TrackMatchKeys.normalize(artist)
         if (artistKey.isEmpty()) return emptyList()
 
+        readFreshPool(artistKey)?.let { return it }
+
+        return poolFlight.run(artistKey) {
+            readFreshPool(artistKey)?.let { return@run it }
+
+            val artistId = runCatching { resolveArtistId(artist) }.getOrNull() ?: return@run emptyList()
+            val hints = ArrayList<TrackIdentity>()
+            val seenKeys = HashSet<String>()
+
+            fun append(list: List<TrackIdentity>) {
+                for (hint in list) {
+                    val key = TrackMatchKeys.matchKey(hint.artist, hint.title)
+                    if (key.isEmpty() || key in seenKeys) continue
+                    seenKeys.add(key)
+                    hints.add(hint)
+                }
+            }
+
+            val (radioList, relatedIds) =
+                coroutineScope {
+                    val radioDeferred =
+                        async {
+                            runCatching { fetchArtistRadio(artistId) }.getOrDefault(emptyList())
+                        }
+                    val relatedDeferred =
+                        async {
+                            runCatching {
+                                fetchRelatedArtistIds(artistId, relatedArtistLimit)
+                            }.getOrDefault(emptyList())
+                        }
+                    radioDeferred.await() to relatedDeferred.await()
+                }
+            append(radioList)
+
+            if (relatedIds.isNotEmpty()) {
+                val tops =
+                    coroutineScope {
+                        relatedIds
+                            .map { relatedId ->
+                                async {
+                                    runCatching { fetchArtistTop(relatedId, relatedTopLimit) }
+                                        .getOrDefault(emptyList())
+                                }
+                            }.awaitAll()
+                    }
+                for (topList in tops) {
+                    append(topList)
+                }
+            }
+
+            mutex.withLock {
+                cachedArtistKey = artistKey
+                cachedAtMs = clockMs()
+                cachedHints = hints
+            }
+            hints
+        }
+    }
+
+    private suspend fun readFreshPool(artistKey: String): List<TrackIdentity>? =
         mutex.withLock {
             val fresh =
                 cachedArtistKey == artistKey &&
                     clockMs() - cachedAtMs < cacheTtlMs &&
                     cachedHints.isNotEmpty()
-            if (fresh) return cachedHints
+            if (fresh) cachedHints else null
         }
-
-        val artistId = runCatching { resolveArtistId(artist) }.getOrNull() ?: return emptyList()
-        val hints = ArrayList<TrackIdentity>()
-        val seenKeys = HashSet<String>()
-
-        fun append(list: List<TrackIdentity>) {
-            for (hint in list) {
-                val key = TrackMatchKeys.matchKey(hint.artist, hint.title)
-                if (key.isEmpty() || key in seenKeys) continue
-                seenKeys.add(key)
-                hints.add(hint)
-            }
-        }
-
-        val (radioList, relatedIds) =
-            coroutineScope {
-                val radioDeferred =
-                    async {
-                        runCatching { fetchArtistRadio(artistId) }.getOrDefault(emptyList())
-                    }
-                val relatedDeferred =
-                    async {
-                        runCatching {
-                            fetchRelatedArtistIds(artistId, relatedArtistLimit)
-                        }.getOrDefault(emptyList())
-                    }
-                radioDeferred.await() to relatedDeferred.await()
-            }
-        append(radioList)
-
-        if (relatedIds.isNotEmpty()) {
-            val tops =
-                coroutineScope {
-                    relatedIds
-                        .map { relatedId ->
-                            async {
-                                runCatching { fetchArtistTop(relatedId, relatedTopLimit) }
-                                    .getOrDefault(emptyList())
-                            }
-                        }.awaitAll()
-                }
-            for (topList in tops) {
-                append(topList)
-            }
-        }
-
-        mutex.withLock {
-            cachedArtistKey = artistKey
-            cachedAtMs = clockMs()
-            cachedHints = hints
-        }
-        return hints
-    }
 
     companion object {
         const val CACHE_TTL_MS = 20L * 60L * 1000L

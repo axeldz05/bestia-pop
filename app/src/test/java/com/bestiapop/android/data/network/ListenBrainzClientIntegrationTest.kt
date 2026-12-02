@@ -3,6 +3,8 @@ package com.bestiapop.android.data.network
 import com.bestiapop.android.data.listenbrainz.LbApiResult
 import com.bestiapop.android.testutil.MediumTest
 import com.bestiapop.android.testutil.MockWebServerRule
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -201,6 +203,60 @@ class ListenBrainzClientIntegrationTest {
                 assertEquals("1", requestUrl?.queryParameter("offset"))
                 assertEquals("similar", requestUrl?.queryParameter("artist_type"))
             }
+        }
+
+    @Test
+    fun fetchUserTopArtists_cachesEmptyResultWithinTtl() =
+        runBlocking {
+            enqueueJson(200, """{"payload":{"artists":[],"count":0,"range":"all_time"}}""")
+
+            val first = ListenBrainzClient.fetchUserTopArtists(username = "empty-user", count = 20)
+            val second = ListenBrainzClient.fetchUserTopArtists(username = "empty-user", count = 10)
+
+            assertTrue(first is LbApiResult.Success && first.data.isEmpty())
+            assertTrue(second is LbApiResult.Success && second.data.isEmpty())
+            assertEquals(1, server.server.requestCount)
+        }
+
+    @Test
+    fun fetchCfRecordingRecommendations_cachesLargerFetchForSmallerCountAndDeduplicatesConcurrent() =
+        runBlocking {
+            enqueueJson(200, CF_FIXTURE)
+
+            val concurrent =
+                listOf(
+                    async { ListenBrainzClient.fetchCfRecordingRecommendations("fixture-user", count = 50) },
+                    async { ListenBrainzClient.fetchCfRecordingRecommendations("fixture-user", count = 50) },
+                ).awaitAll()
+            val smallerFollowUp = ListenBrainzClient.fetchCfRecordingRecommendations("fixture-user", count = 25)
+
+            assertTrue(concurrent.all { it is LbApiResult.Success && it.data.recordings.size == 1 })
+            assertTrue(smallerFollowUp is LbApiResult.Success && smallerFollowUp.data.recordings.size == 1)
+            assertEquals(1, server.server.requestCount)
+        }
+
+    @Test
+    fun fetchRecordingMetadata_cachesResolvedMbidsAcrossRequests() =
+        runBlocking {
+            enqueueJson(
+                200,
+                """
+                {
+                  "$RECORDING_MBID": {
+                    "recording": {"name": "Track X", "length": 180000},
+                    "artist": {"name": "Artist X"},
+                    "release": {"name": "Album X"}
+                  }
+                }
+                """,
+            )
+
+            val first = ListenBrainzClient.fetchRecordingMetadata(listOf(RECORDING_MBID))
+            val second = ListenBrainzClient.fetchRecordingMetadata(listOf(RECORDING_MBID))
+
+            assertTrue(first is LbApiResult.Success && first.data.containsKey(RECORDING_MBID))
+            assertTrue(second is LbApiResult.Success && second.data.containsKey(RECORDING_MBID))
+            assertEquals(1, server.server.requestCount)
         }
 
     private fun configureClient(callTimeoutMs: Long) {

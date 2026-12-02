@@ -507,7 +507,7 @@ fun QueueScreen(
                                 color = MaterialTheme.colorScheme.onBackground,
                             )
                             IconButton(
-                                onClick = viewModel::refreshQueueSuggestions,
+                                onClick = { viewModel.refreshQueueSuggestions(force = true) },
                                 modifier = Modifier.size(32.dp),
                             ) {
                                 Icon(

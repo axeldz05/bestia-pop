@@ -144,6 +144,14 @@ class BestiaPopApplication :
         super.onCreate()
         com.bestiapop.android.data.network.HttpClients
             .initialize(this)
+        val appConnectivity =
+            com.bestiapop.android.data.network
+                .ConnectivityObserver(this)
+        com.bestiapop.android.data.network.YouTubeExtractor
+            .init(this)
+        com.bestiapop.android.data.network.YouTubeExtractor.isMeteredNetwork = {
+            appConnectivity.isMetered()
+        }
         com.bestiapop.android.data.network.HttpClients.isOfflineMode = {
             com.bestiapop.android.data.preferences.NetworkPreferencesRepository
                 .isOfflineModeSync(this)
@@ -235,11 +243,11 @@ class BestiaPopApplication :
 
         return ImageLoader
             .Builder(this)
-            .okHttpClient { com.bestiapop.android.data.network.HttpClients.api }
+            .okHttpClient { com.bestiapop.android.data.network.HttpClients.images }
             .components {
                 add(
                     com.bestiapop.android.data.network
-                        .YouTubeThumbnailInterceptor(),
+                        .YouTubeThumbnailInterceptor(this@BestiaPopApplication),
                 )
             }.memoryCache {
                 MemoryCache

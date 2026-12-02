@@ -11,7 +11,6 @@ import com.bestiapop.android.data.network.ListenBrainzClient
 import com.bestiapop.android.data.network.MetadataFetcher
 import com.bestiapop.android.data.preferences.DiscoverSourcePreference
 import com.bestiapop.android.domain.util.CollectionUtils
-import com.bestiapop.android.domain.util.IdentifyRanking
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.domain.util.distinctCatalogAlbums
 import com.bestiapop.android.domain.util.distinctCatalogTracks
@@ -62,60 +61,33 @@ class GetDiscoverRecommendationsUseCase {
                 val lbUser = username?.takeIf { it.isNotBlank() }
                 val hasLb = lbToken != null && lbUser != null
 
-                // 2. Fetch ListenBrainz tracks & artists in parallel
+                // 2. Fetch ListenBrainz tracks
                 val lbDeferred =
                     async {
                         if (!hasLb || sourcePreference == DiscoverSourcePreference.DEEZER) {
-                            return@async Pair(preloadedLbTracks, emptyList<String>())
+                            return@async preloadedLbTracks
                         }
 
-                        var tracks = preloadedLbTracks
-                        val artists = mutableListOf<String>()
+                        if (preloadedLbTracks.isNotEmpty()) {
+                            return@async preloadedLbTracks
+                        }
 
-                        val cfDeferred =
-                            async {
-                                if (tracks.isEmpty()) {
-                                    try {
-                                        val cfResult =
-                                            ListenBrainzClient.fetchCfRecordingsWithMetadata(
-                                                username = lbUser!!,
-                                                token = lbToken,
-                                                count = 25,
-                                            )
-                                        if (cfResult is LbApiResult.Success) {
-                                            return@async cfResult.data.mapNotNull { (rec, meta) ->
-                                                meta?.identity?.toListenBrainzCatalogTrack(rec.recordingMbid)
-                                            }
-                                        }
-                                    } catch (e: Exception) {
-                                        if (e is CancellationException) throw e
-                                    }
-                                }
-                                emptyList()
-                            }
-
-                        val topArtistsDeferred =
-                            async {
-                                try {
-                                    ListenBrainzClient.fetchUserTopArtistsWithRecentFallback(lbUser!!, count = 10, token = lbToken)
-                                } catch (e: Exception) {
-                                    if (e is CancellationException) throw e
-                                    emptyList()
+                        try {
+                            val cfResult =
+                                ListenBrainzClient.fetchCfRecordingsWithMetadata(
+                                    username = lbUser!!,
+                                    token = lbToken,
+                                    count = FetchAndMatchCfRecommendationsUseCase.DEFAULT_COUNT,
+                                )
+                            if (cfResult is LbApiResult.Success) {
+                                return@async cfResult.data.mapNotNull { (rec, meta) ->
+                                    meta?.identity?.toListenBrainzCatalogTrack(rec.recordingMbid)
                                 }
                             }
-
-                        val cfTracks = cfDeferred.await()
-                        if (tracks.isEmpty()) {
-                            tracks = cfTracks
+                        } catch (e: Exception) {
+                            if (e is CancellationException) throw e
                         }
-                        artists.addAll(topArtistsDeferred.await())
-                        for (track in tracks) {
-                            val artist = track.artist.trim()
-                            if (artist.isNotBlank() && !IdentifyRanking.isPlaceholderArtist(artist)) {
-                                artists.add(artist)
-                            }
-                        }
-                        Pair(tracks, artists.distinct().filter { it.isNotBlank() && !IdentifyRanking.isPlaceholderArtist(it) })
+                        emptyList()
                     }
 
                 // 3. Fetch Deezer tracks in parallel (using local seed artists first to avoid waiting for LB)
@@ -183,7 +155,7 @@ class GetDiscoverRecommendationsUseCase {
                     }
 
                 // Await all parallel results
-                val (lbTracks, _) = lbDeferred.await()
+                val lbTracks = lbDeferred.await()
                 var deezerTracks = deezerTracksDeferred.await()
                 var recAlbums = deezerAlbumsDeferred.await()
                 val chartTracks = chartTracksDeferred.await()

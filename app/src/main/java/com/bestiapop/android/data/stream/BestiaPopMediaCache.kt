@@ -28,19 +28,36 @@ object BestiaPopMediaCache {
 
     @Volatile
     private var simpleCache: SimpleCache? = null
+
+    @Volatile
+    private var simpleCacheDir: File? = null
     private val lock = Any()
 
-    fun getCache(context: Context): SimpleCache =
-        simpleCache ?: synchronized(lock) {
-            simpleCache ?: run {
-                val cacheDir = File(context.cacheDir, CACHE_DIR_NAME).apply { mkdirs() }
-                val evictor = LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES)
-                val databaseProvider = StandaloneDatabaseProvider(context.applicationContext)
-                SimpleCache(cacheDir, evictor, databaseProvider).also {
-                    simpleCache = it
-                }
+    fun getCache(context: Context): SimpleCache {
+        val targetDir = File(context.cacheDir, CACHE_DIR_NAME)
+        val existing = simpleCache
+        if (existing != null && simpleCacheDir == targetDir && targetDir.exists()) {
+            return existing
+        }
+        return synchronized(lock) {
+            val current = simpleCache
+            if (current != null && simpleCacheDir == targetDir && targetDir.exists()) {
+                return@synchronized current
+            }
+            if (current != null) {
+                runCatching { current.release() }
+                simpleCache = null
+                simpleCacheDir = null
+            }
+            targetDir.mkdirs()
+            val evictor = LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES)
+            val databaseProvider = StandaloneDatabaseProvider(context.applicationContext)
+            SimpleCache(targetDir, evictor, databaseProvider).also {
+                simpleCache = it
+                simpleCacheDir = targetDir
             }
         }
+    }
 
     /**
      * Builds a [CacheDataSource.Factory] wrapping [upstreamFactory] for ExoPlayer.
@@ -208,28 +225,41 @@ object BestiaPopMediaCache {
         if (streamUrl != null && !hasVerifiableStreamVariant(streamUrl)) return
         val cache = getCache(context)
         val key = cacheKey(videoId, streamUrl)
-        val sink =
-            CacheDataSink
-                .Factory()
-                .setCache(cache)
-                .createDataSink()
-
-        val dataSpec =
-            DataSpec
-                .Builder()
-                .setUri("dummy://$key")
-                .setKey(key)
-                .setPosition(position)
-                .setLength(length.toLong())
-                .build()
+        val span =
+            try {
+                cache.startReadWriteNonBlocking(key, position, length.toLong())
+            } catch (_: Exception) {
+                null
+            } ?: return
 
         try {
-            sink.open(dataSpec)
-            sink.write(bytes, offset, length)
+            if (!span.isCached) {
+                val sink =
+                    CacheDataSink
+                        .Factory()
+                        .setCache(cache)
+                        .createDataSink()
+
+                val dataSpec =
+                    DataSpec
+                        .Builder()
+                        .setUri("dummy://$key")
+                        .setKey(key)
+                        .setPosition(position)
+                        .setLength(length.toLong())
+                        .build()
+
+                sink.open(dataSpec)
+                try {
+                    sink.write(bytes, offset, length)
+                } finally {
+                    runCatching { sink.close() }
+                }
+            }
         } catch (_: Exception) {
             // Cache write failure is non-fatal
         } finally {
-            runCatching { sink.close() }
+            runCatching { cache.releaseHoleSpan(span) }
         }
     }
 }

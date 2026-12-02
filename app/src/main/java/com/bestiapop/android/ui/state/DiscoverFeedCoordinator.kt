@@ -22,6 +22,7 @@ import com.bestiapop.android.domain.usecase.GetTopRelatedItemsUseCase
 import com.bestiapop.android.domain.usecase.TopRelatedFeed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -66,6 +67,8 @@ class DiscoverFeedCoordinator(
     private val _cfRecommendations = MutableStateFlow(LoadableUiState<MatchedCfRecommendations?>(null))
     val cfRecommendations: StateFlow<LoadableUiState<MatchedCfRecommendations?>> = _cfRecommendations.asStateFlow()
 
+    private var playlistsRefreshJob: Job? = null
+
     fun refreshDiscoverFeed(forceRefresh: Boolean = false) {
         if (forceRefresh) {
             ListenBrainzClient.clearUserStatsCache()
@@ -73,7 +76,7 @@ class DiscoverFeedCoordinator(
         scope.launch {
             val currentSource = libraryPreferences.discoverSourceFlow.first()
             if (currentSource != DiscoverSourcePreference.DEEZER) {
-                refreshListenBrainzDiscoverPlaylists()
+                refreshListenBrainzDiscoverPlaylists(forceRefresh = forceRefresh)
             }
             _isLoadingDiscoverFeed.value = true
             try {
@@ -128,33 +131,38 @@ class DiscoverFeedCoordinator(
         }
     }
 
-    fun refreshListenBrainzDiscoverPlaylists() {
-        scope.launch {
-            val settings = listenBrainzPreferences.settingsFlow.first()
-            if (!settings.showDiscoverPlaylists) {
-                clearDiscoverState()
-                return@launch
-            }
-            val username = settings.username ?: return@launch
-            _lbDiscover.update { it.loading() }
-            when (
-                val result =
-                    ListenBrainzClient.fetchCreatedForPlaylists(
-                        username = username,
-                        token = settings.userToken,
-                    )
-            ) {
-                is LbApiResult.Success -> {
-                    _lbDiscover.update { it.success(result.data) }
-                    enrichLbPlaylistCovers(result.data, settings.userToken)
-                }
-
-                is LbApiResult.Failure -> {
-                    _lbDiscover.update { it.failure(result.message) }
-                }
-            }
-            refreshCfRecommendationsInternal(settings)
+    fun refreshListenBrainzDiscoverPlaylists(forceRefresh: Boolean = false) {
+        if (!forceRefresh && playlistsRefreshJob?.isActive == true) return
+        if (forceRefresh) {
+            playlistsRefreshJob?.cancel()
         }
+        playlistsRefreshJob =
+            scope.launch {
+                val settings = listenBrainzPreferences.settingsFlow.first()
+                if (!settings.showDiscoverPlaylists) {
+                    clearDiscoverState()
+                    return@launch
+                }
+                val username = settings.username ?: return@launch
+                _lbDiscover.update { it.loading() }
+                when (
+                    val result =
+                        ListenBrainzClient.fetchCreatedForPlaylists(
+                            username = username,
+                            token = settings.userToken,
+                        )
+                ) {
+                    is LbApiResult.Success -> {
+                        _lbDiscover.update { it.success(result.data) }
+                        enrichLbPlaylistCovers(result.data, settings.userToken)
+                    }
+
+                    is LbApiResult.Failure -> {
+                        _lbDiscover.update { it.failure(result.message) }
+                    }
+                }
+                refreshCfRecommendationsInternal(settings)
+            }
     }
 
     private fun enrichLbPlaylistCovers(

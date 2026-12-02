@@ -7,12 +7,18 @@ import android.graphics.drawable.ColorDrawable
 import androidx.test.core.app.ApplicationProvider
 import coil.annotation.ExperimentalCoilApi
 import coil.intercept.Interceptor
+import coil.network.HttpException
 import coil.request.ErrorResult
 import coil.request.ImageRequest
 import coil.request.ImageResult
 import coil.request.SuccessResult
 import coil.size.Size
+import com.bestiapop.android.ui.components.artworkDiskCacheKey
 import kotlinx.coroutines.runBlocking
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -224,4 +230,77 @@ class YouTubeThumbnailInterceptorTest {
             // Must attempt maxresdefault for large view, not be blocked by small thumbnail's hqdefault
             assertEquals(listOf("https://i.ytimg.com/vi/$videoId/maxresdefault.jpg"), largeAttempts)
         }
+
+    @Test
+    fun intercept_persistsHttp404MissesAcrossInterceptorInstances(): Unit =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            context
+                .getSharedPreferences("yt_thumb_404_cache", Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .commit()
+            val videoId = "PERSIST_404"
+            val request =
+                ImageRequest
+                    .Builder(context)
+                    .data("https://i.ytimg.com/vi/$videoId/hqdefault.jpg")
+                    .build()
+
+            val attempts = mutableListOf<String>()
+
+            fun http404(req: ImageRequest): ErrorResult {
+                val resp =
+                    Response
+                        .Builder()
+                        .request(Request.Builder().url(req.data as String).build())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body("".toResponseBody())
+                        .build()
+                return ErrorResult(null, req, HttpException(resp))
+            }
+
+            val interceptor1 = YouTubeThumbnailInterceptor(context)
+            interceptor1.intercept(
+                FakeChain(request) { req ->
+                    val data = req.data as String
+                    attempts.add(data)
+                    if (data.contains("hqdefault.jpg")) {
+                        SuccessResult(ColorDrawable(Color.YELLOW), req, coil.decode.DataSource.NETWORK)
+                    } else {
+                        http404(req)
+                    }
+                },
+            )
+            assertEquals(3, attempts.size)
+
+            attempts.clear()
+            val interceptor2 = YouTubeThumbnailInterceptor(context)
+            val res2 =
+                interceptor2.intercept(
+                    FakeChain(request) { req ->
+                        val data = req.data as String
+                        attempts.add(data)
+                        SuccessResult(ColorDrawable(Color.YELLOW), req, coil.decode.DataSource.NETWORK)
+                    },
+                )
+            assertTrue(res2 is SuccessResult)
+            assertEquals(listOf("https://i.ytimg.com/vi/$videoId/hqdefault.jpg"), attempts)
+            context
+                .getSharedPreferences("yt_thumb_404_cache", Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .commit()
+        }
+
+    @Test
+    fun artworkDiskCacheKey_isolatesSmallYouTubeThumbnailsFromHero() {
+        val ytUrl = "https://i.ytimg.com/vi/IB_gOayHumI/hqdefault.jpg"
+        val dzUrl = "https://cdn-images.dzcdn.net/images/cover/abc/500x500-000000-80-0-0.jpg"
+        assertEquals("$ytUrl@thumb", artworkDiskCacheKey(ytUrl, 144))
+        assertEquals(ytUrl, artworkDiskCacheKey(ytUrl, 600))
+        assertEquals(dzUrl, artworkDiskCacheKey(dzUrl, 144))
+    }
 }

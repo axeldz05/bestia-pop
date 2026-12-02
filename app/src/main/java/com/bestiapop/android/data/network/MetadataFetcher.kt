@@ -14,10 +14,12 @@ import com.bestiapop.android.data.model.toCatalogTrack
 import com.bestiapop.android.data.model.youtubeSearchQuery
 import com.bestiapop.android.data.util.encodeAlbumTrack
 import com.bestiapop.android.domain.util.IdentifyQueryVariants
+import com.bestiapop.android.domain.util.IdentifyRanking
 import com.bestiapop.android.domain.util.LyricCandidateMatcher
 import com.bestiapop.android.domain.util.MetadataSplitter
 import com.bestiapop.android.domain.util.NaturalTextOrder
 import com.bestiapop.android.domain.util.TrackMatchKeys
+import com.bestiapop.android.domain.util.boundedLruMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -115,7 +117,7 @@ object MetadataFetcher {
 
     fun normalizeItunesArtwork(
         artworkUrl100: String?,
-        dimension: Int = 600,
+        dimension: Int = 400,
     ): String? {
         if (artworkUrl100.isNullOrBlank()) return null
         return artworkUrl100.replace("100x100bb", "${dimension}x${dimension}bb")
@@ -327,7 +329,7 @@ object MetadataFetcher {
                     id = id,
                     title = title,
                     artist = artist,
-                    coverUrl = pickCoverUrl(obj.optString("cover_xl"), obj.optString("cover_big")),
+                    coverUrl = pickTrackCoverUrl(null, obj.optString("cover_big"), obj.optString("cover_xl")),
                     trackCount = obj.optInt("nb_tracks", 0),
                     releaseYear = year,
                     recordType = recordType,
@@ -366,14 +368,29 @@ object MetadataFetcher {
         return albums
     }
 
-    private val deezerArtistCache = java.util.concurrent.ConcurrentHashMap<String, DeezerArtistHit>()
-    private val onlineCatalogCache = java.util.concurrent.ConcurrentHashMap<String, List<OnlineCatalogTrack>>()
-    private val albumSearchCache = java.util.concurrent.ConcurrentHashMap<String, List<CatalogAlbum>>()
-    private val artistSearchCache = java.util.concurrent.ConcurrentHashMap<String, List<Artist>>()
-    private val playlistSearchCache = java.util.concurrent.ConcurrentHashMap<String, List<CatalogPlaylist>>()
-    private val albumTracksCache = java.util.concurrent.ConcurrentHashMap<String, List<CatalogTrackCandidate>>()
-    private val playlistTracksCache = java.util.concurrent.ConcurrentHashMap<String, List<CatalogTrackCandidate>>()
-    private val artistDiscographyCache = java.util.concurrent.ConcurrentHashMap<String, ArtistDiscography>()
+    private data class CachedOptionalTrack(
+        val identity: TrackIdentity?,
+    )
+
+    private data class CachedArtistHit(
+        val hit: DeezerArtistHit?,
+    )
+
+    internal data class ArtistPhotoLookup(
+        val confirmedByServer: Boolean,
+        val url: String?,
+    )
+
+    private val deezerArtistCache = boundedLruMap<String, CachedArtistHit>(500)
+    private val onlineCatalogCache = boundedLruMap<String, List<OnlineCatalogTrack>>(500)
+    private val albumSearchCache = boundedLruMap<String, List<CatalogAlbum>>(200)
+    private val artistSearchCache = boundedLruMap<String, List<Artist>>(200)
+    private val playlistSearchCache = boundedLruMap<String, List<CatalogPlaylist>>(200)
+    private val albumTracksCache = boundedLruMap<String, List<CatalogTrackCandidate>>(200)
+    private val playlistTracksCache = boundedLruMap<String, List<CatalogTrackCandidate>>(100)
+    private val artistDiscographyCache = boundedLruMap<String, ArtistDiscography>(100)
+    private val fullTrackMetadataCache = boundedLruMap<String, CachedOptionalTrack>(200)
+    private val albumArtCache = boundedLruMap<String, String>(200)
     private val inFlightArtistDiscographies = java.util.concurrent.ConcurrentHashMap<String, Deferred<ArtistDiscography>>()
     private val singleFlightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -425,6 +442,8 @@ object MetadataFetcher {
         albumTracksCache.clear()
         playlistTracksCache.clear()
         artistDiscographyCache.clear()
+        fullTrackMetadataCache.clear()
+        albumArtCache.clear()
         inFlightArtistDiscographies.values.forEach { it.cancel() }
         inFlightArtistDiscographies.clear()
     }
@@ -444,23 +463,24 @@ object MetadataFetcher {
     }
 
     /** Deezer artist search hit (id + picture). Shared by photo URL and artist-id resolve. */
-    suspend fun searchDeezerArtist(name: String): DeezerArtistHit? {
+    suspend fun searchDeezerArtist(name: String): DeezerArtistHit? = searchDeezerArtistDetailed(name).second
+
+    private suspend fun searchDeezerArtistDetailed(name: String): Pair<Boolean, DeezerArtistHit?> {
         val cleanArtistName = cleanArtist(name)
-        if (cleanArtistName.isEmpty()) return null
+        if (cleanArtistName.isEmpty()) return true to null
         val cacheKey = cleanArtistName.lowercase()
-        deezerArtistCache[cacheKey]?.let { return it }
+        deezerArtistCache[cacheKey]?.let { return true to it.hit }
 
         val url =
             endpoint(
                 endpoints.deezerBaseUrl,
                 "search/artist?q=${encodeQuery(cleanArtistName)}&limit=10",
             )
-        val json = getJson(url) ?: return null
-        val data = json.optJSONArray("data") ?: return null
-        if (data.length() == 0) return null
-        val hit = selectBestArtistHit(data, cleanArtistName) ?: return null
-        deezerArtistCache[cacheKey] = hit
-        return hit
+        val json = getJson(url) ?: return false to null
+        val data = json.optJSONArray("data") ?: return true to null
+        val hit = if (data.length() == 0) null else selectBestArtistHit(data, cleanArtistName)
+        deezerArtistCache[cacheKey] = CachedArtistHit(hit)
+        return true to hit
     }
 
     internal fun selectBestArtistHit(
@@ -555,7 +575,7 @@ object MetadataFetcher {
         val data = json.optJSONArray("data") ?: return null
         if (data.length() == 0) return null
         val item = data.getJSONObject(0)
-        return pickCoverUrl(item.optString("cover_xl"), item.optString("cover_big"))
+        return pickTrackCoverUrl(null, item.optString("cover_big"), item.optString("cover_xl"))
     }
 
     suspend fun getFeaturedDemoCatalog(): List<OnlineCatalogTrack> =
@@ -710,7 +730,6 @@ object MetadataFetcher {
                     getJson(deezerUrl, userAgent = "Mozilla/5.0")?.optJSONArray("data"),
                 )
             if (deezerTracks.isNotEmpty()) {
-                if (onlineCatalogCache.size > 500) onlineCatalogCache.clear()
                 onlineCatalogCache[cacheKey] = deezerTracks
                 return@withContext deezerTracks
             }
@@ -727,7 +746,6 @@ object MetadataFetcher {
                     getJson(itunesUrl, userAgent = "Mozilla/5.0")?.optJSONArray("results"),
                 )
             if (itunesTracks.isNotEmpty()) {
-                if (onlineCatalogCache.size > 500) onlineCatalogCache.clear()
                 onlineCatalogCache[cacheKey] = itunesTracks
                 return@withContext itunesTracks
             }
@@ -735,7 +753,6 @@ object MetadataFetcher {
             // 3. Fallback to YouTube Search API
             val ytTracks = YouTubeExtractor.searchYouTube(cleanQ)
             if (ytTracks.isNotEmpty()) {
-                if (onlineCatalogCache.size > 500) onlineCatalogCache.clear()
                 onlineCatalogCache[cacheKey] = ytTracks
             }
             return@withContext ytTracks
@@ -813,9 +830,12 @@ object MetadataFetcher {
         return if (y in 1000..9999) y else 0
     }
 
-    suspend fun fetchArtistPhotoUrl(artist: String): String? =
+    suspend fun fetchArtistPhotoUrl(artist: String): String? = fetchArtistPhotoLookup(artist).url
+
+    internal suspend fun fetchArtistPhotoLookup(artist: String): ArtistPhotoLookup =
         withContext(Dispatchers.IO) {
-            searchDeezerArtist(artist)?.pictureUrl
+            val (confirmed, hit) = searchDeezerArtistDetailed(artist)
+            ArtistPhotoLookup(confirmedByServer = confirmed, url = hit?.pictureUrl)
         }
 
     /** Deezer artist id for radio / related lookups. */
@@ -907,8 +927,13 @@ object MetadataFetcher {
     ): String? =
         withContext(Dispatchers.IO) {
             val queryText = buildQueryText(artist, titleOrAlbum) ?: return@withContext null
-            searchDeezerAlbumArt(queryText)?.let { return@withContext it }
-            return@withContext searchItunesSong(queryText)?.artworkUri
+            val cacheKey = queryText.lowercase()
+            albumArtCache[cacheKey]?.let { return@withContext it.ifEmpty { null } }
+            val resolved =
+                searchDeezerAlbumArt(queryText)
+                    ?: searchItunesSong(queryText)?.artworkUri
+            albumArtCache[cacheKey] = resolved.orEmpty()
+            resolved
         }
 
     suspend fun fetchTrackArtwork(track: TrackMeta): String? =
@@ -938,12 +963,28 @@ object MetadataFetcher {
     ): TrackIdentity? =
         withContext(Dispatchers.IO) {
             val queryText = buildQueryText(artist, title) ?: return@withContext null
+            val cacheKey = queryText.lowercase()
+            fullTrackMetadataCache[cacheKey]?.let { return@withContext it.identity }
             val deezer = searchDeezerTrack(queryText)
-            val itunes = searchItunesSong(queryText)
-            if (deezer == null && itunes == null) return@withContext null
-            if (deezer == null) return@withContext itunes
-            if (itunes == null) return@withContext deezer
-            return@withContext deezer.mergePreferring(itunes)
+            val deezerComplete =
+                deezer != null &&
+                    !deezer.artworkUri.isNullOrBlank() &&
+                    !IdentifyRanking.isGenericAlbum(deezer.album) &&
+                    deezer.durationMs > 0L &&
+                    deezer.trackNumber > 0
+            val merged =
+                if (deezerComplete) {
+                    deezer
+                } else {
+                    val itunes = searchItunesSong(queryText)
+                    when {
+                        deezer == null -> itunes
+                        itunes == null -> deezer
+                        else -> deezer.mergePreferring(itunes)
+                    }
+                }
+            fullTrackMetadataCache[cacheKey] = CachedOptionalTrack(merged)
+            merged
         }
 
     suspend fun fetchLyrics(
@@ -1129,7 +1170,6 @@ object MetadataFetcher {
                 }
             }
             if (list.isNotEmpty()) {
-                if (albumSearchCache.size > 200) albumSearchCache.clear()
                 albumSearchCache[cacheKey] = list
             }
             return@withContext list
@@ -1157,7 +1197,7 @@ object MetadataFetcher {
                         val item = data.getJSONObject(i)
                         val name = item.optString("name").trim()
                         if (name.isNotEmpty()) {
-                            val picture = pickCoverUrl(item.optString("picture_xl"), item.optString("picture_big"))
+                            val picture = pickTrackCoverUrl(null, item.optString("picture_big"), item.optString("picture_xl"))
                             val albumCount = item.optInt("nb_album", 0)
                             list.add(
                                 Artist(
@@ -1177,7 +1217,6 @@ object MetadataFetcher {
                 com.bestiapop.android.domain.util.MetadataSplitter
                     .deduplicateArtists(list)
             if (result.isNotEmpty()) {
-                if (artistSearchCache.size > 200) artistSearchCache.clear()
                 artistSearchCache[cacheKey] = result
             }
             return@withContext result
@@ -1313,7 +1352,6 @@ object MetadataFetcher {
                 topTracks = topTracks,
             )
         if (albums.isNotEmpty() || singlesAndEps.isNotEmpty() || appearedOn.isNotEmpty() || topTracks.isNotEmpty()) {
-            if (artistDiscographyCache.size > 100) artistDiscographyCache.clear()
             artistDiscographyCache[nameKey] = discography
             idKey?.let { artistDiscographyCache[it] = discography }
             if (artistId != null && artistId > 0L && artistId != deezerArtistId) {
@@ -1468,9 +1506,10 @@ object MetadataFetcher {
                                 title = obj.optString("title", "Playlist"),
                                 creator = userObj?.optString("name", "Deezer User") ?: "Deezer User",
                                 coverUrl =
-                                    pickCoverUrl(
-                                        obj.optString("picture_xl"),
+                                    pickTrackCoverUrl(
+                                        null,
                                         obj.optString("picture_big"),
+                                        obj.optString("picture_xl"),
                                     ),
                                 trackCount = obj.optInt("nb_tracks", 0),
                                 provider = "Deezer",
@@ -1482,7 +1521,6 @@ object MetadataFetcher {
                 e.printStackTrace()
             }
             if (list.isNotEmpty()) {
-                if (playlistSearchCache.size > 200) playlistSearchCache.clear()
                 playlistSearchCache[cacheKey] = list
             }
             return@withContext list
@@ -1698,7 +1736,7 @@ object MetadataFetcher {
             ) ?: return null
 
         val id = best.optLong("id").takeIf { it > 0 }?.toString() ?: return null
-        val cover = pickCoverUrl(best.optString("cover_xl"), best.optString("cover_big"))
+        val cover = pickTrackCoverUrl(null, best.optString("cover_big"), best.optString("cover_xl"))
         return Pair(id, cover)
     }
 
@@ -1886,6 +1924,7 @@ object MetadataFetcher {
             var effectiveCoverUrl = albumCoverUrl?.takeIf { it.isNotBlank() }
             var effectiveAlbumId = albumId
             var canonicalAlbumTitle = cleanAlbum
+            var expectedDeezerTrackCount = 0
 
             val artistHit = if (cleanArtist.isNotBlank()) searchDeezerArtist(cleanArtist) else null
             val artistAlias = artistHit?.name?.takeIf { !it.equals(cleanArtist, ignoreCase = true) }
@@ -1912,6 +1951,7 @@ object MetadataFetcher {
                         )
                     if (match != null && match.id.isNotBlank()) {
                         effectiveAlbumId = match.id
+                        expectedDeezerTrackCount = maxOf(expectedDeezerTrackCount, match.trackCount)
                         canonicalAlbumTitle = match.title.takeIf { it.isNotBlank() } ?: cleanAlbum
                         if (effectiveCoverUrl == null) {
                             effectiveCoverUrl = match.coverUrl?.takeIf { it.isNotBlank() }
@@ -1933,10 +1973,15 @@ object MetadataFetcher {
                     val albumData = getJson(url, userAgent = "Mozilla/5.0")
                     if (albumData != null) {
                         albumData.optString("title").takeIf { it.isNotBlank() }?.let { canonicalAlbumTitle = it }
+                        expectedDeezerTrackCount = maxOf(expectedDeezerTrackCount, albumData.optInt("nb_tracks", 0))
                     }
                     if (effectiveCoverUrl == null && albumData != null) {
                         effectiveCoverUrl =
-                            pickCoverUrl(albumData.optString("cover_xl"), albumData.optString("cover_big"))?.takeIf { it.isNotBlank() }
+                            pickTrackCoverUrl(
+                                null,
+                                albumData.optString("cover_big"),
+                                albumData.optString("cover_xl"),
+                            )?.takeIf { it.isNotBlank() }
                     }
                     val tracksData =
                         albumData?.optJSONObject("tracks")?.optJSONArray("data")
@@ -1967,12 +2012,14 @@ object MetadataFetcher {
                             val albumData = getJson(url, userAgent = "Mozilla/5.0")
                             if (albumData != null) {
                                 albumData.optString("title").takeIf { it.isNotBlank() }?.let { canonicalAlbumTitle = it }
+                                expectedDeezerTrackCount = maxOf(expectedDeezerTrackCount, albumData.optInt("nb_tracks", 0))
                             }
                             if (effectiveCoverUrl == null && albumData != null) {
                                 effectiveCoverUrl =
-                                    pickCoverUrl(
-                                        albumData.optString("cover_xl"),
+                                    pickTrackCoverUrl(
+                                        null,
                                         albumData.optString("cover_big"),
+                                        albumData.optString("cover_xl"),
                                     )?.takeIf { it.isNotBlank() }
                             }
                             val data =
@@ -1990,7 +2037,7 @@ object MetadataFetcher {
             }
 
             var itunesTracks = emptyList<CatalogTrackCandidate>()
-            if (albumId.isNotBlank() && albumId.all { it.isDigit() }) {
+            if (deezerTracks.isEmpty() && albumId.isNotBlank() && albumId.all { it.isDigit() }) {
                 try {
                     val url =
                         endpoint(
@@ -2012,72 +2059,46 @@ object MetadataFetcher {
                 }
             }
 
-            if (itunesTracks.isEmpty() && cleanAlbum.isNotBlank()) {
+            val needsItunesFallback =
+                deezerTracks.isEmpty() ||
+                    (expectedDeezerTrackCount > 0 && deezerTracks.size < expectedDeezerTrackCount)
+            if (needsItunesFallback && itunesTracks.isEmpty() && cleanAlbum.isNotBlank()) {
                 try {
                     val queryArtist = cleanArtist.trimEnd('.', ' ', '-', ':')
                     val queryTerm = if (queryArtist.isNotBlank()) "$queryArtist $cleanAlbum" else cleanAlbum
-                    val url =
-                        endpoint(
-                            endpoints.itunesBaseUrl,
-                            "search?term=${encodeQuery(queryTerm)}&entity=album&limit=10",
-                        )
-                    val results = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("results")
-                    var itunesMatch =
-                        findMatchingItunesCollection(results, cleanArtist, cleanAlbum, artistAlias = artistAlias, sourceTrack = sourceTrack)
-
-                    if (itunesMatch == null && !artistAlias.isNullOrBlank()) {
-                        val aliasQuery = artistAlias.trimEnd('.', ' ', '-', ':')
-                        val aliasTerm = if (aliasQuery.isNotBlank()) "$aliasQuery $cleanAlbum" else cleanAlbum
-                        val aliasUrl =
+                    val searchQueries =
+                        buildList {
+                            add(queryTerm to null)
+                            if (!artistAlias.isNullOrBlank()) {
+                                val aliasQuery = artistAlias.trimEnd('.', ' ', '-', ':')
+                                val aliasTerm = if (aliasQuery.isNotBlank()) "$aliasQuery $cleanAlbum" else cleanAlbum
+                                add(aliasTerm to null)
+                            }
+                            val transAlbum = NaturalTextOrder.transliterateToLatin(cleanAlbum)
+                            if (transAlbum.isNotBlank() && transAlbum != cleanAlbum) {
+                                val transQuery = if (queryArtist.isNotBlank()) "$queryArtist $transAlbum" else transAlbum
+                                add(transQuery to null)
+                            }
+                            add(queryTerm to "JP")
+                        }
+                    var itunesMatch: Pair<Long, String?>? = null
+                    for ((term, country) in searchQueries) {
+                        val countryParam = if (country != null) "&country=$country" else ""
+                        val url =
                             endpoint(
                                 endpoints.itunesBaseUrl,
-                                "search?term=${encodeQuery(aliasTerm)}&entity=album&limit=10",
+                                "search?term=${encodeQuery(term)}&entity=album$countryParam&limit=10",
                             )
-                        val aliasResults = getJson(aliasUrl, userAgent = "Mozilla/5.0")?.optJSONArray("results")
+                        val results = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("results")
                         itunesMatch =
                             findMatchingItunesCollection(
-                                aliasResults,
+                                results,
                                 cleanArtist,
                                 cleanAlbum,
                                 artistAlias = artistAlias,
                                 sourceTrack = sourceTrack,
                             )
-                    }
-
-                    val transAlbum = NaturalTextOrder.transliterateToLatin(cleanAlbum)
-                    if (itunesMatch == null && transAlbum.isNotBlank() && transAlbum != cleanAlbum) {
-                        val transQuery = if (queryArtist.isNotBlank()) "$queryArtist $transAlbum" else transAlbum
-                        val transUrl =
-                            endpoint(
-                                endpoints.itunesBaseUrl,
-                                "search?term=${encodeQuery(transQuery)}&entity=album&limit=10",
-                            )
-                        val transResults = getJson(transUrl, userAgent = "Mozilla/5.0")?.optJSONArray("results")
-                        itunesMatch =
-                            findMatchingItunesCollection(
-                                transResults,
-                                cleanArtist,
-                                cleanAlbum,
-                                artistAlias = artistAlias,
-                                sourceTrack = sourceTrack,
-                            )
-                    }
-
-                    if (itunesMatch == null) {
-                        val jpUrl =
-                            endpoint(
-                                endpoints.itunesBaseUrl,
-                                "search?term=${encodeQuery(queryTerm)}&entity=album&country=JP&limit=10",
-                            )
-                        val jpResults = getJson(jpUrl, userAgent = "Mozilla/5.0")?.optJSONArray("results")
-                        itunesMatch =
-                            findMatchingItunesCollection(
-                                jpResults,
-                                cleanArtist,
-                                cleanAlbum,
-                                artistAlias = artistAlias,
-                                sourceTrack = sourceTrack,
-                            )
+                        if (itunesMatch != null) break
                     }
 
                     if (itunesMatch != null) {
@@ -2137,7 +2158,6 @@ object MetadataFetcher {
                     merged
                 }
             if (result.isNotEmpty()) {
-                if (albumTracksCache.size > 200) albumTracksCache.clear()
                 idKey?.let { albumTracksCache[it] = result }
                 nameKey?.let { albumTracksCache[it] = result }
                 if (effectiveAlbumId.isNotBlank() && effectiveAlbumId != albumId) {
@@ -2165,7 +2185,6 @@ object MetadataFetcher {
             if (cleanId.isNotBlank() && !cleanId.all { it.isDigit() }) {
                 val ytCandidates = YouTubeExtractor.fetchPlaylistTrackCandidates(cleanId, playlistTitle)
                 if (ytCandidates.isNotEmpty()) {
-                    if (playlistTracksCache.size > 100) playlistTracksCache.clear()
                     playlistTracksCache[cacheKey] = ytCandidates
                 }
                 return@withContext ytCandidates
@@ -2227,7 +2246,6 @@ object MetadataFetcher {
                 e.printStackTrace()
             }
             if (resultCandidates.isNotEmpty() && cleanId.isNotBlank()) {
-                if (playlistTracksCache.size > 100) playlistTracksCache.clear()
                 playlistTracksCache[cacheKey] = resultCandidates
             }
             return@withContext resultCandidates

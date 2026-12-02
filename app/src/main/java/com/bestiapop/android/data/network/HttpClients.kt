@@ -5,6 +5,7 @@ import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.brotli.BrotliInterceptor
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -35,6 +36,7 @@ object HttpClients {
         OkHttpClient
             .Builder()
             .addInterceptor(offlineInterceptor)
+            .addInterceptor(BrotliInterceptor)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
@@ -43,6 +45,10 @@ object HttpClients {
 
     /** Catalog / API calls: short, bounded end to end, with HTTP disk caching when initialized. */
     var api: OkHttpClient = baseBuilder.build()
+        private set
+
+    /** Image loader calls: shares pool/timeouts without double-writing Coil images into [api]'s JSON cache. */
+    var images: OkHttpClient = baseBuilder.build()
         private set
 
     /**
@@ -67,9 +73,11 @@ object HttpClients {
         try {
             val cacheDir = File(context.cacheDir, "http_api_cache")
             val cache = Cache(cacheDir, HTTP_CACHE_SIZE_BYTES)
-            api = baseBuilder.cache(cache).build()
+            val uncached = baseBuilder.build()
+            images = uncached
+            api = uncached.newBuilder().cache(cache).build()
             transfer =
-                api
+                uncached
                     .newBuilder()
                     .callTimeout(0, TimeUnit.MILLISECONDS)
                     .readTimeout(5, TimeUnit.MINUTES)
@@ -87,6 +95,7 @@ object HttpClients {
     fun evictIdleConnections() {
         try {
             api.connectionPool.evictAll()
+            images.connectionPool.evictAll()
             transfer.connectionPool.evictAll()
         } catch (_: Exception) {
         }

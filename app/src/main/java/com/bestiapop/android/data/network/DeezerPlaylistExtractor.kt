@@ -207,9 +207,11 @@ object DeezerPlaylistExtractor {
                 val durationSec = root.optLong("duration", 0L)
                 val cover =
                     albumObj
-                        ?.optString("cover_xl")
+                        ?.optString("cover_big")
                         ?.ifBlank {
                             albumObj.optString("cover_medium")
+                        }?.ifBlank {
+                            albumObj.optString("cover_xl")
                         }?.takeIf { it.isNotBlank() }
 
                 TrackIdentity(

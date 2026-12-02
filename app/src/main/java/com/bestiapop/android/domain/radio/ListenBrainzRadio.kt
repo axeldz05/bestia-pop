@@ -7,6 +7,7 @@ import com.bestiapop.android.data.listenbrainz.LbRecordingMetadata
 import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.network.ListenBrainzClient
+import com.bestiapop.android.domain.util.SingleFlightGroup
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.domain.util.matchKey
 import kotlinx.coroutines.sync.Mutex
@@ -51,7 +52,9 @@ class ListenBrainzRadio(
     )
 
     private val artistMbidCache = HashMap<String, CachedArtistMbid>()
+    private val artistMbidFlight = SingleFlightGroup<String, String?>()
     private val recordingMetaCache = HashMap<String, LbRecordingMetadata>()
+    private val recordingMetaFlight = SingleFlightGroup<String, Map<String, LbRecordingMetadata>>()
     private val mutex = Mutex()
 
     suspend fun suggest(
@@ -130,34 +133,40 @@ class ListenBrainzRadio(
         val cacheKey = TrackMatchKeys.normalize(artist)
         if (cacheKey.isEmpty()) return null
 
-        mutex.withLock {
-            val cached = artistMbidCache[cacheKey]
-            if (cached != null && clockMs() - cached.storedAtMs < artistMbidTtlMs) {
-                return cached.mbid
-            }
-        }
+        readFreshArtistMbid(cacheKey)?.let { return it.mbid }
 
-        val result = lookupMetadata(artist, title, token)
-        val mbid =
+        return artistMbidFlight.run(cacheKey) {
+            readFreshArtistMbid(cacheKey)?.let { return@run it.mbid }
+
+            val result = lookupMetadata(artist, title, token)
             when (result) {
                 is LbApiResult.Success -> {
-                    result.data.artistMbids
-                        .firstOrNull()
-                        ?.takeIf { it.isNotBlank() }
+                    val mbid =
+                        result.data.artistMbids
+                            .firstOrNull()
+                            ?.takeIf { it.isNotBlank() }
+                    mutex.withLock {
+                        artistMbidCache[cacheKey] = CachedArtistMbid(mbid, clockMs())
+                    }
+                    mbid
                 }
 
                 is LbApiResult.Failure -> {
                     null
                 }
             }
+        }
+    }
 
-        if (mbid != null) {
-            mutex.withLock {
-                artistMbidCache[cacheKey] = CachedArtistMbid(mbid, clockMs())
+    private suspend fun readFreshArtistMbid(cacheKey: String): CachedArtistMbid? =
+        mutex.withLock {
+            val cached = artistMbidCache[cacheKey]
+            if (cached != null && clockMs() - cached.storedAtMs < artistMbidTtlMs) {
+                cached
+            } else {
+                null
             }
         }
-        return mbid
-    }
 
     private suspend fun resolveRecordingMetadata(
         mbids: List<String>,
@@ -165,6 +174,35 @@ class ListenBrainzRadio(
     ): Map<String, LbRecordingMetadata> {
         if (mbids.isEmpty()) return emptyMap()
 
+        val (result, missing) = splitCachedRecordingMetadata(mbids)
+        if (missing.isEmpty()) return result
+
+        val flightKey = missing.sorted().joinToString(",")
+        val fetchedMap =
+            recordingMetaFlight.run(flightKey) {
+                val (recheck, stillMissing) = splitCachedRecordingMetadata(missing)
+                if (stillMissing.isEmpty()) return@run recheck
+                when (val fetched = fetchRecordingMetadata(stillMissing, token)) {
+                    is LbApiResult.Success -> {
+                        mutex.withLock {
+                            for ((mbid, meta) in fetched.data) {
+                                recordingMetaCache[mbid] = meta
+                                recheck[mbid] = meta
+                            }
+                        }
+                        recheck
+                    }
+
+                    is LbApiResult.Failure -> {
+                        recheck
+                    }
+                }
+            }
+        result.putAll(fetchedMap)
+        return result
+    }
+
+    private suspend fun splitCachedRecordingMetadata(mbids: List<String>): Pair<HashMap<String, LbRecordingMetadata>, ArrayList<String>> {
         val missing = ArrayList<String>()
         val result = HashMap<String, LbRecordingMetadata>()
         mutex.withLock {
@@ -177,28 +215,11 @@ class ListenBrainzRadio(
                 }
             }
         }
-
-        if (missing.isNotEmpty()) {
-            when (val fetched = fetchRecordingMetadata(missing, token)) {
-                is LbApiResult.Success -> {
-                    mutex.withLock {
-                        for ((mbid, meta) in fetched.data) {
-                            recordingMetaCache[mbid] = meta
-                            result[mbid] = meta
-                        }
-                    }
-                }
-
-                is LbApiResult.Failure -> {
-                    Unit
-                }
-            }
-        }
-        return result
+        return result to missing
     }
 
     private data class CachedArtistMbid(
-        val mbid: String,
+        val mbid: String?,
         val storedAtMs: Long,
     )
 

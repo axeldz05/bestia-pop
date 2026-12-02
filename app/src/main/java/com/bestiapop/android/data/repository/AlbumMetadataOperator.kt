@@ -243,21 +243,28 @@ internal class AlbumMetadataOperator(
             val destFile = File(coversDir, "cover_$hash.jpg")
             if (destFile.exists() && destFile.length() > 0) return destFile
 
+            val tempFile = File(coversDir, "cover_${hash}_temp.jpg")
             val req = Request.Builder().url(sourceUrl).build()
-            HttpClients.api.newCall(req).execute().use { resp ->
+            HttpClients.images.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val body = resp.body ?: return null
-                val tempFile = File(coversDir, "cover_${hash}_temp.jpg")
                 tempFile.outputStream().use { out -> body.byteStream().copyTo(out) }
-                if (!tempFile.renameTo(destFile)) {
-                    tempFile.copyTo(destFile, overwrite = true)
-                    tempFile.delete()
-                }
-                destFile
+                commitTempCover(tempFile, destFile)
             }
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun commitTempCover(
+        tempFile: File,
+        destFile: File,
+    ): File {
+        if (!tempFile.renameTo(destFile)) {
+            tempFile.copyTo(destFile, overwrite = true)
+            tempFile.delete()
+        }
+        return destFile
     }
 
     private fun persistUserCover(

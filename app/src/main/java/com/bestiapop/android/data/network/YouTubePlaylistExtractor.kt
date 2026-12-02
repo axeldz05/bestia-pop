@@ -8,14 +8,10 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.IOException
-import java.util.regex.Pattern
 
 object YouTubePlaylistExtractor {
     private const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
-
-    private val YT_INITIAL_DATA_PATTERN =
-        Pattern.compile("""var ytInitialData = (\{.*?\});</script>""", Pattern.DOTALL)
 
     suspend fun fetchPlaylist(playlistId: String): Result<ImportedPlaylistData> =
         withContext(Dispatchers.IO) {
@@ -53,7 +49,7 @@ object YouTubePlaylistExtractor {
                             throw PlaylistImportException.NetworkError("HTTP ${response.code} en YouTube")
                         }
                         val html = response.body?.string().orEmpty()
-                        val matcher = YT_INITIAL_DATA_PATTERN.matcher(html)
+                        val matcher = YouTubeExtractor.YT_INITIAL_DATA_PATTERN.matcher(html)
                         if (matcher.find()) {
                             val data = JSONObject(matcher.group(1).orEmpty())
 

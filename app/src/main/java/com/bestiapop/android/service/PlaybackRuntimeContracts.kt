@@ -227,6 +227,7 @@ internal data class PlaybackRuntimeDependencies(
         },
     val resolveCoPlaylistSongIds: suspend (PlayableItem) -> Set<Long> = { emptySet() },
     val isOnline: () -> Boolean = { false },
+    val isMetered: () -> Boolean = { false },
     val persistShuffle: suspend (Boolean) -> Unit = {},
     val persistRepeat: suspend (RepeatMode) -> Unit = {},
     val touchItemLastPlayed: suspend (PlayableItem, Long) -> Unit = { _, _ -> },

@@ -264,6 +264,98 @@ class YouTubeExtractorFixtureTest {
         assertEquals(listOf("vid_col1", "vid_col2"), items)
     }
 
+    @Test
+    fun extractSearchItemObjects_skipsNonVideoSectionWhenPredicateRejectsItems() {
+        val json =
+            """
+            {
+              "responseContext": {"visitorData": "harvested-vd-1"},
+              "contents": {
+                "sectionListRenderer": {
+                  "contents": [
+                    {
+                      "itemSectionRenderer": {
+                        "contents": [
+                          {"chipCloudRenderer": {}},
+                          {}
+                        ]
+                      }
+                    },
+                    {
+                      "itemSectionRenderer": {
+                        "contents": [
+                          {"compactVideoRenderer": {"videoId": "vid_real_1"}}
+                        ]
+                      }
+                    },
+                    {
+                      "itemSectionRenderer": {
+                        "contents": [
+                          {"compactVideoRenderer": {"videoId": "vid_later_2"}}
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+            """.trimIndent()
+        val items = mutableListOf<String>()
+        var capturedVisitor: String? = null
+        extractSearchItemObjects(
+            reader = java.io.StringReader(json),
+            maxItems = 25,
+            stopAfterFirstNonEmptySection = true,
+            onVisitorData = { capturedVisitor = it },
+            itemPredicate = { it.has("compactVideoRenderer") || it.has("videoRenderer") },
+        ) { obj ->
+            obj.optJSONObject("compactVideoRenderer")?.optString("videoId")?.let(items::add)
+        }
+        assertEquals("harvested-vd-1", capturedVisitor)
+        assertEquals(listOf("vid_real_1"), items)
+    }
+
+    @Test
+    fun searchWithVisitorData_skipsWatchHtmlFetchOnSubsequentPlayerCall() =
+        runBlocking {
+            val searchWithVisitor =
+                """
+                {
+                  "responseContext": {"visitorData": "search-harvested-vd"},
+                  "contents": {
+                    "sectionListRenderer": {
+                      "contents": [{
+                        "itemSectionRenderer": {
+                          "contents": [{
+                            "videoRenderer": {
+                              "videoId": "$VIDEO_ID",
+                              "title": {"runs": [{"text": "Fixture Artist - Fixture Song (Official Audio)"}]},
+                              "ownerText": {"runs": [{"text": "Fixture Artist - Topic"}]},
+                              "lengthText": {"simpleText": "3:23"}
+                            }
+                          }]
+                        }
+                      }]
+                    }
+                  }
+                }
+                """
+            enqueueJson(searchWithVisitor)
+            enqueueJson(PLAYER_FIXTURE)
+
+            val result = YouTubeExtractor.extractAudioStreamDetailed("Fixture Artist Fixture Song")
+
+            assertTrue(result is YouTubeExtractResult.Success)
+            assertEquals(2, server.server.requestCount)
+            val searchReq = server.takeRequest()
+            assertEquals("/youtubei/v1/search", searchReq.requestUrl?.encodedPath)
+            assertTrue(searchReq.requestUrl?.queryParameter("\$fields")?.contains("visitorData") == true)
+            val playerReq = server.takeRequest()
+            assertEquals("/youtubei/v1/player", playerReq.requestUrl?.encodedPath)
+            val clientObj = JSONObject(playerReq.body.readUtf8()).getJSONObject("context").getJSONObject("client")
+            assertEquals("search-harvested-vd", clientObj.getString("visitorData"))
+        }
+
     private fun enqueueJson(body: String) {
         server.enqueue(
             MockResponse()

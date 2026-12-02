@@ -750,11 +750,18 @@ internal class PlaybackStreamRecoveryCoordinator(
         prefetchJob =
             scope.launch {
                 val snapshot = getQueue()
+                val prefetchTargets =
+                    if (dependencies.isMetered()) {
+                        listOfNotNull(snapshot.getOrNull(index + 1))
+                    } else {
+                        listOfNotNull(
+                            snapshot.getOrNull(index + 1),
+                            snapshot.getOrNull(index + 2),
+                        )
+                    }
                 val targets =
-                    listOfNotNull(
-                        snapshot.getOrNull(index + 1),
-                        snapshot.getOrNull(index + 2),
-                    ).filterIsInstance<PlayableItem.Remote>()
+                    prefetchTargets
+                        .filterIsInstance<PlayableItem.Remote>()
                         .filter(dependencies.streamAccess::needsResolve)
                         .filterNot { it.queueEntryId in rejectedQueueEntries }
                 for (remote in targets) {

@@ -165,14 +165,25 @@ fun LibrarySongList(
                 }
 
                 // 2. Idle background pacing: slowly pre-warm further ahead when completely idle
+                // Avoid warming remote URLs up to +200 items on metered connections
                 if (!listState.isScrollInProgress) {
                     delay(120)
                     val idleStart = (windowEnd + 1).coerceAtMost(visible.size)
                     val idleEnd = (firstVisible + 200).coerceAtMost(visible.size - 1)
                     if (idleStart <= idleEnd) {
+                        val skipRemote =
+                            com.bestiapop.android.data.network
+                                .ConnectivityObserver(context)
+                                .isMetered()
                         val idleUris = visible.uniqueArtworkUrisInRange(idleStart..idleEnd)
                         for (uri in idleUris) {
                             if (listState.isScrollInProgress) break
+                            if (skipRemote &&
+                                com.bestiapop.android.ui.components
+                                    .isRemoteNetworkUri(uri)
+                            ) {
+                                continue
+                            }
                             val decoded = preloadArtworkSuspend(context, uri, sizePx)
                             if (decoded) delay(60)
                         }

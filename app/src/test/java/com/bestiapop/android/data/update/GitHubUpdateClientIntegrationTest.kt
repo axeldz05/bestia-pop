@@ -42,7 +42,7 @@ class GitHubUpdateClientIntegrationTest {
             with(server.takeRequest()) {
                 assertEquals("GET", method)
                 assertEquals("/repos/fixture-owner/fixture-repo/releases", requestUrl?.encodedPath)
-                assertEquals("30", requestUrl?.queryParameter("per_page"))
+                assertEquals("10", requestUrl?.queryParameter("per_page"))
                 assertEquals("BestiaPop-Test", getHeader("User-Agent"))
                 assertEquals("application/vnd.github+json", getHeader("Accept"))
             }

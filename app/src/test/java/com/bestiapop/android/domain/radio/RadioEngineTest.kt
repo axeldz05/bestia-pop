@@ -5,11 +5,15 @@ import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.toPlayable
 import com.bestiapop.android.data.model.toPlayableItem
 import com.bestiapop.android.domain.util.TrackMatchKeys
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
 class LocalMetadataRadioTest {
@@ -691,5 +695,56 @@ class RadioEngineTest {
                 )
             assertTrue(result.items.any { it.title == "Other" })
             assertFalse(result.items.any { it.title == "Seed" })
+        }
+
+    @Test
+    fun listenBrainzRadio_cachesEmptyMbidSuccessAndDoesNotCacheFailure() =
+        runBlocking {
+            val lookupCalls = AtomicInteger(0)
+            var nowMs = 1_000L
+            var shouldFail = false
+            val lb =
+                ListenBrainzRadio(
+                    lookupMetadata = { _, _, _ ->
+                        lookupCalls.incrementAndGet()
+                        delay(25)
+                        if (shouldFail) {
+                            com.bestiapop.android.data.listenbrainz.LbApiResult
+                                .Failure("net")
+                        } else {
+                            com.bestiapop.android.data.listenbrainz.LbApiResult.Success(
+                                com.bestiapop.android.data.listenbrainz.LbMetadataLookup(
+                                    artistMbids = emptyList(),
+                                    recordingMbid = null,
+                                    artistCreditName = null,
+                                    recordingName = null,
+                                ),
+                            )
+                        }
+                    },
+                    fetchLbRadio = { _, _, _ -> error("no mbid") },
+                    fetchRecordingMetadata = { _, _ -> error("no mbid") },
+                    clockMs = { nowMs },
+                    artistMbidTtlMs = 5_000L,
+                )
+            val seed = song(1, "Seed", "Unknown Act").toPlayable()
+            val concurrent =
+                (1..3)
+                    .map {
+                        async { lb.suggest(seed, emptyList(), emptySet(), limit = 5, token = "t") }
+                    }.awaitAll()
+            assertEquals(1, lookupCalls.get())
+            assertTrue(concurrent.all { it.isEmpty() })
+
+            // Still cached inside TTL
+            lb.suggest(seed, emptyList(), emptySet(), limit = 5, token = "t")
+            assertEquals(1, lookupCalls.get())
+
+            // Expire TTL and simulate transient Failure -> not cached
+            nowMs = 10_000L
+            shouldFail = true
+            lb.suggest(seed, emptyList(), emptySet(), limit = 5, token = "t")
+            lb.suggest(seed, emptyList(), emptySet(), limit = 5, token = "t")
+            assertEquals(3, lookupCalls.get())
         }
 }

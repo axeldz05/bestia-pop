@@ -244,6 +244,7 @@ dependencies {
 
     // Networking
     implementation(libs.okhttp)
+    implementation(libs.okhttp.brotli)
     implementation(libs.kotlinx.coroutines.android)
 
     // Audio file tag write (mp3 / m4a / flac / ogg) — minSdk 26 OK with official JAR

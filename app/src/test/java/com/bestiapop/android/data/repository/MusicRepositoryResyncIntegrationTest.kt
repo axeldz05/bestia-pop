@@ -1,7 +1,18 @@
 package com.bestiapop.android.data.repository
 
+import android.Manifest
 import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
+import android.provider.MediaStore
 import androidx.test.core.app.ApplicationProvider
+import com.bestiapop.android.data.db.PlaylistEntity
+import com.bestiapop.android.data.db.PlaylistSongCrossRef
+import com.bestiapop.android.data.model.Song
+import com.bestiapop.android.data.util.MusicFileStore
 import com.bestiapop.android.testutil.MediumTest
 import com.bestiapop.android.testutil.RoomTestDatabaseRule
 import com.bestiapop.android.testutil.TemporaryMusicFiles
@@ -11,7 +22,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.experimental.categories.Category
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -244,4 +257,180 @@ class MusicRepositoryResyncIntegrationTest {
             assertEquals("Missing Track 1", batches.single().single().title)
             assertEquals(0, database.musicDao.getAllSongs().size)
         }
+
+    @Test
+    fun pruneUnplayableCorruptSongs_preservesSdSongsWhenVolumeUnmounted() =
+        runTest {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_AUDIO)
+            val unmountedStore =
+                AndroidRepositoryFileStore(
+                    MusicFileStore(
+                        context = app,
+                        pathVolumeMounted = { false },
+                        safVolumeMounted = { _, _ -> false },
+                    ),
+                )
+            val repository =
+                MusicRepository(
+                    context = app,
+                    database = database.database,
+                    audioStore = unmountedStore,
+                    metadataSource = NoNetworkRepositoryMetadata,
+                    downloadRetryDelay = {},
+                )
+            database.musicDao.insertSongs(
+                listOf(
+                    Song(
+                        title = "SD POSIX",
+                        artist = "Artist",
+                        album = "Album",
+                        genre = "Rock",
+                        durationMs = 180_000L,
+                        uriString = "/storage/ABCD-1234/Music/posix.mp3",
+                        folderPath = "/storage/ABCD-1234/Music",
+                        dateAdded = 1000L,
+                    ),
+                    Song(
+                        title = "SD SAF",
+                        artist = "Artist",
+                        album = "Album",
+                        genre = "Rock",
+                        durationMs = 180_000L,
+                        uriString =
+                            "content://com.android.externalstorage.documents/tree/ABCD-1234%3AMusic/document/ABCD-1234%3AMusic%2Fsaf.mp3",
+                        folderPath = "/storage/ABCD-1234/Music",
+                        dateAdded = 1000L,
+                    ),
+                    Song(
+                        title = "SD MediaStore",
+                        artist = "Artist",
+                        album = "Album",
+                        genre = "Rock",
+                        durationMs = 180_000L,
+                        uriString = "content://media/external/audio/media/404",
+                        folderPath = "/storage/ABCD-1234/Music/media.mp3",
+                        dateAdded = 1000L,
+                    ),
+                ),
+            )
+
+            val pruned = repository.pruneUnplayableCorruptSongs(throttleDelayMs = 0L)
+
+            assertEquals(0, pruned.size)
+            assertEquals(3, database.musicDao.getAllSongs().size)
+        }
+
+    @Test
+    fun migrateStorageAndSdUris_relinksStaleMediaStoreUriAndPreservesPlaylist() =
+        runTest {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_AUDIO)
+            val relinkFile = files.create("sd_relink.mp3", byteArrayOf(1, 2, 3, 4))
+            RelinkMediaStoreProvider.entries = listOf(1001L to relinkFile.absolutePath)
+            val controller =
+                Robolectric
+                    .buildContentProvider(RelinkMediaStoreProvider::class.java)
+                    .create(MediaStore.AUTHORITY)
+            try {
+                val repository =
+                    MusicRepository(
+                        context = app,
+                        database = database.database,
+                        audioStore = TemporaryRepositoryFileStore(files.root),
+                        metadataSource = NoNetworkRepositoryMetadata,
+                        downloadRetryDelay = {},
+                    )
+                val staleSongId =
+                    database.musicDao.insertSong(
+                        Song(
+                            title = "Relinked Track",
+                            artist = "Artist",
+                            album = "Album",
+                            genre = "Rock",
+                            durationMs = 180_000L,
+                            uriString = "content://media/external/audio/media/999",
+                            folderPath = relinkFile.absolutePath,
+                            dateAdded = 1000L,
+                        ),
+                    )
+                val playlistId =
+                    database.musicDao.insertPlaylist(
+                        PlaylistEntity(name = "SD Playlist", createdAt = 1000L),
+                    )
+                database.musicDao.addSongsToPlaylist(
+                    listOf(
+                        PlaylistSongCrossRef(playlistId = playlistId, songId = staleSongId, position = 0),
+                    ),
+                )
+
+                repository.migrateStorageAndSdUris()
+
+                val expectedUri =
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                        .buildUpon()
+                        .appendPath("1001")
+                        .build()
+                        .toString()
+                val migrated = database.musicDao.getSongById(staleSongId)!!
+                assertEquals(expectedUri, migrated.uriString)
+                assertEquals(relinkFile.absolutePath, migrated.folderPath)
+                val playlistSongs = database.musicDao.getPlaylistSongsOrdered(playlistId)
+                assertEquals(listOf(staleSongId), playlistSongs.map { it.id })
+            } finally {
+                RelinkMediaStoreProvider.entries = emptyList()
+                controller.shutdown()
+            }
+        }
+}
+
+private class RelinkMediaStoreProvider : ContentProvider() {
+    override fun onCreate(): Boolean = true
+
+    override fun query(
+        uri: Uri,
+        projection: Array<out String>?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+        sortOrder: String?,
+    ): Cursor {
+        val cols = projection ?: arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DATA)
+        return MatrixCursor(cols).apply {
+            entries.forEach { (id, path) ->
+                addRow(
+                    cols.map { col ->
+                        when (col) {
+                            MediaStore.Audio.Media._ID -> id
+                            MediaStore.Audio.Media.DATA -> path
+                            else -> null
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    override fun getType(uri: Uri): String = "vnd.android.cursor.dir/audio"
+
+    override fun insert(
+        uri: Uri,
+        values: ContentValues?,
+    ): Uri? = null
+
+    override fun delete(
+        uri: Uri,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+    ): Int = 0
+
+    override fun update(
+        uri: Uri,
+        values: ContentValues?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+    ): Int = 0
+
+    companion object {
+        var entries: List<Pair<Long, String>> = emptyList()
+    }
 }

@@ -1,17 +1,14 @@
 package com.bestiapop.android.ui.state
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
-import androidx.core.content.ContextCompat
 import com.bestiapop.android.data.db.AppDatabase
 import com.bestiapop.android.data.model.LibraryJobKind
 import com.bestiapop.android.data.model.LibraryJobProgress
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.preferences.LibraryPreferencesRepository
 import com.bestiapop.android.data.util.CrashReporter
+import com.bestiapop.android.data.util.StorageUtils
 import com.bestiapop.android.domain.repository.IMusicRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -162,14 +159,7 @@ class LibraryScanCoordinator(
         identifyImportedGaps(inserted)
     }
 
-    fun hasAudioPermission(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                PackageManager.PERMISSION_GRANTED
-        }
+    fun hasAudioPermission(): Boolean = StorageUtils.hasAudioReadPermission(context)
 
     fun syncLibraryTagsToFiles() {
         if (_localLibraryJobProgress.value != null || identifyProgress.value != null) {

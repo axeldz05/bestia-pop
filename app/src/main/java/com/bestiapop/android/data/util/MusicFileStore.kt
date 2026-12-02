@@ -21,9 +21,13 @@ import java.io.File
  * Single I/O facade for local audio: persist identity, ExoPlayer Uri, open, write, delete.
  * Callers must not branch on content:// vs file:// vs abs path.
  */
-class MusicFileStore(
+class MusicFileStore internal constructor(
     private val context: Context,
+    private val pathVolumeMounted: ((String) -> Boolean)? = null,
+    private val safVolumeMounted: ((String, String?) -> Boolean)? = null,
 ) {
+    constructor(context: Context) : this(context, null, null)
+
     fun canonicalize(
         uriString: String,
         folderPath: String = "",
@@ -391,6 +395,60 @@ class MusicFileStore(
         uriString: String,
         folderPath: String = "",
     ): Boolean = isAccessPermissionDenied(canonicalize(uriString, folderPath))
+
+    /**
+     * Returns true only when [ref] has no readable physical file AND the underlying volume and
+     * permissions allow verifying absence. Prevents pruning SD card or SAF songs when the volume
+     * is unmounted/mounting or when storage/SAF permissions were revoked.
+     */
+    fun canConfirmFileMissing(ref: AudioPersistRef): Boolean {
+        if (ref.uriString.startsWith("remote://", ignoreCase = true)) return false
+        if (hasPhysicalFile(ref)) return false
+
+        val uri = ref.uriString.trim()
+        val abs = SongPathNormalizer.resolveFilePath(uri, ref.folderPath)
+
+        if (uri.startsWith("content://media/", ignoreCase = true)) {
+            if (!StorageUtils.hasAudioReadPermission(context)) return false
+            if (isAccessPermissionDenied(ref)) return false
+            if (!abs.isNullOrBlank() && !checkPathVolumeMounted(abs)) return false
+            if (!abs.isNullOrBlank()) {
+                val direct = File(abs)
+                if (direct.isFile && direct.length() > 0L) return false
+            }
+            return true
+        }
+
+        if (uri.startsWith("content://", ignoreCase = true)) {
+            if (isAccessPermissionDenied(ref)) return false
+            val safVolume = SongPathNormalizer.safVolumeId(uri)
+            if (safVolume != null) {
+                if (!checkSafVolumeMounted(safVolume, abs)) return false
+            } else if (!abs.isNullOrBlank() && !checkPathVolumeMounted(abs)) {
+                return false
+            }
+            return true
+        }
+
+        if (!abs.isNullOrBlank() && SongPathNormalizer.isExternalSharedStoragePath(abs)) {
+            if (!StorageUtils.hasAudioReadPermission(context)) return false
+            if (!checkPathVolumeMounted(abs)) return false
+        }
+        return true
+    }
+
+    fun canConfirmFileMissing(
+        uriString: String,
+        folderPath: String = "",
+    ): Boolean = canConfirmFileMissing(canonicalize(uriString, folderPath))
+
+    private fun checkPathVolumeMounted(absPath: String): Boolean =
+        pathVolumeMounted?.invoke(absPath) ?: StorageUtils.isPathVolumeMounted(context, absPath)
+
+    private fun checkSafVolumeMounted(
+        volumeId: String,
+        absPath: String?,
+    ): Boolean = safVolumeMounted?.invoke(volumeId, absPath) ?: StorageUtils.isSafVolumeMounted(context, volumeId, absPath)
 
     /**
      * Filesystem path safe for direct File I/O. Never returns MediaStore DATA for

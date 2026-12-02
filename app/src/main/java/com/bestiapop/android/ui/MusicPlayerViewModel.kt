@@ -1563,11 +1563,23 @@ class MusicPlayerViewModel(
                 }
         }
 
+        val uriMigrationsDone = kotlinx.coroutines.CompletableDeferred<Unit>()
         viewModelScope.launch(Dispatchers.IO) {
-            awaitFirstCatalogLoaded()
-            if (!libraryPreferences.isCanonicalAudioUrisMigrated()) {
-                repository.migrateCanonicalAudioUris()
-                libraryPreferences.setCanonicalAudioUrisMigrated()
+            try {
+                awaitFirstCatalogLoaded()
+                if (!libraryPreferences.isCanonicalAudioUrisMigrated()) {
+                    repository.migrateCanonicalAudioUris()
+                    libraryPreferences.setCanonicalAudioUrisMigrated()
+                }
+                if (!libraryPreferences.isSdStorageUrisMigrated()) {
+                    repository.migrateStorageAndSdUris()
+                    if (libraryPreferences.isInitialScanCompleted() && libraryScanCoordinator.hasAudioPermission()) {
+                        repository.scanMediaStore()
+                    }
+                    libraryPreferences.setSdStorageUrisMigrated()
+                }
+            } finally {
+                uriMigrationsDone.complete(Unit)
             }
             if (!libraryPreferences.isDuplicateRemoteSongsReconciled()) {
                 repository.reconcileDuplicateRemoteSongs()
@@ -1587,6 +1599,7 @@ class MusicPlayerViewModel(
 
         viewModelScope.launch(Dispatchers.IO) {
             awaitFirstLibraryIdle()
+            uriMigrationsDone.await()
             libraryScanCoordinator.startSilentCorruptFileCrawler { batch ->
                 identifyReviewStore.removeSongIds(batch.map { it.id }.toSet())
             }

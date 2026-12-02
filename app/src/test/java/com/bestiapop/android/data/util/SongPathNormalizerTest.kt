@@ -115,4 +115,47 @@ class SongPathNormalizerTest {
         assertFalse(SongPathNormalizer.isSafeToDeleteAppManagedFile("/storage/emulated/0/Music/Download/a.flac"))
         assertFalse(SongPathNormalizer.isSafeToDeleteAppManagedFile("/storage/emulated/0/DCIM/a.mp3"))
     }
+
+    @Test
+    fun safVolumeAndRelativePath_handlesRootAndDocuments() {
+        assertEquals(
+            "ABCD-1234" to "",
+            SongPathNormalizer.safVolumeAndRelativePath(
+                "content://com.android.externalstorage.documents/tree/ABCD-1234%3A",
+            ),
+        )
+        assertEquals(
+            "ABCD-1234" to "Music/Album/song.mp3",
+            SongPathNormalizer.safVolumeAndRelativePath(
+                "content://com.android.externalstorage.documents/tree/ABCD-1234%3AMusic/document/ABCD-1234%3AMusic%2FAlbum%2Fsong.mp3",
+            ),
+        )
+        assertEquals(
+            "ABCD-1234",
+            SongPathNormalizer.safVolumeId(
+                "content://com.android.externalstorage.documents/tree/ABCD-1234%3A",
+            ),
+        )
+        assertNull(SongPathNormalizer.safVolumeId("content://media/external/audio/media/42"))
+    }
+
+    @Test
+    fun storageVolumeRoot_andExternalSharedStoragePath_distinguishSdAndTestPaths() {
+        assertEquals(
+            "/storage/ABCD-1234",
+            SongPathNormalizer.storageVolumeRoot("/storage/ABCD-1234/Music/track.mp3"),
+        )
+        assertEquals(
+            "/storage/emulated/0",
+            SongPathNormalizer.storageVolumeRoot("/storage/emulated/0/Music/track.mp3"),
+        )
+        assertEquals(
+            "/mnt/media_rw/ABCD-1234",
+            SongPathNormalizer.storageVolumeRoot("/mnt/media_rw/ABCD-1234/Music/track.mp3"),
+        )
+        assertNull(SongPathNormalizer.storageVolumeRoot("/tmp/test/track.mp3"))
+        assertTrue(SongPathNormalizer.isExternalSharedStoragePath("/storage/ABCD-1234/Music/track.mp3"))
+        assertFalse(SongPathNormalizer.isExternalSharedStoragePath("/storage/emulated/0/Android/data/com.bestiapop.android/files/a.mp3"))
+        assertFalse(SongPathNormalizer.isExternalSharedStoragePath("/tmp/test/track.mp3"))
+    }
 }

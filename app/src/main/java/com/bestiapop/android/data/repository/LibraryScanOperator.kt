@@ -158,7 +158,32 @@ internal class LibraryScanOperator(
                     ?.takeIf { files -> files.isNotEmpty() && files.all { it.canRead() } }
             val sources =
                 if (diskFiles != null) {
-                    diskFiles.map { IndexSource.fromFile(it, useCanonicalPathForMetadata = true) }
+                    val treeAuthority = treeUri.authority.orEmpty()
+                    val isExternalStorageTree =
+                        treeAuthority.equals("com.android.externalstorage.documents", ignoreCase = true)
+                    diskFiles.map { file ->
+                        val absPath = file.absolutePath
+                        val safDocUri =
+                            if (isExternalStorageTree && !SongPathNormalizer.isUnderBestiaPop(absPath)) {
+                                SongPathNormalizer.buildSafDocumentUri(treeUri, absPath)
+                            } else {
+                                null
+                            }
+                        if (safDocUri != null) {
+                            IndexSource(
+                                sourcePath = safDocUri,
+                                folderHint = file.parent ?: "",
+                                fallbackTitle = file.nameWithoutExtension,
+                                fileName = file.name,
+                                fileDate = file.lastModified().takeIf { it > 0L },
+                                useCanonicalPathForMetadata = false,
+                                scanPhase = "folder_import_file",
+                                crashPathKey = "uri",
+                            )
+                        } else {
+                            IndexSource.fromFile(file, useCanonicalPathForMetadata = true)
+                        }
+                    }
                 } else {
                     val rootFolder =
                         DocumentFile.fromTreeUri(context, treeUri)

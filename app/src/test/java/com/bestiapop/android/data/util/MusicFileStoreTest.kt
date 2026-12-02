@@ -1,5 +1,6 @@
 package com.bestiapop.android.data.util
 
+import android.Manifest
 import android.app.Application
 import android.content.ContentProvider
 import android.content.ContentValues
@@ -28,6 +29,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.FileNotFoundException
 import java.util.UUID
@@ -116,6 +118,56 @@ class MusicFileStoreTest {
             assertFalse(prefs.isInitialScanCompleted())
             assertEquals(AppDatabase.VERSION, prefs.highestDbVersionSeen())
         }
+
+    @Test
+    fun canConfirmFileMissing_returnsFalseWhenSdVolumeUnmountedOrPermissionMissing() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val shadowApp = Shadows.shadowOf(app)
+        shadowApp.grantPermissions(Manifest.permission.READ_MEDIA_AUDIO)
+
+        val sdPath = "/storage/ABCD-1234/Music/track.mp3"
+        val sdSaf =
+            "content://com.android.externalstorage.documents/tree/ABCD-1234%3AMusic/document/ABCD-1234%3AMusic%2Ftrack.mp3"
+        val sdMedia = "content://media/external/audio/media/999"
+
+        val unmountedStore =
+            MusicFileStore(
+                context = context,
+                pathVolumeMounted = { false },
+                safVolumeMounted = { _, _ -> false },
+            )
+        assertFalse(unmountedStore.canConfirmFileMissing(sdPath, "/storage/ABCD-1234/Music"))
+        assertFalse(unmountedStore.canConfirmFileMissing(sdSaf, "/storage/ABCD-1234/Music"))
+        assertFalse(unmountedStore.canConfirmFileMissing(sdMedia, sdPath))
+
+        val mountedStore =
+            MusicFileStore(
+                context = context,
+                pathVolumeMounted = { true },
+                safVolumeMounted = { _, _ -> true },
+            )
+        assertTrue(mountedStore.canConfirmFileMissing(sdPath, "/storage/ABCD-1234/Music"))
+        assertTrue(mountedStore.canConfirmFileMissing(sdMedia, sdPath))
+
+        shadowApp.denyPermissions(Manifest.permission.READ_MEDIA_AUDIO)
+        assertFalse(mountedStore.canConfirmFileMissing(sdPath, "/storage/ABCD-1234/Music"))
+        assertFalse(mountedStore.canConfirmFileMissing(sdMedia, sdPath))
+    }
+
+    @Test
+    fun buildSafDocumentUri_constructsCanonicalDocumentUriForSdSubfolderAndRoot() {
+        val subTree = "content://com.android.externalstorage.documents/tree/ABCD-1234%3AMusic".toUri()
+        val rootTree = "content://com.android.externalstorage.documents/tree/ABCD-1234%3A".toUri()
+
+        assertEquals(
+            "content://com.android.externalstorage.documents/tree/ABCD-1234%3AMusic/document/ABCD-1234%3AMusic%2FAlbum%2F01.mp3",
+            SongPathNormalizer.buildSafDocumentUri(subTree, "/storage/ABCD-1234/Music/Album/01.mp3"),
+        )
+        assertEquals(
+            "content://com.android.externalstorage.documents/tree/ABCD-1234%3A/document/ABCD-1234%3AMusic%2F01.mp3",
+            SongPathNormalizer.buildSafDocumentUri(rootTree, "/storage/ABCD-1234/Music/01.mp3"),
+        )
+    }
 }
 
 internal class SafPermissionProvider : ContentProvider() {

@@ -639,4 +639,63 @@ class PlaybackStreamRecoveryMissingFileTest {
             coordinator.invalidatePlaybackWork(clearRejectedEntries = true)
             assertEquals(0, coordinator.consecutiveUnplayableErrors)
         }
+
+    @Test
+    fun handlePlayerError_whenLocalMissingAndCannotConfirmDeletion_doesNotDeleteSong() =
+        testScope.runTest {
+            val song1 = testSong(1L, "SD Song", uriString = "/storage/ABCD-1234/Music/sd.mp3")
+            val local1 = PlayableItem.Local(song1, queueEntryId = "entry-sd")
+
+            var queue = listOf<PlayableItem>(local1)
+            val controller = TestController(queue)
+            val deletedSongs = mutableListOf<Song>()
+            val emittedEvents = mutableListOf<String>()
+
+            val streamAccess =
+                object : PlaybackRuntimeStreamAccess {
+                    override fun needsResolve(item: PlayableItem.Remote): Boolean = false
+
+                    override suspend fun resolve(item: PlayableItem.Remote): PlayableItem.Remote? = item
+
+                    override suspend fun invalidate(item: PlayableItem.Remote) = Unit
+                }
+
+            val dependencies =
+                PlaybackRuntimeDependencies(
+                    scope = this,
+                    streamAccess = streamAccess,
+                    isOnline = { false },
+                    hasPhysicalFile = { false },
+                    canDeleteMissingLocalSong = { false },
+                    deleteMissingLocalSong = { deletedSongs.add(it) },
+                    ioDispatcher = testDispatcher,
+                )
+
+            var currentItem: PlayableItem? = local1
+            val coordinator =
+                PlaybackStreamRecoveryCoordinator(
+                    scope = this,
+                    dependencies = dependencies,
+                    getQueue = { queue },
+                    onUpdateQueue = { queue = it },
+                    getCurrentItem = { currentItem },
+                    onSetCurrentItem = { item, _, _ -> currentItem = item },
+                    getPlaybackPositionMs = { 0L },
+                    onSetPlaybackPositionMs = {},
+                    onSetIsPlaying = { controller.isPlayingVal = it },
+                    isPlayWhenReadyIntent = { true },
+                    onSetPlayWhenReadyIntent = {},
+                    getController = { controller },
+                    setLastMediaItemIndex = { controller.currentIndex = it },
+                    onEmitEvent = { emittedEvents.add(it) },
+                    onCancelPendingPlayIntent = {},
+                    ensurePreparedForPlayback = { controller.prepare() },
+                    getPlaybackGeneration = { 1L },
+                )
+
+            coordinator.handlePlayerError()
+
+            assertTrue(deletedSongs.isEmpty())
+            assertTrue(emittedEvents.any { it.contains("No se encontró «SD Song» en el dispositivo") })
+        }
 }

@@ -1974,6 +1974,9 @@ class PlaybackRuntime internal constructor(
                         loadSongById = repository::getSongById,
                         loadSongsByIds = repository::getSongsByIds,
                         hasPhysicalFile = { song -> repository.hasPhysicalFile(song.uriString, song.folderPath) },
+                        canDeleteMissingLocalSong = { song ->
+                            repository.canConfirmFileMissing(song.uriString, song.folderPath)
+                        },
                         deleteMissingLocalSong = { song -> repository.deleteSongsFromApp(listOf(song)) },
                         requestListenSync = sync::requestSync,
                         flushPostponedTagWrites = { activeId -> repository.flushPostponedTagWrites(activeId) },

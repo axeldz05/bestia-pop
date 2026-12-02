@@ -236,6 +236,7 @@ internal data class PlaybackRuntimeDependencies(
     val loadSongsByIds: suspend (List<Long>) -> List<Song> = { emptyList() },
     val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     val deleteMissingLocalSong: suspend (Song) -> Unit = {},
+    val canDeleteMissingLocalSong: (Song) -> Boolean = { true },
     val hasPhysicalFile: (Song) -> Boolean = { true },
     val requestListenSync: () -> Unit = {},
     val flushPostponedTagWrites: suspend (Long?) -> Unit = {},

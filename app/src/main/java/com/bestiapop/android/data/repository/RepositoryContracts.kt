@@ -100,6 +100,11 @@ internal interface RepositoryFileStore {
         uriString: String,
         folderPath: String = "",
     ): Boolean = false
+
+    fun canConfirmFileMissing(
+        uriString: String,
+        folderPath: String = "",
+    ): Boolean = !hasPhysicalFile(uriString, folderPath)
 }
 
 internal class AndroidRepositoryFileStore(
@@ -152,6 +157,11 @@ internal class AndroidRepositoryFileStore(
         uriString: String,
         folderPath: String,
     ): Boolean = delegate.isAccessPermissionDenied(uriString, folderPath)
+
+    override fun canConfirmFileMissing(
+        uriString: String,
+        folderPath: String,
+    ): Boolean = delegate.canConfirmFileMissing(uriString, folderPath)
 }
 
 /** Network metadata seam; keeps repository tests hermetic without changing production behavior. */

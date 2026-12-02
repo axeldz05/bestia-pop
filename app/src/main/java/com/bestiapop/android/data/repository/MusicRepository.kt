@@ -1,11 +1,7 @@
 package com.bestiapop.android.data.repository
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
-import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
 import com.bestiapop.android.data.db.AppDatabase
 import com.bestiapop.android.data.db.ArtistEntity
@@ -37,6 +33,7 @@ import com.bestiapop.android.data.stream.StreamResolver
 import com.bestiapop.android.data.util.MusicFileStore
 import com.bestiapop.android.data.util.PlaybackDiagnostics
 import com.bestiapop.android.data.util.SongPathNormalizer
+import com.bestiapop.android.data.util.StorageUtils
 import com.bestiapop.android.data.util.TagSyncSummary
 import com.bestiapop.android.domain.repository.IMusicRepository
 import com.bestiapop.android.domain.repository.LibraryScanProgress
@@ -587,14 +584,15 @@ class MusicRepository private constructor(
         withContext(Dispatchers.IO) {
             val toDelete = mutableListOf<Song>()
             val corrupted = musicDao.getSongsWithNonPositiveDuration()
-            val initialCorrupt = corrupted.filterNot { hasUsableIdentity(it.artist, it.title) }
+            val initialCorrupt = corrupted.filterNot { it.isRemote || hasUsableIdentity(it.artist, it.title) }
             if (initialCorrupt.isNotEmpty()) {
                 deleteSongRows(initialCorrupt)
                 onBatchPruned(initialCorrupt)
                 toDelete.addAll(initialCorrupt)
             }
 
-            val canCheckMediaStore = hasAudioPermission()
+            val canCheckMediaStore = StorageUtils.hasAudioReadPermission(context)
+            var mediaStoreIndex: StorageUtils.MediaStoreAudioIndex? = null
             val existing = musicDao.getIdentitySongs()
             val batch = mutableListOf<Song>()
             for (song in existing) {
@@ -602,15 +600,27 @@ class MusicRepository private constructor(
                 if (song.isRemote) continue
                 if (toDelete.any { it.id == song.id }) continue
 
-                val isMediaStore = song.uriString.startsWith("content://media/", ignoreCase = true)
-                if (isMediaStore && !canCheckMediaStore) {
-                    continue
-                }
-
                 if (!audioStore.hasPhysicalFile(song.uriString, song.folderPath)) {
-                    if (song.uriString.startsWith("content://", ignoreCase = true) &&
-                        audioStore.isAccessPermissionDenied(song.uriString, song.folderPath)
-                    ) {
+                    val isMediaStore = song.uriString.startsWith("content://media/", ignoreCase = true)
+                    if (isMediaStore && canCheckMediaStore && song.folderPath.startsWith("/")) {
+                        if (StorageUtils.isPathVolumeMounted(context, song.folderPath)) {
+                            val index =
+                                mediaStoreIndex
+                                    ?: StorageUtils.queryMediaStoreAudioIndex(context).also { mediaStoreIndex = it }
+                            val match =
+                                index.byPath[
+                                    song.folderPath
+                                        .trim()
+                                        .replace('\\', '/')
+                                        .lowercase(),
+                                ]
+                            if (match != null) {
+                                relinkMediaStoreSong(song, match.first, match.second)
+                                continue
+                            }
+                        }
+                    }
+                    if (!audioStore.canConfirmFileMissing(song.uriString, song.folderPath)) {
                         continue
                     }
                     batch.add(song)
@@ -635,19 +645,39 @@ class MusicRepository private constructor(
             toDelete
         }
 
+    private suspend fun relinkMediaStoreSong(
+        song: Song,
+        newUri: String,
+        newDataPath: String,
+    ) {
+        val cleanFolder = newDataPath.ifBlank { song.folderPath }
+        if (newUri == song.uriString) {
+            if (cleanFolder != song.folderPath) {
+                musicDao.updateSongUri(song.id, song.uriString, cleanFolder)
+                identityCache.invalidate()
+            }
+            return
+        }
+        val existingTarget = musicDao.getSongByUri(newUri)
+        if (existingTarget == null) {
+            musicDao.updateSongUri(song.id, newUri, cleanFolder)
+        } else if (existingTarget.id != song.id) {
+            db.withTransaction {
+                legacyDatabaseMigrationOperator.remapPlaylistsThenDelete(dropId = song.id, keepId = existingTarget.id)
+            }
+        }
+        identityCache.invalidate()
+    }
+
     override fun hasPhysicalFile(
         uriString: String,
         folderPath: String,
     ): Boolean = audioStore.hasPhysicalFile(uriString, folderPath)
 
-    private fun hasAudioPermission(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                PackageManager.PERMISSION_GRANTED
-        }
+    override fun canConfirmFileMissing(
+        uriString: String,
+        folderPath: String,
+    ): Boolean = audioStore.canConfirmFileMissing(uriString, folderPath)
 
     private suspend fun deleteSongRows(songs: List<Song>) {
         val ids = songs.map { it.id }
@@ -889,6 +919,8 @@ class MusicRepository private constructor(
     suspend fun reconcileDuplicateRemoteSongs() = legacyDatabaseMigrationOperator.reconcileDuplicateRemoteSongs()
 
     suspend fun migrateCanonicalAudioUris() = legacyDatabaseMigrationOperator.migrateCanonicalAudioUris()
+
+    suspend fun migrateStorageAndSdUris() = legacyDatabaseMigrationOperator.migrateStorageAndSdUris()
 
     suspend fun migrateLegacyYouTubeMusicSongs() = legacyDatabaseMigrationOperator.migrateLegacyYouTubeMusicSongs()
 

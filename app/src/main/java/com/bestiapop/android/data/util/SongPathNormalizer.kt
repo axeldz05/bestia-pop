@@ -1,5 +1,7 @@
 package com.bestiapop.android.data.util
 
+import android.net.Uri
+import android.provider.DocumentsContract
 import java.io.File
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -9,6 +11,8 @@ import java.nio.charset.StandardCharsets
  * can be compared and stored consistently (absolute filesystem paths when possible).
  */
 object SongPathNormalizer {
+    private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
+
     fun toAbsolutePath(uriOrPath: String): String? {
         val raw = uriOrPath.trim()
         if (raw.isEmpty()) return null
@@ -47,28 +51,131 @@ object SongPathNormalizer {
     }
 
     /**
-     * SAF tree/document URIs lose persistable grants after reinstall; the document id
-     * still encodes a filesystem path (`primary:Music/BestiaPop/track.mp3`).
-     * Prefers `/document/` (file) over `/tree/` (folder root).
+     * Extracts `(volumeId, relativePath)` from an ExternalStorage SAF tree/document URI.
+     * `relativePath` may be empty when [uri] points to a volume root such as `ABCD-1234:`.
      */
-    internal fun safUriToAbsolutePath(uri: String): String? {
+    internal fun safVolumeAndRelativePath(uri: String): Pair<String, String>? {
+        if (!uri.startsWith("content://$EXTERNAL_STORAGE_AUTHORITY", ignoreCase = true)) {
+            return null
+        }
         val encoded =
             safEncodedId(uri, "/document/")
                 ?: safEncodedId(uri, "/tree/")
                 ?: return null
         val docId = percentDecode(encoded)
         val colon = docId.indexOf(':')
-        if (colon <= 0 || colon >= docId.length - 1) return null
+        if (colon <= 0) return null
         val volume = docId.substring(0, colon)
         val rel = docId.substring(colon + 1).trimStart('/')
+        return volume to rel
+    }
+
+    /** Returns the SAF storage volume id (e.g. `"primary"` or `"ABCD-1234"`), if any. */
+    fun safVolumeId(uri: String): String? = safVolumeAndRelativePath(uri)?.first
+
+    /**
+     * SAF tree/document URIs lose persistable grants after reinstall; the document id
+     * still encodes a filesystem path (`primary:Music/BestiaPop/track.mp3`).
+     * Prefers `/document/` (file) over `/tree/` (folder root).
+     */
+    internal fun safUriToAbsolutePath(uri: String): String? {
+        val (volume, rel) = safVolumeAndRelativePath(uri) ?: return null
         if (rel.isEmpty()) return null
-        val root =
-            if (volume.equals("primary", ignoreCase = true)) {
-                "/storage/emulated/0"
-            } else {
-                "/storage/$volume"
+        return "${volumeRootPath(volume)}/$rel"
+    }
+
+    fun volumeRootPath(volume: String): String =
+        if (volume.equals("primary", ignoreCase = true)) {
+            "/storage/emulated/0"
+        } else {
+            "/storage/$volume"
+        }
+
+    /**
+     * Builds the canonical SAF document URI for [absFilePath] under [treeUri] when both belong to
+     * `com.android.externalstorage.documents` and [absFilePath] falls inside the granted tree.
+     */
+    fun buildSafDocumentUri(
+        treeUri: Uri,
+        absFilePath: String,
+    ): String? {
+        val treeStr = treeUri.toString()
+        val (treeVolume, treeRel) = safVolumeAndRelativePath(treeStr) ?: return null
+        val volumeRoot = volumeRootPath(treeVolume)
+        val normalizedFile = absFilePath.trim().replace('\\', '/')
+        val prefix = "$volumeRoot/"
+        if (!normalizedFile.startsWith(prefix, ignoreCase = true)) return null
+        val fileRel = normalizedFile.substring(prefix.length).trimStart('/')
+        if (fileRel.isEmpty()) return null
+        if (treeRel.isNotEmpty()) {
+            val cleanTreeRel = treeRel.trimEnd('/')
+            val matchesTree =
+                fileRel.equals(cleanTreeRel, ignoreCase = true) ||
+                    fileRel.startsWith("$cleanTreeRel/", ignoreCase = true)
+            if (!matchesTree) return null
+        }
+        val docId = "$treeVolume:$fileRel"
+        return runCatching {
+            DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)?.toString()
+        }.getOrNull()
+    }
+
+    /**
+     * Returns the storage mount root for shared Android external storage paths (e.g. `/storage/emulated/0`,
+     * `/storage/ABCD-1234`, `/mnt/media_rw/ABCD-1234`), or null for internal/test paths.
+     */
+    fun storageVolumeRoot(absPath: String): String? {
+        val clean = absPath.trim().replace('\\', '/').trimEnd('/')
+        if (!clean.startsWith("/")) return null
+        return when {
+            clean.startsWith("/storage/emulated/") -> {
+                val rest = clean.removePrefix("/storage/emulated/")
+                val userSeg = rest.substringBefore('/')
+                if (userSeg.isEmpty()) null else "/storage/emulated/$userSeg"
             }
-        return "$root/$rel"
+
+            clean.startsWith("/storage/") -> {
+                val rest = clean.removePrefix("/storage/")
+                val volSeg = rest.substringBefore('/')
+                if (volSeg.isEmpty() || volSeg.equals("emulated", ignoreCase = true) || volSeg.equals("self", ignoreCase = true)) {
+                    null
+                } else {
+                    "/storage/$volSeg"
+                }
+            }
+
+            clean.startsWith("/mnt/media_rw/") -> {
+                val rest = clean.removePrefix("/mnt/media_rw/")
+                val volSeg = rest.substringBefore('/')
+                if (volSeg.isEmpty()) null else "/mnt/media_rw/$volSeg"
+            }
+
+            else -> {
+                val primaryRoot =
+                    runCatching {
+                        android.os.Environment
+                            .getExternalStorageDirectory()
+                            ?.absolutePath
+                            ?.replace('\\', '/')
+                            ?.trimEnd('/')
+                    }.getOrNull()
+                if (!primaryRoot.isNullOrEmpty() &&
+                    (clean == primaryRoot || clean.startsWith("$primaryRoot/"))
+                ) {
+                    primaryRoot
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    /** True when [absPath] points to Android shared external storage (not app-private Android/data or test /tmp). */
+    fun isExternalSharedStoragePath(absPath: String): Boolean {
+        val root = storageVolumeRoot(absPath) ?: return false
+        val lower = absPath.replace('\\', '/').lowercase()
+        val isAppPrivate = lower.contains("/android/data/") || lower.contains("/android/obb/")
+        return !isAppPrivate && !root.isEmpty()
     }
 
     private fun safEncodedId(

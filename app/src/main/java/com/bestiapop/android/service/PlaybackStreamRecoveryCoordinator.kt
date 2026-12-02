@@ -360,8 +360,10 @@ internal class PlaybackStreamRecoveryCoordinator(
         player: PlaybackControllerFacade,
     ) {
         val title = local.title.takeIf { it.isNotBlank() }
-        scope.launch {
-            dependencies.deleteMissingLocalSong(local.song)
+        if (dependencies.canDeleteMissingLocalSong(local.song)) {
+            scope.launch {
+                dependencies.deleteMissingLocalSong(local.song)
+            }
         }
         if (dependencies.isOnline()) {
             val msg =

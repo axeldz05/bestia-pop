@@ -105,6 +105,15 @@ interface IMusicRepository {
         folderPath: String = "",
     ): Boolean
 
+    /**
+     * Returns true only when absence of the physical file is confirmed on a mounted, permitted
+     * volume (safe to prune from Room without risking SD card unmounts or revoked grants).
+     */
+    fun canConfirmFileMissing(
+        uriString: String,
+        folderPath: String = "",
+    ): Boolean = !hasPhysicalFile(uriString, folderPath)
+
     suspend fun enhanceSongMetadataAndLyrics(song: Song)
 
     /**

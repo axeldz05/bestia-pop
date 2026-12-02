@@ -24,6 +24,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import com.bestiapop.android.data.util.PlaybackDiagnostics
+import com.bestiapop.android.data.util.StorageUtils
 import com.bestiapop.android.service.DownloadNotificationHelper
 import com.bestiapop.android.service.IdentifyNotificationHelper
 import com.bestiapop.android.service.MusicService
@@ -275,14 +276,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun hasAudioPermission(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) ==
-                PackageManager.PERMISSION_GRANTED
-        }
+    private fun hasAudioPermission(): Boolean = StorageUtils.hasAudioReadPermission(this)
 
     private fun requestRequiredPermissions() {
         if (hasAudioPermission()) {

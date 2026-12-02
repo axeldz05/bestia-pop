@@ -1,12 +1,16 @@
 package com.bestiapop.android.data.util
 
+import android.Manifest
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -210,14 +214,21 @@ object StorageUtils {
         context: Context,
         absPath: String?,
         displayName: String?,
+        includeAllVolumes: Boolean = true,
     ): android.net.Uri? {
         val cleanPath = absPath?.trim()?.replace('\\', '/')?.takeIf { it.isNotBlank() }
         val cleanName = displayName?.trim()?.takeIf { it.isNotBlank() }
         if (cleanPath == null && cleanName == null) return null
+        val collection =
+            if (includeAllVolumes) {
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            } else {
+                audioCollection()
+            }
         return runCatching {
             context.contentResolver
                 .query(
-                    audioCollection(),
+                    collection,
                     audioProjection(includeId = true),
                     null,
                     null,
@@ -227,6 +238,7 @@ object StorageUtils {
                     val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
                     val relIdx = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
                     val nameIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                    var relSuffixFallbackId: Long? = null
                     var nameFallbackId: Long? = null
                     while (cursor.moveToNext()) {
                         val data =
@@ -236,10 +248,10 @@ object StorageUtils {
                                 .orEmpty()
                                 .replace('\\', '/')
                         if (cleanPath != null && data.equals(cleanPath, ignoreCase = true)) {
-                            return@use ContentUris.withAppendedId(audioCollection(), cursor.getLong(idIdx))
+                            return@use ContentUris.withAppendedId(collection, cursor.getLong(idIdx))
                         }
                         val name = nameIdx.takeIf { it >= 0 }?.let { cursor.getString(it) }.orEmpty()
-                        if (cleanPath != null && name.isNotBlank()) {
+                        if (cleanPath != null && name.isNotBlank() && relSuffixFallbackId == null) {
                             val rel =
                                 relIdx
                                     .takeIf { it >= 0 }
@@ -249,7 +261,7 @@ object StorageUtils {
                                     .trim('/')
                             val relSuffix = if (rel.isNotEmpty()) "/$rel/$name" else "/$name"
                             if (cleanPath.endsWith(relSuffix, ignoreCase = true)) {
-                                return@use ContentUris.withAppendedId(audioCollection(), cursor.getLong(idIdx))
+                                relSuffixFallbackId = cursor.getLong(idIdx)
                             }
                         } else if (cleanPath == null && nameFallbackId == null && cleanName != null) {
                             if (name.equals(cleanName, ignoreCase = true)) {
@@ -257,7 +269,7 @@ object StorageUtils {
                             }
                         }
                     }
-                    nameFallbackId?.let { ContentUris.withAppendedId(audioCollection(), it) }
+                    (relSuffixFallbackId ?: nameFallbackId)?.let { ContentUris.withAppendedId(collection, it) }
                 }
         }.getOrNull()
     }
@@ -409,6 +421,116 @@ object StorageUtils {
         } else {
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         }
+
+    data class MediaStoreAudioIndex(
+        val byUri: Map<String, String>,
+        val byPath: Map<String, Pair<String, String>>,
+    )
+
+    fun queryMediaStoreAudioIndex(context: Context): MediaStoreAudioIndex {
+        val byUri = HashMap<String, String>()
+        val byPath = HashMap<String, Pair<String, String>>()
+        runCatching {
+            context.contentResolver
+                .query(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DATA),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
+                    val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                    if (idIdx < 0 || dataIdx < 0) return@use
+                    while (cursor.moveToNext()) {
+                        val data =
+                            cursor
+                                .getString(dataIdx)
+                                ?.trim()
+                                ?.replace('\\', '/')
+                                .orEmpty()
+                        val uri =
+                            ContentUris
+                                .withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(idIdx))
+                                .toString()
+                        byUri[uri] = data
+                        if (data.isNotBlank()) {
+                            byPath[data.lowercase()] = uri to data
+                        }
+                    }
+                }
+        }
+        return MediaStoreAudioIndex(byUri = byUri, byPath = byPath)
+    }
+
+    fun hasAudioReadPermission(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+
+    fun isPathVolumeMounted(
+        context: Context,
+        absPath: String,
+    ): Boolean {
+        if (SongPathNormalizer.storageVolumeRoot(absPath) == null) return true
+        val storageManager = context.getSystemService(StorageManager::class.java)
+        if (storageManager != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val root = SongPathNormalizer.storageVolumeRoot(absPath)
+                val matched =
+                    storageManager.storageVolumes.firstOrNull { volume ->
+                        val dir =
+                            volume.directory
+                                ?.absolutePath
+                                ?.replace('\\', '/')
+                                ?.trimEnd('/')
+                                ?: return@firstOrNull false
+                        (root != null && dir.equals(root, ignoreCase = true)) ||
+                            absPath.startsWith("$dir/", ignoreCase = true)
+                    }
+                if (matched != null) {
+                    return isMountedState(matched.state)
+                }
+            }
+            val directVolume = runCatching { storageManager.getStorageVolume(File(absPath)) }.getOrNull()
+            if (directVolume != null) {
+                return isMountedState(directVolume.state)
+            }
+        }
+        val state =
+            runCatching { Environment.getExternalStorageState(File(absPath)) }
+                .getOrDefault(Environment.MEDIA_UNKNOWN)
+        return isMountedState(state)
+    }
+
+    fun isSafVolumeMounted(
+        context: Context,
+        volumeId: String,
+        absPath: String? = null,
+    ): Boolean {
+        val storageManager = context.getSystemService(StorageManager::class.java)
+        if (storageManager != null) {
+            val matchedByUuid =
+                storageManager.storageVolumes.firstOrNull { volume ->
+                    if (volumeId.equals("primary", ignoreCase = true)) {
+                        volume.isPrimary
+                    } else {
+                        volume.uuid?.equals(volumeId, ignoreCase = true) == true
+                    }
+                }
+            if (matchedByUuid != null) {
+                return isMountedState(matchedByUuid.state)
+            }
+        }
+        val checkPath = absPath ?: "${SongPathNormalizer.volumeRootPath(volumeId)}/"
+        return isPathVolumeMounted(context, checkPath)
+    }
+
+    private fun isMountedState(state: String?): Boolean = state == Environment.MEDIA_MOUNTED || state == Environment.MEDIA_MOUNTED_READ_ONLY
 
     private fun ensureWritableDir(dir: File): Boolean {
         return try {

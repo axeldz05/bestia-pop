@@ -50,4 +50,17 @@ class AudioPersistRefTest {
         assertEquals(saf, ref.uriString)
         assertEquals("Download", ref.folderPath)
     }
+
+    @Test
+    fun canonicalize_externalSafDocument_preservesContentUriAndBackfillsParentWhenBlank() {
+        val sdSaf =
+            "content://com.android.externalstorage.documents/tree/ABCD-1234%3AMusic/document/ABCD-1234%3AMusic%2FAlbum%2Ftrack.mp3"
+        val refWithCacheFolder = AudioPersistRef.canonicalize(sdSaf, "/data/user/0/com.bestiapop.android/cache")
+        assertEquals(sdSaf, refWithCacheFolder.uriString)
+        assertEquals("/storage/ABCD-1234/Music/Album", refWithCacheFolder.folderPath)
+
+        val refWithFolder = AudioPersistRef.canonicalize(sdSaf, "Album")
+        assertEquals(sdSaf, refWithFolder.uriString)
+        assertEquals("Album", refWithFolder.folderPath)
+    }
 }

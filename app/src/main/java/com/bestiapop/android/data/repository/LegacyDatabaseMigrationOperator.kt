@@ -13,6 +13,7 @@ import com.bestiapop.android.data.util.AudioFileMetadata
 import com.bestiapop.android.data.util.AudioPersistRef
 import com.bestiapop.android.data.util.CrashReporter
 import com.bestiapop.android.data.util.SongPathNormalizer
+import com.bestiapop.android.data.util.StorageUtils
 import com.bestiapop.android.domain.util.IdentifyRanking
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.domain.util.fillSongGapsFromFileTags
@@ -38,49 +39,9 @@ internal class LegacyDatabaseMigrationOperator(
                 val planned =
                     songs.map { song ->
                         val ref = audioStore.canonicalize(song.uriString, song.folderPath)
-                        val resolvedPath =
-                            SongPathNormalizer
-                                .resolveFilePath(song.uriString, song.folderPath)
-                                ?.takeIf { it.isNotBlank() && it.startsWith("/") }
-                                ?.lowercase()
-                        val dedupKey = resolvedPath ?: ref.uriString.lowercase()
-                        Triple(song, ref, dedupKey)
+                        Triple(song, ref, dedupKeyFor(ref))
                     }
-                val groups = planned.groupBy { it.third }
-                database.withTransaction {
-                    for ((_, members) in groups) {
-                        if (members.size == 1) {
-                            val (song, ref, _) = members[0]
-                            if (song.uriString != ref.uriString || song.folderPath != ref.folderPath) {
-                                musicDao.updateSongUri(song.id, ref.uriString, ref.folderPath)
-                            }
-                            continue
-                        }
-                        val keepTriple =
-                            members.maxWithOrNull(
-                                compareBy<Triple<Song, AudioPersistRef, String>> { !it.first.artworkUri.isNullOrBlank() }
-                                    .thenBy { it.first.durationMs > 0L }
-                                    .thenBy { it.second.uriString.startsWith("/") }
-                                    .thenByDescending { it.first.id },
-                            ) ?: members.first()
-                        val keep = keepTriple.first
-                        val keepRef = keepTriple.second
-                        var targetDuration = keep.durationMs
-                        for ((drop, _, _) in members) {
-                            if (drop.id == keep.id) continue
-                            if (targetDuration <= 0L && drop.durationMs > 0L) {
-                                targetDuration = drop.durationMs
-                            }
-                            remapPlaylistsThenDelete(dropId = drop.id, keepId = keep.id)
-                        }
-                        if (keep.uriString != keepRef.uriString || keep.folderPath != keepRef.folderPath) {
-                            musicDao.updateSongUri(keep.id, keepRef.uriString, keepRef.folderPath)
-                        }
-                        if (targetDuration > 0L && targetDuration != keep.durationMs) {
-                            musicDao.updateSongDuration(keep.id, targetDuration)
-                        }
-                    }
-                }
+                applyPlannedUriUpdates(planned)
             } catch (e: Exception) {
                 e.printStackTrace()
                 CrashReporter.recordNonFatal(
@@ -90,7 +51,149 @@ internal class LegacyDatabaseMigrationOperator(
             }
         }
 
-    private suspend fun remapPlaylistsThenDelete(
+    /**
+     * Upgrades legacy URI storage formats from previous app versions:
+     * - External/SD raw filesystem paths covered by a persisted SAF tree grant -> canonical SAF document URI.
+     * - Stale `content://media/` URIs whose MediaStore `_ID` shifted (e.g. SD remount/OS update) -> live MediaStore URI.
+     * - Blank `folderPath` on `content://media/` rows -> backfilled from MediaStore `DATA`.
+     */
+    suspend fun migrateStorageAndSdUris() =
+        withContext(Dispatchers.IO) {
+            try {
+                val songs = musicDao.getIdentitySongs().filterNot { it.isRemote }
+                if (songs.isEmpty()) return@withContext
+
+                val persistedTrees =
+                    runCatching {
+                        context.contentResolver.persistedUriPermissions
+                            .asSequence()
+                            .filter {
+                                it.isReadPermission &&
+                                    it.uri.authority.equals("com.android.externalstorage.documents", ignoreCase = true)
+                            }.map { it.uri }
+                            .sortedByDescending { uri ->
+                                SongPathNormalizer
+                                    .safVolumeAndRelativePath(uri.toString())
+                                    ?.second
+                                    ?.length
+                                    ?: 0
+                            }.toList()
+                    }.getOrDefault(emptyList())
+
+                val hasMediaStoreRows =
+                    songs.any { it.uriString.startsWith("content://media/", ignoreCase = true) }
+                val mediaIndex =
+                    if (hasMediaStoreRows && StorageUtils.hasAudioReadPermission(context)) {
+                        StorageUtils.queryMediaStoreAudioIndex(context)
+                    } else {
+                        null
+                    }
+
+                val planned =
+                    songs.map { song ->
+                        var ref = audioStore.canonicalize(song.uriString, song.folderPath)
+                        if (ref.uriString.startsWith("content://media/", ignoreCase = true) && mediaIndex != null) {
+                            val liveData = mediaIndex.byUri[ref.uriString]
+                            if (liveData != null) {
+                                val nextFolder = ref.folderPath.ifBlank { liveData }
+                                ref = AudioPersistRef(ref.uriString, nextFolder)
+                                if (SongPathNormalizer.isUnderBestiaPop(ref.folderPath)) {
+                                    ref = audioStore.canonicalize(ref.uriString, ref.folderPath)
+                                }
+                            } else if (ref.folderPath.startsWith("/") &&
+                                StorageUtils.isPathVolumeMounted(context, ref.folderPath)
+                            ) {
+                                val relinked =
+                                    mediaIndex.byPath[
+                                        ref.folderPath
+                                            .trim()
+                                            .replace('\\', '/')
+                                            .lowercase(),
+                                    ]
+                                if (relinked != null) {
+                                    ref = AudioPersistRef(uriString = relinked.first, folderPath = relinked.second)
+                                }
+                            }
+                        } else if (!ref.uriString.startsWith("content://", ignoreCase = true) &&
+                            !SongPathNormalizer.isUnderBestiaPop(ref.uriString) &&
+                            persistedTrees.isNotEmpty()
+                        ) {
+                            val safUri =
+                                persistedTrees.firstNotNullOfOrNull { treeUri ->
+                                    SongPathNormalizer.buildSafDocumentUri(treeUri, ref.uriString)
+                                }
+                            if (safUri != null) {
+                                val parent = File(ref.uriString).parent.orEmpty().ifBlank { ref.folderPath }
+                                ref = AudioPersistRef(uriString = safUri, folderPath = parent)
+                            }
+                        }
+                        Triple(song, ref, dedupKeyFor(ref))
+                    }
+                applyPlannedUriUpdates(planned)
+            } catch (e: Exception) {
+                e.printStackTrace()
+                CrashReporter.recordNonFatal(
+                    e,
+                    mapOf("migrate_phase" to "sd_storage_uris"),
+                )
+            }
+        }
+
+    private fun dedupKeyFor(ref: AudioPersistRef): String {
+        val resolvedPath =
+            SongPathNormalizer
+                .resolveFilePath(ref.uriString, ref.folderPath)
+                ?.takeIf { it.isNotBlank() && it.startsWith("/") }
+                ?.lowercase()
+        return resolvedPath ?: ref.uriString.lowercase()
+    }
+
+    private suspend fun applyPlannedUriUpdates(planned: List<Triple<Song, AudioPersistRef, String>>) {
+        val groups = planned.groupBy { it.third }
+        var changed = false
+        database.withTransaction {
+            for ((_, members) in groups) {
+                if (members.size == 1) {
+                    val (song, ref, _) = members[0]
+                    if (song.uriString != ref.uriString || song.folderPath != ref.folderPath) {
+                        musicDao.updateSongUri(song.id, ref.uriString, ref.folderPath)
+                        changed = true
+                    }
+                    continue
+                }
+                val keepTriple =
+                    members.maxWithOrNull(
+                        compareBy<Triple<Song, AudioPersistRef, String>> { !it.first.artworkUri.isNullOrBlank() }
+                            .thenBy { it.first.durationMs > 0L }
+                            .thenBy { SongPathNormalizer.isUnderBestiaPop(it.second.uriString) }
+                            .thenBy { it.second.uriString.startsWith("content://", ignoreCase = true) }
+                            .thenByDescending { it.first.id },
+                    ) ?: members.first()
+                val keep = keepTriple.first
+                val keepRef = keepTriple.second
+                var targetDuration = keep.durationMs
+                for ((drop, _, _) in members) {
+                    if (drop.id == keep.id) continue
+                    if (targetDuration <= 0L && drop.durationMs > 0L) {
+                        targetDuration = drop.durationMs
+                    }
+                    remapPlaylistsThenDelete(dropId = drop.id, keepId = keep.id)
+                    changed = true
+                }
+                if (keep.uriString != keepRef.uriString || keep.folderPath != keepRef.folderPath) {
+                    musicDao.updateSongUri(keep.id, keepRef.uriString, keepRef.folderPath)
+                    changed = true
+                }
+                if (targetDuration > 0L && targetDuration != keep.durationMs) {
+                    musicDao.updateSongDuration(keep.id, targetDuration)
+                    changed = true
+                }
+            }
+        }
+        if (changed) identityCache.invalidate()
+    }
+
+    internal suspend fun remapPlaylistsThenDelete(
         dropId: Long,
         keepId: Long,
     ) {

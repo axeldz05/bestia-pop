@@ -185,7 +185,21 @@ internal class PlaylistRepositoryOperator(
         artist: String,
         title: String,
     ) = withContext(Dispatchers.IO) {
-        musicDao.deletePlaylistPendingTrackByArtistTitle(playlistId, artist, title)
+        val targetKey = TrackMatchKeys.matchKey(artist, title)
+        if (targetKey.isEmpty()) {
+            musicDao.deletePlaylistPendingTrackByArtistTitle(playlistId, artist, title)
+            return@withContext
+        }
+        val rows = musicDao.getPlaylistPendingTracks(playlistId)
+        val matchingIds =
+            rows
+                .filter { TrackMatchKeys.matchKey(it.artist, it.title) == targetKey }
+                .map { it.id }
+        if (matchingIds.isNotEmpty()) {
+            matchingIds.forEach { musicDao.deletePlaylistPendingTrackById(it) }
+        } else {
+            musicDao.deletePlaylistPendingTrackByArtistTitle(playlistId, artist, title)
+        }
     }
 
     suspend fun updatePlaylistPendingTrackArtwork(

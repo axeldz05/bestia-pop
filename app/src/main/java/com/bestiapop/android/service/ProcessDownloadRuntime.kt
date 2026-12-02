@@ -62,6 +62,7 @@ internal data class ProcessDownloadRequest(
     val storageCommitted: Boolean = false,
     val batchId: String? = null,
     val titleOverride: String? = null,
+    val committedSongId: Long? = null,
 ) {
     val treatDuplicateAsSuccess: Boolean
         get() = source.lane == DownloadLane.AUTOSAVE || reconcileCommittedAsSuccess
@@ -91,6 +92,7 @@ internal data class ProcessDownloadRequest(
                 storageCommitted = download.storageCommitted,
                 batchId = download.batchId,
                 titleOverride = download.titleOverride,
+                committedSongId = download.resultSongId,
             )
         }
     }
@@ -173,6 +175,10 @@ private data class DownloadExecutionContext(
 private class DownloadAlreadyRunningException(
     val ownerId: String,
 ) : IllegalStateException(DownloadMessages.alreadyQueued)
+
+private class MeteredDownloadBlockedException(
+    message: String,
+) : IllegalStateException(message)
 
 private class PlaylistTargetCompletionException(
     count: Int,
@@ -447,11 +453,11 @@ internal class ProcessDownloadRuntime(
         titleOverride: String? = null,
     ) {
         val conflict = _downloadConflict.value ?: return
-        val applyAll = applyToRemainingBatch || conflict.applyToRemainingBatch
+        val batchId = conflict.batchId?.takeIf { applyToRemainingBatch }
         val resolved = policy(conflict)
-        if (applyAll && conflict.batchId != null) {
+        if (batchId != null) {
             synchronized(batchPoliciesLock) {
-                batchPolicies[conflict.batchId] =
+                batchPolicies[batchId] =
                     BatchPolicyState(
                         policy = resolved,
                         nextSaveAsSuffix = if (resolved is DownloadConflictPolicy.SaveAs) 2 else 1,
@@ -462,8 +468,8 @@ internal class ProcessDownloadRuntime(
             synchronized(conflictQueueLock) {
                 pendingConflicts.remove(conflict)
                 val related =
-                    if (applyAll && conflict.batchId != null) {
-                        pendingConflicts.filter { it.batchId == conflict.batchId }.also {
+                    if (batchId != null) {
+                        pendingConflicts.filter { it.batchId == batchId }.also {
                             pendingConflicts.removeAll(it.toSet())
                         }
                     } else {
@@ -551,6 +557,11 @@ internal class ProcessDownloadRuntime(
                             },
                             beforePermit = {
                                 processDownloads.flushDurably()
+                                if (!request.reconcileCommittedAsSuccess) {
+                                    ensureDownloadNetworkAllowed()?.let { blockedMessage ->
+                                        throw MeteredDownloadBlockedException(blockedMessage)
+                                    }
+                                }
                                 executionLease = dependencies.acquireExecutionLease(request.source)
                                 if (request.conflictPolicy == null) {
                                     awaitConflictDialogFree(request.batchId)
@@ -636,7 +647,9 @@ internal class ProcessDownloadRuntime(
                 ?: resolvedPolicy.saveAsTitleOrNull
 
         if (request.reconcileCommittedAsSuccess) {
-            val committedSongId = downloads.value.firstOrNull { it.id == request.downloadId }?.resultSongId
+            val committedSongId =
+                request.committedSongId
+                    ?: downloads.value.firstOrNull { it.id == request.downloadId }?.resultSongId
             val committedById =
                 committedSongId
                     ?.let { dependencies.findSongById(it) }
@@ -798,25 +811,25 @@ internal class ProcessDownloadRuntime(
         lookup: TrackIdentity,
         batchId: String,
     ): DownloadConflictPolicy? {
-        val cached =
+        val policy =
             synchronized(batchPoliciesLock) {
-                batchPolicies[batchId]?.let { state ->
-                    val suffix = state.nextSaveAsSuffix
-                    if (state.policy is DownloadConflictPolicy.SaveAs) {
-                        state.nextSaveAsSuffix++
-                    }
-                    state.policy to suffix
-                }
+                batchPolicies[batchId]?.policy
             } ?: return null
-        return when (cached.first) {
+        return when (policy) {
             is DownloadConflictPolicy.Overwrite -> {
                 resolveExistingSong(activeTrack, lookup)
                     ?.let { DownloadConflictPolicy.Overwrite(it.id) }
             }
 
             is DownloadConflictPolicy.SaveAs -> {
+                resolveExistingSong(activeTrack, lookup) ?: return null
+                val suffix =
+                    synchronized(batchPoliciesLock) {
+                        val state = batchPolicies[batchId] ?: return null
+                        state.nextSaveAsSuffix++
+                    }
                 val base = lookup.title.ifBlank { activeTrack.title.ifBlank { "Track" } }
-                DownloadConflictPolicy.SaveAs("$base (${cached.second})")
+                DownloadConflictPolicy.SaveAs("$base ($suffix)")
             }
         }
     }
@@ -870,6 +883,10 @@ internal class ProcessDownloadRuntime(
 
     private fun mapDownloadError(error: Throwable): String =
         when {
+            error is MeteredDownloadBlockedException -> {
+                error.message ?: DownloadMessages.blockedOnMetered
+            }
+
             error is DuplicateSongException -> {
                 "Ya existe en la biblioteca: ${error.existing.artist} — ${error.existing.title}"
             }

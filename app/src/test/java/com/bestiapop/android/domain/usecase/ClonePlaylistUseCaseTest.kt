@@ -163,6 +163,47 @@ class ClonePlaylistUseCaseTest {
             assertEquals(listOf("Genesis", "Phantom"), repo.pendingByPlaylist[refreshed.playlistId]?.map { it.title })
         }
 
+    @Test
+    fun cloneOrReusePlayables_mergeMissingItems_avoidsPendingPositionCollisionAfterDeletion() =
+        runBlocking {
+            val repo = CloneTrackingFakeRepo(initialSongs = listOf(localSong))
+            val useCase = ClonePlaylistUseCase(repo)
+            val created =
+                useCase.cloneOrReusePlayables(
+                    name = "Mix",
+                    items =
+                        listOf(
+                            PlayableItem.Local(localSong),
+                            PlayableItem.Remote(identity = TrackIdentity(title = "Pending 1", artist = "Artist")),
+                        ),
+                    mergeMissingItems = true,
+                )!!
+            // Simulate pending track sitting at position 3 while localSongs only has 1 item
+            repo.pendingByPlaylist[created.playlistId] =
+                mutableListOf(
+                    PlaylistPendingTrack(
+                        id = 1L,
+                        playlistId = created.playlistId,
+                        identity = TrackIdentity(title = "Pending 1", artist = "Artist"),
+                        position = 3,
+                    ),
+                )
+
+            useCase.cloneOrReusePlayables(
+                name = "Mix",
+                items =
+                    listOf(
+                        PlayableItem.Local(localSong),
+                        PlayableItem.Remote(identity = TrackIdentity(title = "Pending 1", artist = "Artist")),
+                        PlayableItem.Remote(identity = TrackIdentity(title = "Pending 2", artist = "Artist")),
+                    ),
+                mergeMissingItems = true,
+            )!!
+
+            val positions = repo.pendingByPlaylist[created.playlistId]?.map { it.position }.orEmpty()
+            assertEquals(listOf(3, 4), positions)
+        }
+
     private class CloneTrackingFakeRepo(
         initialSongs: List<Song> = emptyList(),
     ) : FakeMusicRepository() {

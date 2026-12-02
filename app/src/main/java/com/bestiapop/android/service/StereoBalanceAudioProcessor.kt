@@ -112,21 +112,20 @@ class StereoBalanceAudioProcessor : BaseAudioProcessor() {
 
         val encoding = inputAudioFormat.encoding
         val channels = inputAudioFormat.channelCount
+        val consumableBytes = PcmSampleHelper.alignedConsumableBytes(size, encoding, channels)
+        if (consumableBytes == 0) return
+        val alignedLimit = position + consumableBytes
+        val output = replaceOutputBuffer(consumableBytes)
 
         if (encoding == C.ENCODING_PCM_16BIT) {
-            val frameBytes = 2 * channels.coerceAtLeast(1)
-            val consumableBytes = (size / frameBytes) * frameBytes
-            if (consumableBytes == 0) return
-            val alignedLimit = position + consumableBytes
-            val output = replaceOutputBuffer(consumableBytes)
             processPcm16(inputBuffer, output, position, alignedLimit, channels, effLeft, effRight)
             inputBuffer.position(alignedLimit)
             output.flip()
             return
         }
 
-        val output = replaceOutputBuffer(size)
-        processMultiEncoding(inputBuffer, output, position, limit, encoding, channels, effLeft, effRight)
+        processMultiEncoding(inputBuffer, output, position, alignedLimit, encoding, channels, effLeft, effRight)
+        inputBuffer.position(alignedLimit)
         output.flip()
     }
 
@@ -248,7 +247,6 @@ class StereoBalanceAudioProcessor : BaseAudioProcessor() {
             }
             i += sampleBytes
         }
-        inputBuffer.position(limit)
     }
 
     internal fun scaleNormalizedSample(

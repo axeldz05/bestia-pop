@@ -1,7 +1,9 @@
 package com.bestiapop.android.data.stream
 
 import com.bestiapop.android.data.model.PlayableItem
+import com.bestiapop.android.data.model.TrackIdentity
 import com.bestiapop.android.data.network.YouTubeExtractResult
+import com.bestiapop.android.data.network.YouTubeExtractor
 import com.bestiapop.android.data.network.YouTubeStreamResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -304,6 +306,48 @@ class StreamResolverTest {
             assertEquals(2, extractCalls)
             assertTrue(refreshed.audioUrl.endsWith("-2"))
             assertEquals("Song", refreshed.title)
+        }
+
+    @Test
+    fun resolveQuery_preservesClientProfileKey_soTvEmbedCooldownDoesNotInvalidateTvDowngradedCache() =
+        runBlocking {
+            YouTubeExtractor.resetClientCooldowns()
+            try {
+                var extractCalls = 0
+                val resolver =
+                    StreamResolver(
+                        extract = {
+                            extractCalls++
+                            YouTubeExtractResult.Success(
+                                YouTubeStreamResult(
+                                    identity =
+                                        TrackIdentity(
+                                            title = "Song",
+                                            artist = "Artist",
+                                            durationMs = 180_000L,
+                                        ),
+                                    videoId = "vid12345678",
+                                    audioUrl = "https://googlevideo.example/audio-$extractCalls",
+                                    userAgent = "TestUA",
+                                    clientName = "TVHTML5",
+                                    clientProfileKey = "TVHTML5_5",
+                                ),
+                            )
+                        },
+                        clockMs = { 1_000L },
+                        ttlMs = 4 * 60 * 1000L,
+                    )
+
+                val first = resolver.resolveQuery("Artist Song", forceRefresh = false).getOrThrow()
+                assertEquals("TVHTML5_5", first.clientProfileKey)
+
+                YouTubeExtractor.reportClientHttpFailure("TVHTML5_7", 403)
+                val second = resolver.resolveQuery("Artist Song", forceRefresh = false).getOrThrow()
+                assertEquals(1, extractCalls)
+                assertEquals("TVHTML5_5", second.clientProfileKey)
+            } finally {
+                YouTubeExtractor.resetClientCooldowns()
+            }
         }
 
     private fun successfulExtract(call: Int): YouTubeExtractResult.Success =

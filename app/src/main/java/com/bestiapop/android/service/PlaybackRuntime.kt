@@ -1015,6 +1015,7 @@ class PlaybackRuntime internal constructor(
         launchModes: ResolvedLaunchModes? = null,
         resumeAtMs: Long? = null,
         startPlaying: Boolean = true,
+        preserveCurrentOrder: Boolean = false,
     ): Int {
         val resolvedModes =
             launchModes ?: queueCoordinator.resolveLaunchModes(
@@ -1023,10 +1024,10 @@ class PlaybackRuntime internal constructor(
                 fromRadio = fromRadio,
             )
         val (playItems, playIndex) =
-            if (resolvedModes.willShuffle) {
+            if (!preserveCurrentOrder && resolvedModes.willShuffle) {
                 permuteQueueToPlayOrder(items, index, backupSource = true)
             } else {
-                if (!fromRadio && !_isShuffle.value) queueCoordinator.preShuffleOrder = null
+                if (!preserveCurrentOrder && !fromRadio && !_isShuffle.value) queueCoordinator.preShuffleOrder = null
                 items to index
             }
         stageQueueCore(playItems, playIndex)
@@ -1380,6 +1381,7 @@ class PlaybackRuntime internal constructor(
                 slot,
                 fromRadio = radioActive.value,
                 startPlaying = startPlaying,
+                preserveCurrentOrder = true,
             )
         } else {
             lastMediaItemIndex = slot

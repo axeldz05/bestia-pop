@@ -122,6 +122,10 @@ internal class AlbumMetadataOperator(
                         savedArt,
                     ),
                 )
+                val updatedSongs = musicDao.getSongsForAlbum(newName)
+                if (updatedSongs.isNotEmpty()) {
+                    syncSongsRelations(database, musicDao, updatedSongs)
+                }
             }
             identityCache.invalidate()
             fileTagSyncOperator.maybeWriteTagsForAlbum(newName)
@@ -177,6 +181,10 @@ internal class AlbumMetadataOperator(
                 canonicalTarget,
                 IdentifyRanking::isGenericAlbum,
             ).forEach { rewriteAlbumKey(it) }
+            val updatedSongs = musicDao.getSongsForAlbum(canonicalTarget)
+            if (updatedSongs.isNotEmpty()) {
+                syncSongsRelations(database, musicDao, updatedSongs)
+            }
         }
 
         identityCache.invalidate()

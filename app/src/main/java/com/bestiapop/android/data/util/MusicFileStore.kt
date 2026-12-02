@@ -212,8 +212,11 @@ class MusicFileStore internal constructor(
         if (uri.startsWith("remote://", ignoreCase = true)) {
             return SingleDeleteOutcome.Deleted
         }
-        if (!hasPhysicalFile(ref) && !isAccessPermissionDenied(ref)) {
+        if (canConfirmFileMissing(ref)) {
             return SingleDeleteOutcome.Deleted
+        }
+        if (!hasPhysicalFile(ref)) {
+            return SingleDeleteOutcome.Failed
         }
 
         if (uri.startsWith("content://media/", ignoreCase = true)) {

@@ -841,6 +841,127 @@ class MusicRepositoryDownloadIntegrationTest {
             assertEquals("bytes=${prefixBytes.size}-", req.getHeader("Range"))
         }
 
+    @Test
+    fun directAudioTrack_downloadsDirectlyWithoutYouTubeExtraction_andPreservesSlashesAndExtension() =
+        runTest {
+            val payload = ByteArray(1024) { (it % 127).toByte() }
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Length", payload.size.toLong())
+                    .setBody(Buffer().write(payload)),
+            )
+            val extractCalls = AtomicInteger(0)
+            val repository = repository(resolver("https://yt.invalid/ignored", extractCalls))
+            val directTrack =
+                OnlineCatalogTrack(
+                    identity =
+                        TrackIdentity(
+                            title = "50/50",
+                            artist = "AC/DC",
+                            album = "Single",
+                        ),
+                    id = server.url("/audio/song.mp3?token=abc").toString(),
+                    provider = "Direct",
+                    audioUrl = server.url("/audio/song.mp3?token=abc").toString(),
+                )
+
+            val saved = repository.downloadAndSaveOnlineTrack(directTrack)
+
+            assertEquals(0, extractCalls.get())
+            assertTrue(saved.uriString.endsWith("/AC_DC_50_50.mp3"))
+            assertArrayEquals(payload, java.io.File(saved.uriString).readBytes())
+        }
+
+    @Test
+    fun overwriteTarget_syncsNormalizedRelations() =
+        runTest {
+            val existingFile = files.create("OldArtist_Song.m4a", byteArrayOf(1, 2, 3, 4))
+            val existingId =
+                database.musicDao.insertSong(
+                    Song(
+                        uriString = existingFile.absolutePath,
+                        title = "Song",
+                        artist = "OldArtist",
+                        album = "Album",
+                        genre = "Rock",
+                        durationMs = 120_000L,
+                        folderPath = files.root.absolutePath,
+                        dateAdded = 1000L,
+                    ),
+                )
+            val payload = ByteArray(512) { 7 }
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Length", payload.size.toLong())
+                    .setBody(Buffer().write(payload)),
+            )
+            val repository = repository(resolver(server.url("/audio.m4a").toString()))
+            val updatedTrack =
+                OnlineCatalogTrack(
+                    identity =
+                        TrackIdentity(
+                            title = "Song",
+                            artist = "NewArtist",
+                            album = "Album",
+                        ),
+                    id = "vid-overwrite",
+                    provider = "YouTube",
+                )
+
+            val saved =
+                repository.downloadAndSaveOnlineTrack(
+                    updatedTrack,
+                    conflictPolicy = DownloadConflictPolicy.Overwrite(existingId),
+                )
+
+            assertEquals(existingId, saved.id)
+            assertEquals("NewArtist", saved.artist)
+            val artistSongs = database.musicDao.getSongsForArtistNormalized("newartist")
+            assertEquals(listOf(existingId), artistSongs.map { it.id })
+        }
+
+    @Test
+    fun cachedFullBodyWithoutClen_accepts416WhenContentRangeMatchesDownloadedBytes() =
+        runTest {
+            val fullAudio = ByteArray(205_000) { (it % 251).toByte() }
+            val videoId = "vid-416-complete"
+            val streamUrl = server.url("/complete.m4a?itag=140").toString()
+            BestiaPopMediaCache.writeChunkToCache(
+                context = context,
+                videoId = videoId,
+                position = 0L,
+                bytes = fullAudio,
+                offset = 0,
+                length = fullAudio.size,
+                streamUrl = streamUrl,
+            )
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(416)
+                    .setHeader("Content-Range", "bytes */${fullAudio.size}"),
+            )
+            val resolver416 =
+                StreamResolver(
+                    extract = {
+                        YouTubeExtractResult.Success(
+                            YouTubeStreamResult(
+                                identity = TrackIdentity(title = "Complete 416"),
+                                videoId = videoId,
+                                audioUrl = streamUrl,
+                                userAgent = "BestiaPop-Test",
+                            ),
+                        )
+                    },
+                )
+            val repository = repository(resolver416)
+
+            val saved = repository.downloadAndSaveOnlineTrack(track(title = "Complete 416"))
+
+            assertArrayEquals(fullAudio, java.io.File(saved.uriString).readBytes())
+        }
+
     private fun repository(
         streamResolver: StreamResolver,
         retryDelay: suspend (Long) -> Unit = {},

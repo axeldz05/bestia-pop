@@ -22,6 +22,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
@@ -30,12 +31,18 @@ import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ShuffleOrder
+import androidx.media3.exoplayer.source.TrackGroupArray
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.upstream.Allocator
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
@@ -43,10 +50,12 @@ import androidx.media3.session.MediaSessionService
 import com.bestiapop.android.BestiaPopApplication
 import com.bestiapop.android.MainActivity
 import com.bestiapop.android.R
+import com.bestiapop.android.data.model.OfflineMessages
 import com.bestiapop.android.data.model.TrackIdentity
 import com.bestiapop.android.data.model.TrackMeta
 import com.bestiapop.android.data.network.ConnectivityObserver
 import com.bestiapop.android.data.network.GoogleVideoRange
+import com.bestiapop.android.data.network.HttpClients
 import com.bestiapop.android.data.preferences.MAX_VOLUME_BOOST_GAIN_MB
 import com.bestiapop.android.data.preferences.PlaybackPreferencesRepository
 import com.bestiapop.android.data.preferences.PlaybackSettings
@@ -70,6 +79,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.IOException
 
 private const val EXOPLAYER_MIN_BUFFER_MS = 15_000
 private const val EXOPLAYER_MAX_BUFFER_MS = 35_000
@@ -336,19 +346,8 @@ class MusicService : MediaLibraryService() {
                         .build()
             }
 
-        val metered = ConnectivityObserver(this).isMetered()
-        val loadControl =
-            DefaultLoadControl
-                .Builder()
-                .setBufferDurationsMs(
-                    if (metered) EXOPLAYER_METERED_MIN_BUFFER_MS else EXOPLAYER_MIN_BUFFER_MS,
-                    if (metered) EXOPLAYER_METERED_MAX_BUFFER_MS else EXOPLAYER_MAX_BUFFER_MS,
-                    EXOPLAYER_BUFFER_FOR_PLAYBACK_MS,
-                    EXOPLAYER_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
-                ).setTargetBufferBytes(
-                    if (metered) EXOPLAYER_METERED_TARGET_AUDIO_BUFFER_BYTES else EXOPLAYER_TARGET_AUDIO_BUFFER_BYTES,
-                ).setPrioritizeTimeOverSizeThresholds(false)
-                .build()
+        val connectivityObserver = ConnectivityObserver(this)
+        val loadControl = DynamicMeteredLoadControl(isMetered = connectivityObserver::isMetered)
 
         val newPlayer =
             ExoPlayer
@@ -1368,6 +1367,12 @@ internal fun playbackForegroundRequired(
 @OptIn(UnstableApi::class)
 internal fun boundGoogleVideoRequest(dataSpec: DataSpec): DataSpec {
     val uri = dataSpec.uri
+    val scheme = uri.scheme
+    if ((scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)) &&
+        HttpClients.isOfflineMode()
+    ) {
+        throw IOException(OfflineMessages.blockedByUser)
+    }
     val remainingLength =
         googleVideoBoundedLength(
             host = uri.host,
@@ -1376,6 +1381,82 @@ internal fun boundGoogleVideoRequest(dataSpec: DataSpec): DataSpec {
             requestedLength = dataSpec.length,
         ) ?: return dataSpec
     return dataSpec.subrange(0L, remainingLength)
+}
+
+@OptIn(UnstableApi::class)
+internal class DynamicMeteredLoadControl(
+    private val isMetered: () -> Boolean,
+) : LoadControl {
+    private val sharedAllocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
+
+    private val unmetered =
+        DefaultLoadControl
+            .Builder()
+            .setAllocator(sharedAllocator)
+            .setBufferDurationsMs(
+                EXOPLAYER_MIN_BUFFER_MS,
+                EXOPLAYER_MAX_BUFFER_MS,
+                EXOPLAYER_BUFFER_FOR_PLAYBACK_MS,
+                EXOPLAYER_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+            ).setTargetBufferBytes(EXOPLAYER_TARGET_AUDIO_BUFFER_BYTES)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+
+    private val metered =
+        DefaultLoadControl
+            .Builder()
+            .setAllocator(sharedAllocator)
+            .setBufferDurationsMs(
+                EXOPLAYER_METERED_MIN_BUFFER_MS,
+                EXOPLAYER_METERED_MAX_BUFFER_MS,
+                EXOPLAYER_BUFFER_FOR_PLAYBACK_MS,
+                EXOPLAYER_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+            ).setTargetBufferBytes(EXOPLAYER_METERED_TARGET_AUDIO_BUFFER_BYTES)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+
+    private fun active(): DefaultLoadControl = if (isMetered()) metered else unmetered
+
+    override fun onPrepared(playerId: PlayerId) {
+        unmetered.onPrepared(playerId)
+        metered.onPrepared(playerId)
+    }
+
+    override fun onTracksSelected(
+        parameters: LoadControl.Parameters,
+        trackGroups: TrackGroupArray,
+        trackSelections: Array<out ExoTrackSelection?>,
+    ) {
+        unmetered.onTracksSelected(parameters, trackGroups, trackSelections)
+        metered.onTracksSelected(parameters, trackGroups, trackSelections)
+    }
+
+    override fun onStopped(playerId: PlayerId) {
+        unmetered.onStopped(playerId)
+        metered.onStopped(playerId)
+    }
+
+    override fun onReleased(playerId: PlayerId) {
+        unmetered.onReleased(playerId)
+        metered.onReleased(playerId)
+    }
+
+    override fun getAllocator(playerId: PlayerId): Allocator = sharedAllocator
+
+    override fun getBackBufferDurationUs(playerId: PlayerId): Long = active().getBackBufferDurationUs(playerId)
+
+    override fun retainBackBufferFromKeyframe(playerId: PlayerId): Boolean = active().retainBackBufferFromKeyframe(playerId)
+
+    override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean = active().shouldContinueLoading(parameters)
+
+    override fun shouldContinuePreloading(
+        playerId: PlayerId,
+        timeline: Timeline,
+        mediaPeriodId: MediaSource.MediaPeriodId,
+        bufferedDurationUs: Long,
+    ): Boolean = active().shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
+
+    override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean = active().shouldStartPlayback(parameters)
 }
 
 internal fun googleVideoBoundedLength(

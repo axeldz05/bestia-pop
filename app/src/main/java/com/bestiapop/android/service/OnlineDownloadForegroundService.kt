@@ -9,6 +9,7 @@ import android.os.PowerManager
 import androidx.core.app.ServiceCompat
 import com.bestiapop.android.BestiaPopApplication
 import com.bestiapop.android.data.model.DownloadLane
+import com.bestiapop.android.data.model.forLane
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,6 +51,21 @@ class OnlineDownloadForegroundService : Service() {
         flags: Int,
         startId: Int,
     ): Int {
+        OnlineDownloadServiceLauncher.markRunning(
+            OnlineDownloadBackend.FOREGROUND_SERVICE,
+            true,
+        )
+        if (wakeLock?.isHeld != true) {
+            acquireWakeLock()
+        }
+        val helper = DownloadNotificationHelper(this)
+        promote(
+            helper.build(
+                app.processDownloads.downloads.value
+                    .forLane(DownloadLane.EXPLICIT),
+                ongoing = true,
+            ) ?: helper.buildStarting(ongoing = true),
+        )
         latestStartId = startId
         runner?.cancel()
         runner =

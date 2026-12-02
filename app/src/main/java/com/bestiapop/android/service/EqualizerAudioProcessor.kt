@@ -291,22 +291,18 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
 
             val encoding = inputAudioFormat.encoding
             val channels = inputAudioFormat.channelCount
+            val consumableBytes = PcmSampleHelper.alignedConsumableBytes(size, encoding, channels)
+            if (consumableBytes == 0) return
+            val alignedLimit = position + consumableBytes
+            val output = replaceOutputBuffer(consumableBytes)
 
             if (encoding == C.ENCODING_PCM_16BIT) {
-                val frameBytes = 2 * channels.coerceAtLeast(1)
-                val consumableBytes = (size / frameBytes) * frameBytes
-                if (consumableBytes == 0) return
-                val alignedLimit = position + consumableBytes
-                val output = replaceOutputBuffer(consumableBytes)
                 processPcm16Locked(inputBuffer, output, position, alignedLimit, channels, bank)
-                inputBuffer.position(alignedLimit)
-                output.flip()
             } else {
-                val output = replaceOutputBuffer(size)
-                processMultiEncodingLocked(inputBuffer, output, position, limit, encoding, channels, bank)
-                inputBuffer.position(limit)
-                output.flip()
+                processMultiEncodingLocked(inputBuffer, output, position, alignedLimit, encoding, channels, bank)
             }
+            inputBuffer.position(alignedLimit)
+            output.flip()
         }
     }
 

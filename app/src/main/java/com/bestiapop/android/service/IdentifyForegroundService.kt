@@ -48,6 +48,20 @@ class IdentifyForegroundService : Service() {
         flags: Int,
         startId: Int,
     ): Int {
+        IdentifyExecutionLauncher.markRunning(
+            IdentifyExecutionBackend.FOREGROUND_SERVICE,
+            true,
+        )
+        if (wakeLock?.isHeld != true) {
+            acquireWakeLock()
+        }
+        val helper = IdentifyNotificationHelper(this)
+        promote(
+            helper.build(
+                app.processIdentifyRuntime.progress.value,
+                ongoing = true,
+            ) ?: helper.buildStarting(ongoing = true),
+        )
         latestStartId = startId
         runner?.cancel()
         runner =

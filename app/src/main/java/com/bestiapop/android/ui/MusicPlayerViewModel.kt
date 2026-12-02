@@ -1082,7 +1082,8 @@ class MusicPlayerViewModel(
             searchCatalog = ::searchCatalog,
             navigateToDiscover = {
                 runIfOnline {
-                    setSelectedNavIndex(NAV_DISCOVER)
+                    catalogInspectionCoordinator.clearAllSelectedCollections()
+                    uiNavigationCoordinator.openHomeSearchResults()
                 }
             },
             toast = ::toast,
@@ -1495,6 +1496,32 @@ class MusicPlayerViewModel(
         persistPlayback { setCrossfadeDurationSeconds(seconds) }
     }
 
+    private val storageMigrationsMutex = Mutex()
+
+    fun runPendingStorageMigrations() {
+        viewModelScope.launch(Dispatchers.IO) {
+            awaitFirstCatalogLoaded()
+            runPendingStorageMigrationsInternal()
+        }
+    }
+
+    private suspend fun runPendingStorageMigrationsInternal() =
+        storageMigrationsMutex.withLock {
+            if (!libraryPreferences.isCanonicalAudioUrisMigrated()) {
+                if (repository.migrateCanonicalAudioUris()) {
+                    libraryPreferences.setCanonicalAudioUrisMigrated()
+                }
+            }
+            if (!libraryPreferences.isSdStorageUrisMigrated()) {
+                if (repository.migrateStorageAndSdUris()) {
+                    if (libraryPreferences.isInitialScanCompleted() && libraryScanCoordinator.hasAudioPermission()) {
+                        repository.scanMediaStore()
+                    }
+                    libraryPreferences.setSdStorageUrisMigrated()
+                }
+            }
+        }
+
     private suspend fun restoreVolumeBoostIfNeeded() {
         val settings = playbackRuntime.awaitPlaybackSettings()
         audioVolumeCoordinator.restoreVolumeBoost(settings)
@@ -1567,17 +1594,7 @@ class MusicPlayerViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 awaitFirstCatalogLoaded()
-                if (!libraryPreferences.isCanonicalAudioUrisMigrated()) {
-                    repository.migrateCanonicalAudioUris()
-                    libraryPreferences.setCanonicalAudioUrisMigrated()
-                }
-                if (!libraryPreferences.isSdStorageUrisMigrated()) {
-                    repository.migrateStorageAndSdUris()
-                    if (libraryPreferences.isInitialScanCompleted() && libraryScanCoordinator.hasAudioPermission()) {
-                        repository.scanMediaStore()
-                    }
-                    libraryPreferences.setSdStorageUrisMigrated()
-                }
+                runPendingStorageMigrationsInternal()
             } finally {
                 uriMigrationsDone.complete(Unit)
             }

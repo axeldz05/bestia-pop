@@ -194,6 +194,69 @@ class ListenSyncCoordinatorTest {
             }
         }
 
+    @Test
+    fun server5xxFailure_incrementsOnceAndStopsWithoutBurningMaxAttempts() =
+        runBlocking {
+            val dao = FakePendingListenDao(listOf(pending(1L, "One", "Artist")))
+            var submitCount = 0
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            try {
+                ListenSyncCoordinator(
+                    scope = scope,
+                    pendingListenDao = dao,
+                    settingsFlow =
+                        MutableStateFlow(
+                            ListenBrainzSettings(enabled = true, userToken = "tok"),
+                        ),
+                    isOnline = { true },
+                    submitListens = { _, _ ->
+                        submitCount++
+                        SubmitListensResult.Failure("HTTP 503", isNetworkError = false, httpStatusCode = 503)
+                    },
+                ).requestSync()
+                withTimeout(2_000) {
+                    while (dao.rows.single().attempts < 1) delay(10)
+                }
+                delay(50)
+                assertEquals(1, submitCount)
+                assertEquals(1, dao.rows.single().attempts)
+            } finally {
+                scope.cancel()
+            }
+        }
+
+    @Test
+    fun auth401Failure_preservesPendingListensWithoutIncrementingAttempts() =
+        runBlocking {
+            val dao = FakePendingListenDao(listOf(pending(1L, "One", "Artist")))
+            var submitCount = 0
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            try {
+                ListenSyncCoordinator(
+                    scope = scope,
+                    pendingListenDao = dao,
+                    settingsFlow =
+                        MutableStateFlow(
+                            ListenBrainzSettings(enabled = true, userToken = "expired"),
+                        ),
+                    isOnline = { true },
+                    submitListens = { _, _ ->
+                        submitCount++
+                        SubmitListensResult.Failure("Unauthorized", isNetworkError = false, httpStatusCode = 401)
+                    },
+                ).requestSync()
+                withTimeout(2_000) {
+                    while (submitCount < 1) delay(10)
+                }
+                delay(50)
+                assertEquals(1, submitCount)
+                assertEquals(0, dao.rows.single().attempts)
+                assertEquals(1, dao.rows.size)
+            } finally {
+                scope.cancel()
+            }
+        }
+
     private fun pending(
         id: Long,
         title: String,

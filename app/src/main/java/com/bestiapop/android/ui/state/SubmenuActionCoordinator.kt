@@ -3,6 +3,7 @@ package com.bestiapop.android.ui.state
 import com.bestiapop.android.data.model.Album
 import com.bestiapop.android.data.model.CatalogAlbum
 import com.bestiapop.android.data.model.CatalogTrackCandidate
+import com.bestiapop.android.data.model.OnlineCatalogTrack
 import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.TrackMeta
@@ -10,9 +11,11 @@ import com.bestiapop.android.data.model.toIdentity
 import com.bestiapop.android.data.model.toPlayableItems
 import com.bestiapop.android.data.network.MetadataFetcher
 import com.bestiapop.android.data.preferences.SubmenuSwipeAction
+import com.bestiapop.android.domain.util.IdentifyRanking
 import com.bestiapop.android.domain.util.MetadataSplitter
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.domain.util.albumNamesMatch
+import com.bestiapop.android.domain.util.artistsCompatible
 import com.bestiapop.android.domain.util.findMatchingAlbum
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -39,6 +42,7 @@ class SubmenuActionCoordinator(
     private val getCatalogCollection: () -> CatalogCollectionUiState,
     private val findLocalSongFor: (TrackMeta) -> Song?,
     private val getSongsForArtist: (String) -> List<Song> = { emptyList() },
+    private val fetchArtistTopTracks: suspend (String) -> List<OnlineCatalogTrack> = { MetadataFetcher.fetchArtistTopTracks(it) },
 ) {
     private fun enqueueToastMessage(count: Int): String =
         if (count == 1) "Canción añadida a la cola" else "$count canciones añadidas a la cola"
@@ -193,7 +197,21 @@ class SubmenuActionCoordinator(
 
         val localAlbum = findMatchingAlbum(getLibrarySongs(), cleanTitle, artistName)
         if (localAlbum != null) {
-            val localSongs = getLibrarySongs().filter { albumNamesMatch(it.album, localAlbum.name) }
+            val effectiveArtist =
+                artistName.trim().ifBlank {
+                    localAlbum.artist.takeUnless { IdentifyRanking.isPlaceholderArtist(it) }.orEmpty()
+                }
+            val bucketSongs = getLibrarySongs().filter { albumNamesMatch(it.album, localAlbum.name) }
+            val localSongs =
+                if (effectiveArtist.isBlank()) {
+                    bucketSongs
+                } else {
+                    bucketSongs
+                        .filter {
+                            artistsCompatible(it.artist, effectiveArtist) ||
+                                MetadataSplitter.splitArtists(it.artist).any { part -> artistsCompatible(part, effectiveArtist) }
+                        }.ifEmpty { bucketSongs }
+                }
             if (localSongs.isNotEmpty()) {
                 executeForSongs(action, localSongs, onAddToPlaylist)
                 return
@@ -247,22 +265,40 @@ class SubmenuActionCoordinator(
             return
         }
 
+        val currentCollection = getCatalogCollection()
+        val openArtistCandidates =
+            if (currentCollection.isOpen && currentCollection.title.equals(cleanArtist, ignoreCase = true) &&
+                currentCollection.candidates.isNotEmpty()
+            ) {
+                currentCollection.candidates
+            } else {
+                null
+            }
+
         if (action == SubmenuSwipeAction.START_RADIO) {
-            startRadioForStream()
-            toast("Iniciando radio de $cleanArtist")
+            if (openArtistCandidates != null) {
+                executeForCandidates(action, openArtistCandidates)
+            } else {
+                scope.launch {
+                    val topTracks = fetchArtistTopTracks(cleanArtist)
+                    val candidates = topTracks.map { MetadataFetcher.toCatalogCandidate(it) }
+                    if (candidates.isNotEmpty()) {
+                        executeForCandidates(action, candidates)
+                    } else {
+                        toast("No se encontraron canciones para iniciar la radio")
+                    }
+                }
+            }
             return
         }
 
-        val currentCollection = getCatalogCollection()
-        if (currentCollection.isOpen && currentCollection.title.equals(cleanArtist, ignoreCase = true) &&
-            currentCollection.candidates.isNotEmpty()
-        ) {
-            executeForCandidates(action, currentCollection.candidates)
+        if (openArtistCandidates != null) {
+            executeForCandidates(action, openArtistCandidates)
             return
         }
 
         scope.launch {
-            val topTracks = MetadataFetcher.fetchArtistTopTracks(cleanArtist)
+            val topTracks = fetchArtistTopTracks(cleanArtist)
             val candidates = topTracks.map { MetadataFetcher.toCatalogCandidate(it) }
             if (candidates.isNotEmpty()) {
                 executeForCandidates(action, candidates)

@@ -60,4 +60,16 @@ class UploadNameSanitizerTest {
         val singleDotSanitized = UploadNameSanitizer.sanitize(".")
         assertTrue(singleDotSanitized.startsWith("audio_") && singleDotSanitized.endsWith(".mp3"))
     }
+
+    @Test
+    fun sanitizeSegment_preservesSlashesAsUnderscoresInsteadOfStrippingPrefix() {
+        assertEquals(
+            "AC_DC_50_50",
+            UploadNameSanitizer.sanitizeSegment("AC/DC_50/50"),
+        )
+        assertEquals(
+            "Back\\Slash".replace('\\', '_'),
+            UploadNameSanitizer.sanitizeSegment("Back\\Slash"),
+        )
+    }
 }

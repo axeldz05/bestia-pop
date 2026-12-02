@@ -110,6 +110,7 @@ class MainActivity : ComponentActivity() {
             // First-install import only (updates skip; Room migrations handle schema).
             if (audioGranted || hasAudioPermission()) {
                 viewModel.ensureInitialLibraryImport(showRecoveryToast = true)
+                viewModel.runPendingStorageMigrations()
             }
         }
 

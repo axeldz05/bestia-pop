@@ -84,7 +84,8 @@ class ClonePlaylistUseCase(
                         }
                     }
                 if (newItems.isNotEmpty()) {
-                    val basePos = existingSongs.size + existingPending.size
+                    val maxPendingPos = existingPending.maxOfOrNull { it.position } ?: -1
+                    val basePos = maxOf(existingSongs.size, maxPendingPos + 1)
                     repository.addPlayablesToPlaylist(
                         playlistId = existing.id,
                         items = newItems,

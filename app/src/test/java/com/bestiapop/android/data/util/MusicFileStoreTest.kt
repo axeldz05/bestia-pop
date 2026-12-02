@@ -168,6 +168,36 @@ class MusicFileStoreTest {
             SongPathNormalizer.buildSafDocumentUri(rootTree, "/storage/ABCD-1234/Music/01.mp3"),
         )
     }
+
+    @Test
+    fun deleteUserConfirmed_failsWithoutDeletingWhenSdUnmounted() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_AUDIO)
+        val unmountedStore =
+            MusicFileStore(
+                context = context,
+                pathVolumeMounted = { false },
+                safVolumeMounted = { _, _ -> false },
+            )
+        val song =
+            com.bestiapop.android.data.model.Song(
+                id = 77L,
+                title = "SD Song",
+                artist = "Artist",
+                album = "Album",
+                genre = "Rock",
+                durationMs = 180_000L,
+                uriString =
+                    "content://com.android.externalstorage.documents/tree/ABCD-1234%3AMusic/document/ABCD-1234%3AMusic%2Fsaf.mp3",
+                folderPath = "/storage/ABCD-1234/Music",
+                dateAdded = 1000L,
+            )
+
+        val outcome = unmountedStore.deleteUserConfirmed(listOf(song))
+
+        assertTrue(outcome.deletedSongs.isEmpty())
+        assertEquals(1, outcome.failedCount)
+    }
 }
 
 internal class SafPermissionProvider : ContentProvider() {

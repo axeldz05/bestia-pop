@@ -88,16 +88,17 @@ class ListenSyncCoordinator internal constructor(
                 }
 
                 is SubmitListensResult.Failure -> {
+                    val isAuthError = result.httpStatusCode == 401 || result.httpStatusCode == 403
+                    if (isAuthError) {
+                        return
+                    }
                     pendingListenDao.incrementAttempts(
                         ids = eligible.map { it.id },
                         error = result.message,
                     )
-                    if (result.isNetworkError) return
-                    // Soft-fail server errors: brief pause then continue with next attempt cycle.
-                    delay(batchDelayMs)
-                    if (result.rateLimitRemaining != null && result.rateLimitRemaining <= 0) {
-                        delay(((result.rateLimitResetInSec ?: 30).coerceAtLeast(1)) * 1000L)
-                    }
+                    // Stop this drain cycle on network or transient server errors so a temporary
+                    // outage cannot burn through MAX_ATTEMPTS in seconds and drop pending listens.
+                    return
                 }
             }
         }

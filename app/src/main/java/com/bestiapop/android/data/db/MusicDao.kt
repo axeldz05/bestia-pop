@@ -318,13 +318,22 @@ interface MusicDao {
         playlistId: Long,
         songIds: List<Long>,
     ) {
+        val pendingPositions =
+            getPlaylistPendingTracks(playlistId)
+                .map { it.position }
+                .filter { it >= 0 }
+                .toSet()
         clearPlaylistSongs(playlistId)
+        var slot = 0
         val refs =
-            songIds.mapIndexed { index, songId ->
+            songIds.map { songId ->
+                while (slot in pendingPositions) {
+                    slot++
+                }
                 PlaylistSongCrossRef(
                     playlistId = playlistId,
                     songId = songId,
-                    position = index,
+                    position = slot++,
                 )
             }
         addSongsToPlaylist(refs)

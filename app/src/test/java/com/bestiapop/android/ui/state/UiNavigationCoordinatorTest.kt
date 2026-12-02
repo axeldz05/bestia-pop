@@ -167,4 +167,32 @@ class UiNavigationCoordinatorTest {
             assertEquals(LibraryBrowseStack.EMPTY, coordinator.navigation.value.libraryStack)
             assertEquals(ActiveDetailLayer.DISCOVER, coordinator.navigation.value.activeDetailLayer)
         }
+
+    @Test
+    fun openHomeSearchResults_whenAlreadyOnHomeTab_preservesSearchQueryInsteadOfResetting() =
+        runTest {
+            var searchClearedCount = 0
+            val coordinator =
+                UiNavigationCoordinator(
+                    scope = backgroundScope,
+                    libraryPreferences = LibraryPreferencesRepository(ApplicationProvider.getApplicationContext()),
+                    onClearSearchQuery = { searchClearedCount++ },
+                    onCloseDiscoverSessionUi = {},
+                    onResetHomeExternal = {},
+                    onOpenListenBrainzPlaylist = {},
+                    onOpenCfRecommendations = {},
+                    onRestoreListenBrainzPlaylist = { true },
+                    onRestoreCfRecommendations = { true },
+                    isLbPlaylistDetailLoaded = { false },
+                    isCfRecommendationsLoaded = { false },
+                    toast = {},
+                )
+
+            coordinator.openLibraryArtist("Daft Punk")
+            coordinator.openHomeSearchResults()
+
+            assertEquals(0, searchClearedCount)
+            assertEquals(0, coordinator.selectedNavIndex.value)
+            assertEquals(LibraryBrowseStack.EMPTY, coordinator.navigation.value.libraryStack)
+        }
 }

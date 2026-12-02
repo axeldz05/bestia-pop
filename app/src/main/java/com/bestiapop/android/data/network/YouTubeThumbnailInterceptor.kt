@@ -127,8 +127,11 @@ class YouTubeThumbnailInterceptor(
         inMemory: LinkedHashMap<String, Boolean>,
         errorResult: ErrorResult,
     ) {
+        val throwable = errorResult.throwable
+        if (throwable is java.io.IOException) return
+        val httpCode = (throwable as? HttpException)?.response?.code
+        if (httpCode != null && (httpCode == 408 || httpCode == 429 || httpCode >= 500)) return
         synchronized(cacheLock) { inMemory[videoId] = true }
-        val httpCode = (errorResult.throwable as? HttpException)?.response?.code
         if (httpCode != null && httpCode in 400..499) {
             missStore?.markMisses(listOf("$prefix:$videoId"))
         }

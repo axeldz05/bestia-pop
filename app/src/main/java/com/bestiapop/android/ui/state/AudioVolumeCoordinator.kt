@@ -41,12 +41,14 @@ class AudioVolumeCoordinator(
 
     private fun currentBoostAmount(): Float = (pendingBoostAmount ?: getPlaybackSettings().volumeBoostAmount).coerceIn(0f, 1f)
 
-    private fun levelForBoost(boostAmount: Float): Float =
-        if (isBoostPrefEnabled() && boostAmount > 0.001f) {
+    private fun levelForBoost(boostAmount: Float): Float {
+        val deviceRatio = getDeviceVolumeRatio().coerceAtMost(1f)
+        return if (isBoostPrefEnabled() && boostAmount > 0.001f && deviceRatio >= 0.999f) {
             1f + boostAmount
         } else {
-            getDeviceVolumeRatio()
+            deviceRatio
         }
+    }
 
     fun getDeviceVolumeRatio(): Float {
         val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -124,12 +126,7 @@ class AudioVolumeCoordinator(
             return
         }
         val amount = settings.volumeBoostAmount.coerceIn(0f, 1f)
-        _volumeLevel.value =
-            if (amount > 0f) {
-                1f + amount
-            } else {
-                getDeviceVolumeRatio().coerceAtMost(1f)
-            }
+        _volumeLevel.value = levelForBoost(amount)
     }
 
     fun showVolumeBoostHud() {

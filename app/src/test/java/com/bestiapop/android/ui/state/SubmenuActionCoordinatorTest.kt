@@ -31,6 +31,7 @@ class SubmenuActionCoordinatorTest {
         getAllSongsByMatchKey: () -> Map<String, Song> = { emptyMap() },
         getCatalogCollection: () -> CatalogCollectionUiState = { CatalogCollectionUiState() },
         findLocalSongFor: (TrackMeta) -> Song? = { null },
+        fetchArtistTopTracks: suspend (String) -> List<com.bestiapop.android.data.model.OnlineCatalogTrack> = { emptyList() },
     ) = SubmenuActionCoordinator(
         scope = scope,
         addPlayableBatch = addPlayableBatch,
@@ -47,6 +48,7 @@ class SubmenuActionCoordinatorTest {
         getAllSongsByMatchKey = getAllSongsByMatchKey,
         getCatalogCollection = getCatalogCollection,
         findLocalSongFor = findLocalSongFor,
+        fetchArtistTopTracks = fetchArtistTopTracks,
     )
 
     @Test
@@ -309,5 +311,47 @@ class SubmenuActionCoordinatorTest {
 
         assertEquals(1, enqueuedItems?.size)
         assertEquals("Get Lucky", enqueuedItems?.first()?.title)
+    }
+
+    @Test
+    fun executeForArtist_startRadio_whenOnline_seedsFromArtistTopTracks() {
+        var playedItems: List<PlayableItem>? = null
+        var radioStreamCalls = 0
+        val coordinator =
+            createCoordinator(
+                playPlayableCollection = { items, _ -> playedItems = items },
+                startRadioForStream = { radioStreamCalls++ },
+                fetchArtistTopTracks = { artist ->
+                    listOf(
+                        com.bestiapop.android.data.model.OnlineCatalogTrack(
+                            identity = TrackIdentity(title = "Top Hit", artist = artist),
+                            id = "top-1",
+                            provider = "Deezer",
+                        ),
+                    )
+                },
+            )
+
+        coordinator.executeForArtist(SubmenuSwipeAction.START_RADIO, "Justice")
+
+        assertEquals(1, playedItems?.size)
+        assertEquals("Top Hit", playedItems?.first()?.title)
+        assertEquals(1, radioStreamCalls)
+    }
+
+    @Test
+    fun executeForAlbum_filtersLocalSongsByArtistWhenHomonymousAlbumsExist() {
+        var enqueuedItems: List<PlayableItem>? = null
+        val songA = Song(id = 1L, uriString = "file:///a.mp3", title = "Hit A", artist = "Artist A", album = "Greatest Hits")
+        val songB = Song(id = 2L, uriString = "file:///b.mp3", title = "Hit B", artist = "Artist B", album = "Greatest Hits")
+        val coordinator =
+            createCoordinator(
+                getLibrarySongs = { listOf(songA, songB) },
+                addPlayableBatch = { enqueuedItems = it },
+            )
+
+        coordinator.executeForAlbum(SubmenuSwipeAction.ENQUEUE_ALL, "Greatest Hits", artistName = "Artist A")
+
+        assertEquals(listOf("Hit A"), enqueuedItems?.map { it.title })
     }
 }

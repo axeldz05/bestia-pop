@@ -2866,6 +2866,84 @@ class PlaybackRuntimeContinuityTest {
             }
         }
 
+    @Test
+    fun skipToQueueIndex_whileShuffledWithoutController_preservesQueueOrderAndPreShuffleOrder() =
+        runBlocking {
+            val fixture = fixture(attachController = false)
+            try {
+                val items = (1L..6L).map { PlayableItem.Local(song(it, "Track $it")) }
+                fixture.runtime.playPlayableCollection(items, startIndex = 0, startShuffled = true)
+                val shuffledTitles =
+                    fixture.runtime.queue.value
+                        .map { it.title }
+                assertTrue(fixture.runtime.isShuffle.value)
+
+                fixture.runtime.skipToQueueIndex(3)
+
+                assertEquals(
+                    shuffledTitles,
+                    fixture.runtime.queue.value
+                        .map { it.title },
+                )
+                assertEquals(
+                    shuffledTitles[3],
+                    fixture.runtime.currentItem.value
+                        ?.title,
+                )
+
+                fixture.runtime.toggleShuffle()
+                assertEquals(
+                    (1..6).map { "Track $it" },
+                    fixture.runtime.queue.value
+                        .map { it.title },
+                )
+            } finally {
+                fixture.close()
+            }
+        }
+
+    @Test
+    fun upgradeMatchingRemoteQueueEntries_doesNotPolluteHomonymousAlbumOfAnotherArtist() =
+        runBlocking {
+            val fixture = fixture(attachController = true)
+            try {
+                val remoteA =
+                    PlayableItem.remoteFrom(
+                        identity = TrackIdentity(title = "Track A", artist = "Artist A", album = "Greatest Hits"),
+                        youtubeQueryOrId = "Artist A Track A",
+                    )
+                val remoteB =
+                    PlayableItem.remoteFrom(
+                        identity =
+                            TrackIdentity(
+                                title = "Track B",
+                                artist = "Artist B",
+                                album = "Greatest Hits",
+                                artworkUri = "https://i.ytimg.com/vi/artistb/hqdefault.jpg",
+                            ),
+                        youtubeQueryOrId = "Artist B Track B",
+                    )
+                fixture.runtime.playPlayableCollection(listOf(remoteA, remoteB), startIndex = 0)
+
+                val downloadedA =
+                    Song(
+                        id = 50L,
+                        uriString = "/music/a.m4a",
+                        title = "Track A",
+                        artist = "Artist A",
+                        album = "Greatest Hits",
+                        artworkUri = "file:///covers/artist_a.jpg",
+                    )
+                fixture.runtime.upgradeMatchingRemoteQueueEntries(downloadedA)
+
+                val updatedQueue = fixture.runtime.queue.value
+                assertEquals("file:///covers/artist_a.jpg", updatedQueue[0].artworkUri)
+                assertEquals("https://i.ytimg.com/vi/artistb/hqdefault.jpg", updatedQueue[1].artworkUri)
+            } finally {
+                fixture.close()
+            }
+        }
+
     private fun fixture(
         streamAccess: PlaybackRuntimeStreamAccess = FakeStreamAccess(),
         persistence: PlaybackRuntimePersistence = FakePersistence(),

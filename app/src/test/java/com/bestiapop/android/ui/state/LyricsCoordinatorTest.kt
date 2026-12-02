@@ -316,4 +316,47 @@ class LyricsCoordinatorTest {
                 testScope.cancel()
             }
         }
+
+    @Test
+    fun ensureLyrics_transientNetworkError_allowsRetryWithoutForce() =
+        runTest {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            val storage = TemporaryPreferencesDataStore(context, "lyrics-test-network-retry")
+            val prefs = LyricsPreferencesRepository(storage.dataStore)
+            var nextResult: com.bestiapop.android.domain.repository.LyricsLookupResult =
+                com.bestiapop.android.domain.repository.LyricsLookupResult.NetworkError
+            val repo =
+                object : FakeMusicRepository() {
+                    var updatedLyrics: String? = null
+
+                    override suspend fun fetchSongLyricsResult(song: Song) = nextResult
+
+                    override suspend fun updateSongLyrics(
+                        songId: Long,
+                        lyrics: String?,
+                    ) {
+                        updatedLyrics = lyrics
+                    }
+                }
+            val coordinator =
+                LyricsCoordinator(
+                    scope = CoroutineScope(Dispatchers.Unconfined),
+                    repository = repo,
+                    lyricsPreferences = prefs,
+                    updateCurrentSongLyrics = { _, _ -> },
+                    updateCurrentItemLyrics = {},
+                    isOnline = { true },
+                )
+
+            val song = testSong(404L)
+            coordinator.ensureLyrics(song, force = false)
+            assertNull(repo.updatedLyrics)
+            assertEquals("Error al buscar letra", coordinator.fetchError.value)
+
+            nextResult =
+                com.bestiapop.android.domain.repository.LyricsLookupResult
+                    .Found("Recovered after error")
+            coordinator.ensureLyrics(song, force = false)
+            assertEquals("Recovered after error", repo.updatedLyrics)
+        }
 }

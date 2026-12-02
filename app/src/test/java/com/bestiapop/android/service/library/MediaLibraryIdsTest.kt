@@ -14,6 +14,11 @@ class MediaLibraryIdsTest {
             MediaLibraryTarget.Album("Canción/Álbum: 2026"),
             MediaLibraryIds.parse(albumId),
         )
+        val artistAlbumId = MediaLibraryIds.album("Greatest Hits", "Artist A")
+        assertEquals(
+            MediaLibraryTarget.Album("Greatest Hits", "Artist A"),
+            MediaLibraryIds.parse(artistAlbumId),
+        )
         assertEquals(
             MediaLibraryTarget.Artist("Björk & compañía"),
             MediaLibraryIds.parse(artistId),

@@ -152,13 +152,28 @@ internal class PlaybackQueueCoordinator(
     fun updateAlbumArtworkInQueue(
         albumKey: String,
         artworkUri: String?,
+        artistKey: String? = null,
     ) {
-        fun matchesAlbum(itemAlbum: String): Boolean =
-            itemAlbum.equals(albumKey, ignoreCase = true) ||
-                com.bestiapop.android.domain.util
-                    .albumIdentityKey(itemAlbum) ==
-                com.bestiapop.android.domain.util
-                    .albumIdentityKey(albumKey)
+        val expectedArtist =
+            artistKey
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !IdentifyRanking.isPlaceholderArtist(it) }
+
+        fun matchesAlbum(
+            itemAlbum: String,
+            itemArtist: String,
+        ): Boolean {
+            val albumMatched =
+                itemAlbum.equals(albumKey, ignoreCase = true) ||
+                    com.bestiapop.android.domain.util
+                        .albumIdentityKey(itemAlbum) ==
+                    com.bestiapop.android.domain.util
+                        .albumIdentityKey(albumKey)
+            if (!albumMatched) return false
+            if (expectedArtist == null) return true
+            return com.bestiapop.android.domain.util
+                .artistsCompatible(itemArtist, expectedArtist)
+        }
 
         fun shouldAdoptArtwork(existingArt: String?): Boolean =
             existingArt.isNullOrBlank() ||
@@ -169,7 +184,7 @@ internal class PlaybackQueueCoordinator(
         if (current != null) {
             when (current) {
                 is PlayableItem.Local -> {
-                    if (matchesAlbum(current.song.album) && shouldAdoptArtwork(current.artworkUri)) {
+                    if (matchesAlbum(current.song.album, current.song.artist) && shouldAdoptArtwork(current.artworkUri)) {
                         onSetCurrentItem(
                             current.copy(resolvedArtworkUri = artworkUri),
                             false,
@@ -179,7 +194,7 @@ internal class PlaybackQueueCoordinator(
                 }
 
                 is PlayableItem.Remote -> {
-                    if (matchesAlbum(current.identity.album) && shouldAdoptArtwork(current.artworkUri)) {
+                    if (matchesAlbum(current.identity.album, current.identity.artist) && shouldAdoptArtwork(current.artworkUri)) {
                         onSetCurrentItem(
                             current.copy(identity = current.identity.copy(artworkUri = artworkUri)),
                             false,
@@ -195,7 +210,7 @@ internal class PlaybackQueueCoordinator(
             q.map { item ->
                 when (item) {
                     is PlayableItem.Local -> {
-                        if (matchesAlbum(item.song.album) && shouldAdoptArtwork(item.artworkUri)) {
+                        if (matchesAlbum(item.song.album, item.song.artist) && shouldAdoptArtwork(item.artworkUri)) {
                             changed = true
                             item.copy(resolvedArtworkUri = artworkUri)
                         } else {
@@ -204,7 +219,7 @@ internal class PlaybackQueueCoordinator(
                     }
 
                     is PlayableItem.Remote -> {
-                        if (matchesAlbum(item.identity.album) && shouldAdoptArtwork(item.artworkUri)) {
+                        if (matchesAlbum(item.identity.album, item.identity.artist) && shouldAdoptArtwork(item.artworkUri)) {
                             changed = true
                             item.copy(identity = item.identity.copy(artworkUri = artworkUri))
                         } else {
@@ -265,7 +280,7 @@ internal class PlaybackQueueCoordinator(
             }
         }
         if (isLocalArtworkUri(song.artworkUri) && !IdentifyRanking.isGenericAlbum(song.album)) {
-            updateAlbumArtworkInQueue(song.album, song.artworkUri)
+            updateAlbumArtworkInQueue(song.album, song.artworkUri, song.artist)
         }
     }
 

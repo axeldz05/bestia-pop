@@ -1234,6 +1234,7 @@ class WebServerService : Service() {
                                 pinInput.value = '';
                                 pinSection.style.display = 'none';
                                 uploadWorkspace.style.display = 'block';
+                                triggerParallelUploads();
                             } else {
                                 pinError.innerText = data.message || 'PIN incorrecto';
                             }
@@ -1477,11 +1478,10 @@ class WebServerService : Service() {
                                     updateItemUI(item, 'success', 100, '✅ Completado');
                                 }
                             } else if (xhr.status === 401 || xhr.status === 403) {
-                                item.status = 'error';
-                                item.message = 'Sesión expirada';
-                                errorCount++;
-                                updateItemUI(item, 'error', 100, '🔒 Sesión expirada');
-                                requireReauth();
+                                item.status = 'pending';
+                                item.progress = 0;
+                                updateItemUI(item, 'pending', 0, '🔒 Requiere PIN');
+                                requireReauth('Sesión expirada. Ingresá el PIN para continuar la subida.');
                                 updateSummaryUI();
                                 return;
                             } else {

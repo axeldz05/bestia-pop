@@ -26,6 +26,16 @@ import kotlinx.coroutines.flow.first
 /** Scan/import progress: done, total, current file label. */
 typealias LibraryScanProgress = (done: Int, total: Int, fileName: String) -> Unit
 
+sealed interface LyricsLookupResult {
+    data class Found(
+        val lyrics: String,
+    ) : LyricsLookupResult
+
+    data object NotFound : LyricsLookupResult
+
+    data object NetworkError : LyricsLookupResult
+}
+
 data class PendingDeviceDeleteConfirmation(
     val songs: List<Song>,
     val intentSender: IntentSender,
@@ -205,6 +215,14 @@ interface IMusicRepository {
 
     /** Online lyrics lookup; does not persist. Null if none found. */
     suspend fun fetchSongLyrics(song: Song): String?
+
+    /** Online lyrics lookup distinguishing missing lyrics from transient network errors. */
+    suspend fun fetchSongLyricsResult(song: Song): LyricsLookupResult =
+        fetchSongLyrics(song)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            ?.let(LyricsLookupResult::Found)
+            ?: LyricsLookupResult.NotFound
 
     /** Persist album-level override only (does not rewrite songs). */
     suspend fun upsertAlbumOverride(override: AlbumOverride)

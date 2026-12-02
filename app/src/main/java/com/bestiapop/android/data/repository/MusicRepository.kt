@@ -584,7 +584,15 @@ class MusicRepository private constructor(
         withContext(Dispatchers.IO) {
             val toDelete = mutableListOf<Song>()
             val corrupted = musicDao.getSongsWithNonPositiveDuration()
-            val initialCorrupt = corrupted.filterNot { it.isRemote || hasUsableIdentity(it.artist, it.title) }
+            val initialCorrupt =
+                corrupted.filter { song ->
+                    !song.isRemote &&
+                        !hasUsableIdentity(song.artist, song.title) &&
+                        (
+                            audioStore.hasPhysicalFile(song.uriString, song.folderPath) ||
+                                audioStore.canConfirmFileMissing(song.uriString, song.folderPath)
+                        )
+                }
             if (initialCorrupt.isNotEmpty()) {
                 deleteSongRows(initialCorrupt)
                 onBatchPruned(initialCorrupt)
@@ -831,6 +839,9 @@ class MusicRepository private constructor(
     ): Boolean = songEnhancementOperator.saveCompanionLrc(song, lyrics)
 
     override suspend fun fetchSongLyrics(song: Song): String? = songEnhancementOperator.fetchSongLyrics(song)
+
+    override suspend fun fetchSongLyricsResult(song: Song): com.bestiapop.android.domain.repository.LyricsLookupResult =
+        songEnhancementOperator.fetchSongLyricsResult(song)
 
     // Metadata enhancement
     override suspend fun enhanceSongMetadataAndLyrics(song: Song) = songEnhancementOperator.enhanceSongMetadataAndLyrics(song)

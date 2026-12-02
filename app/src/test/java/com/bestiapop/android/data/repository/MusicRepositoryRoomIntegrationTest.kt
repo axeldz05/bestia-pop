@@ -1259,6 +1259,62 @@ class MusicRepositoryRoomIntegrationTest {
             assertTrue(repo.getPlaylistPendingTracks(playlistId).isEmpty())
             assertEquals(listOf(songId), repo.getPlaylistSongsOrdered(playlistId).map { it.id })
         }
+
+    @Test
+    fun updateAlbumMetadataPropagateToSongs_andMergeAlbumInto_syncNormalizedRelations() =
+        runTest {
+            val s1 = database.musicDao.insertSong(song("a.mp3", "A", artist = "OldAct", album = "SrcAlbum"))
+            val s2 = database.musicDao.insertSong(song("b.mp3", "B", artist = "TargetAct", album = "DstAlbum"))
+            val repo = repository()
+
+            repo.updateAlbumMetadataPropagateToSongs(
+                AlbumOverride(
+                    albumKey = "SrcAlbum",
+                    displayName = "SrcAlbum",
+                    artist = "UpdatedAct",
+                    genre = "Synthwave",
+                    year = 2024,
+                    artworkUri = null,
+                ),
+            )
+            assertEquals(listOf(s1), database.musicDao.getSongsForArtistNormalized("updatedact").map { it.id })
+
+            repo.mergeAlbumInto("SrcAlbum", "DstAlbum")
+            val targetSongs =
+                database.musicDao
+                    .getSongsForArtistNormalized("targetact")
+                    .map { it.id }
+                    .toSet()
+            assertEquals(setOf(s1, s2), targetSongs)
+        }
+
+    @Test
+    fun removePlaylistPendingTrack_matchesUnicodeDiacritics_andReorderSkipsPendingPositions() =
+        runTest {
+            val s1 = database.musicDao.insertSong(song("p1.mp3", "Local 1"))
+            val s2 = database.musicDao.insertSong(song("p2.mp3", "Local 2"))
+            val repo = repository()
+            val playlistId = repo.createPlaylist("Unicode Mix")!!
+
+            repo.addSongToPlaylist(playlistId, s1)
+            repo.addSongToPlaylist(playlistId, s2)
+            repo.addPlaylistPendingTracks(
+                listOf(
+                    PlaylistPendingTrack(
+                        identity = TrackIdentity(title = "Canción Única", artist = "Café Tacvba"),
+                        playlistId = playlistId,
+                        position = 1,
+                    ),
+                ),
+            )
+
+            repo.reorderPlaylistSongs(playlistId, listOf(s2, s1))
+            val localPos1 = database.musicDao.getMaxPositionInPlaylist(playlistId)
+            assertEquals(2, localPos1)
+
+            repo.removePlaylistPendingTrack(playlistId, "Cafe Tacvba", "Cancion Unica")
+            assertTrue(repo.getPlaylistPendingTracks(playlistId).isEmpty())
+        }
 }
 
 internal class EphemeralCoverContentProvider : ContentProvider() {

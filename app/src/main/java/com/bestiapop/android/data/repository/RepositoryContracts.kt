@@ -185,6 +185,16 @@ internal interface RepositoryMetadataSource {
         title: String,
     ): String?
 
+    suspend fun fetchLyricsResult(
+        artist: String,
+        title: String,
+    ): com.bestiapop.android.domain.repository.LyricsLookupResult =
+        fetchLyrics(artist, title)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            ?.let(com.bestiapop.android.domain.repository.LyricsLookupResult::Found)
+            ?: com.bestiapop.android.domain.repository.LyricsLookupResult.NotFound
+
     suspend fun fetchTrackDurationMs(
         artist: String,
         title: String,
@@ -245,6 +255,11 @@ internal object ProductionRepositoryMetadataSource : RepositoryMetadataSource {
         artist: String,
         title: String,
     ): String? = MetadataFetcher.fetchLyrics(artist, title)
+
+    override suspend fun fetchLyricsResult(
+        artist: String,
+        title: String,
+    ): com.bestiapop.android.domain.repository.LyricsLookupResult = MetadataFetcher.fetchLyricsResult(artist, title)
 
     override suspend fun fetchTrackDurationMs(
         artist: String,
@@ -704,4 +719,33 @@ internal suspend fun insertOrUpdateSongByUri(
     syncSongsRelations(database, musicDao, listOf(updated))
     identityCache.remember(updated)
     return existing.id
+}
+
+internal suspend fun remapPlaylistsAndDeleteSong(
+    musicDao: com.bestiapop.android.data.db.MusicDao,
+    dropId: Long,
+    keepId: Long,
+    mergePlayStats: Boolean = false,
+) {
+    if (dropId == keepId) return
+    val keepPlaylists = musicDao.getPlaylistIdsForSong(keepId)
+    if (keepPlaylists.isNotEmpty()) {
+        musicDao.deleteSongFromPlaylists(dropId, keepPlaylists)
+    }
+    musicDao.remapPlaylistSongId(dropId, keepId)
+    if (mergePlayStats) {
+        val dropStat = musicDao.getSongPlayStat(dropId)
+        if (dropStat != null && (dropStat.playCount > 0 || dropStat.lastPlayedAt > 0L)) {
+            val keepStat = musicDao.getSongPlayStat(keepId)
+            musicDao.upsertSongPlayStat(
+                com.bestiapop.android.data.model.SongPlayStat(
+                    songId = keepId,
+                    lastPlayedAt = maxOf(keepStat?.lastPlayedAt ?: 0L, dropStat.lastPlayedAt),
+                    playCount = (keepStat?.playCount ?: 0) + dropStat.playCount,
+                ),
+            )
+        }
+    }
+    musicDao.deletePlayStatsForSongs(listOf(dropId))
+    musicDao.deleteSong(dropId)
 }

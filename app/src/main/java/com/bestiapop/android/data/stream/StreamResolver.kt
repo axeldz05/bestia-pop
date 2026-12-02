@@ -93,7 +93,11 @@ class StreamResolver internal constructor(
         return withKeyLock(qKey) {
             if (!forceRefresh && excludedClients.isEmpty()) {
                 cachedStream(qKey, query, ttlMs)?.let {
-                    if (it.clientName !in excludedClients && !YouTubeExtractor.isClientOnCooldown(it.clientName)) {
+                    val cooldownKey = it.clientProfileKey.ifBlank { it.clientName }
+                    if (it.clientName !in excludedClients &&
+                        cooldownKey !in excludedClients &&
+                        !YouTubeExtractor.isClientOnCooldown(cooldownKey)
+                    ) {
                         return@withKeyLock Result.success(it)
                     }
                 }
@@ -354,7 +358,7 @@ class StreamResolver internal constructor(
             videoId = videoId,
             resolvedAtEpochMs = clockMs(),
             artworkUri = identity.artworkUri?.takeIf { it.isNotBlank() } ?: YouTubeExtractor.videoThumbnailUrl(videoId),
-            clientName = clientName,
+            clientName = clientProfileKey.ifBlank { clientName },
         )
 
     private fun ResolvedStream.toStreamResultStub() =
@@ -364,6 +368,7 @@ class StreamResolver internal constructor(
             audioUrl = audioUrl,
             userAgent = userAgent,
             clientName = clientName ?: "VISIONOS",
+            clientProfileKey = clientName.orEmpty(),
         )
 
     companion object {

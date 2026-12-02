@@ -585,6 +585,124 @@ class ProcessDownloadRuntimeTest {
             }
         }
 
+    @Test
+    fun meteredBlock_abortsBeforeAcquiringExecutionLease() =
+        runBlocking {
+            val leaseAcquired = AtomicInteger(0)
+            val fixture =
+                fixture(
+                    isMetered = true,
+                    allowMetered = false,
+                    acquireExecutionLease = {
+                        leaseAcquired.incrementAndGet()
+                        AutoCloseable {}
+                    },
+                    download = { _, _, _ -> error("must not download on blocked metered network") },
+                )
+            try {
+                fixture.coordinator.awaitHydrated()
+                val res =
+                    fixture.runtime
+                        .submit(request("m1").copy(source = ActiveDownloadSource.SAVE_WHILE_LISTENING))
+                        .await()
+                assertTrue(res.isFailure)
+                assertEquals(0, leaseAcquired.get())
+                assertEquals(
+                    DownloadMessages.blockedOnMetered,
+                    fixture.coordinator.downloads.value
+                        .single()
+                        .errorMessage,
+                )
+            } finally {
+                fixture.close()
+            }
+        }
+
+    @Test
+    fun batchSaveAsPolicy_doesNotRenameNonConflictingTracks_andRespectsUncheckedBatchToggle() =
+        runBlocking {
+            val existingA = song(track("dup-a"), 101L)
+            val recordedTitles = mutableListOf<String>()
+            val fixture =
+                fixture(
+                    findSong = { _, title -> if (title == "Song dup-a") existingA else null },
+                    download = { track, policy, _ ->
+                        val effectiveTitle =
+                            (policy as? com.bestiapop.android.data.model.DownloadConflictPolicy.SaveAs)?.newTitle ?: track.title
+                        recordedTitles.add(effectiveTitle)
+                        Result.success(song(track, 200L + recordedTitles.size).copy(title = effectiveTitle))
+                    },
+                )
+            try {
+                fixture.coordinator.awaitHydrated()
+                // Simulate initial conflict on dup-a
+                val reqA = request("dup-a").copy(source = ActiveDownloadSource.BATCH, batchId = "b1")
+                assertTrue(
+                    fixture.runtime
+                        .submit(reqA)
+                        .await()
+                        .isFailure,
+                )
+                // User checks applyToRemainingBatch = true with SaveAs
+                fixture.runtime.resolveConflictSaveAs("Song dup-a (2)", applyToRemainingBatch = true)
+                // Wait for dup-a to finish
+                withTimeout(5000) {
+                    while (fixture.coordinator.downloads.value
+                            .firstOrNull { it.id == "dup-a" }
+                            ?.state != CandidateDownloadState.SUCCESS
+                    ) {
+                        kotlinx.coroutines.delay(10)
+                    }
+                }
+                // Next track in same batch has NO conflict in library: must keep original title
+                val reqB = request("clean-b").copy(source = ActiveDownloadSource.BATCH, batchId = "b1")
+                val resB = fixture.runtime.submit(reqB).await()
+                assertTrue(resB.isSuccess)
+                assertEquals(listOf("Song dup-a (2)", "Song clean-b"), recordedTitles)
+            } finally {
+                fixture.close()
+            }
+        }
+
+    @Test
+    fun retryCommittedInterruptedRow_preservesResultSongIdAcrossCancelAndJoin() =
+        runBlocking {
+            val renamedSaved =
+                Song(
+                    id = 99L,
+                    uriString = "/music/renamed.m4a",
+                    title = "Different Title",
+                    artist = "Different Artist",
+                    album = "Album",
+                )
+            val downloadExecuted = AtomicInteger(0)
+            val fixture =
+                fixture(
+                    initial =
+                        listOf(
+                            row("r2", CandidateDownloadState.ERROR, interrupted = true).copy(
+                                storageCommitted = true,
+                                resultSongId = 99L,
+                            ),
+                        ),
+                    findSong = { _, _ -> null },
+                    findSongById = { id -> if (id == 99L) renamedSaved else null },
+                    download = { _, _, _ ->
+                        downloadExecuted.incrementAndGet()
+                        error("Should reconcile by preserved committedSongId")
+                    },
+                )
+            try {
+                fixture.coordinator.awaitHydrated()
+                val res = fixture.runtime.retry("r2")!!.await()
+                assertTrue(res.isSuccess)
+                assertEquals(renamedSaved.id, res.getOrNull()?.id)
+                assertEquals(0, downloadExecuted.get())
+            } finally {
+                fixture.close()
+            }
+        }
+
     private fun fixture(
         initial: List<ActiveDownload> = emptyList(),
         isMetered: Boolean = false,

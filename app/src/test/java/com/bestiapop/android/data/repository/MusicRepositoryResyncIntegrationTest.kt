@@ -18,6 +18,8 @@ import com.bestiapop.android.testutil.RoomTestDatabaseRule
 import com.bestiapop.android.testutil.TemporaryMusicFiles
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.experimental.categories.Category
@@ -377,6 +379,121 @@ class MusicRepositoryResyncIntegrationTest {
                 assertEquals(relinkFile.absolutePath, migrated.folderPath)
                 val playlistSongs = database.musicDao.getPlaylistSongsOrdered(playlistId)
                 assertEquals(listOf(staleSongId), playlistSongs.map { it.id })
+            } finally {
+                RelinkMediaStoreProvider.entries = emptyList()
+                controller.shutdown()
+            }
+        }
+
+    @Test
+    fun pruneUnplayableCorruptSongs_preservesUnmountedZeroDurationPlaceholderSong() =
+        runTest {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_AUDIO)
+            val unmountedStore =
+                AndroidRepositoryFileStore(
+                    MusicFileStore(
+                        context = app,
+                        pathVolumeMounted = { false },
+                        safVolumeMounted = { _, _ -> false },
+                    ),
+                )
+            val repository =
+                MusicRepository(
+                    context = app,
+                    database = database.database,
+                    audioStore = unmountedStore,
+                    metadataSource = NoNetworkRepositoryMetadata,
+                    downloadRetryDelay = {},
+                )
+            database.musicDao.insertSong(
+                Song(
+                    title = "01",
+                    artist = "Unknown Artist",
+                    album = "Album",
+                    genre = "Music",
+                    durationMs = 0L,
+                    uriString = "/storage/ABCD-1234/Music/01.mp3",
+                    folderPath = "/storage/ABCD-1234/Music",
+                    dateAdded = 1000L,
+                ),
+            )
+
+            val pruned = repository.pruneUnplayableCorruptSongs(throttleDelayMs = 0L)
+
+            assertTrue(pruned.isEmpty())
+            assertEquals(1, database.musicDao.getAllSongs().size)
+        }
+
+    @Test
+    fun migrateStorageAndSdUris_mergesTargetUriCollisionsAndRequiresPermissionForMediaStore() =
+        runTest {
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            Shadows.shadowOf(app).denyPermissions(Manifest.permission.READ_MEDIA_AUDIO)
+            val relinkFile = files.create("sd_collide.mp3", byteArrayOf(1, 2, 3, 4))
+            val expectedUri =
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                    .buildUpon()
+                    .appendPath("1002")
+                    .build()
+                    .toString()
+            RelinkMediaStoreProvider.entries = listOf(1002L to relinkFile.absolutePath)
+            val controller =
+                Robolectric
+                    .buildContentProvider(RelinkMediaStoreProvider::class.java)
+                    .create(MediaStore.AUTHORITY)
+            try {
+                val repository =
+                    MusicRepository(
+                        context = app,
+                        database = database.database,
+                        audioStore = TemporaryRepositoryFileStore(files.root),
+                        metadataSource = NoNetworkRepositoryMetadata,
+                        downloadRetryDelay = {},
+                    )
+                val staleId =
+                    database.musicDao.insertSong(
+                        Song(
+                            title = "Relinked Track",
+                            artist = "Artist",
+                            album = "Album",
+                            genre = "Rock",
+                            durationMs = 0L,
+                            uriString = "content://media/external/audio/media/888",
+                            folderPath = relinkFile.absolutePath,
+                            dateAdded = 1000L,
+                        ),
+                    )
+                database.musicDao.insertSong(
+                    Song(
+                        title = "Relinked Track",
+                        artist = "Artist",
+                        album = "Album",
+                        genre = "Rock",
+                        durationMs = 180_000L,
+                        uriString = expectedUri,
+                        folderPath = "",
+                        dateAdded = 1000L,
+                    ),
+                )
+                val playlistId =
+                    database.musicDao.insertPlaylist(
+                        PlaylistEntity(name = "Collision Playlist", createdAt = 1000L),
+                    )
+                database.musicDao.addSongsToPlaylist(
+                    listOf(PlaylistSongCrossRef(playlistId = playlistId, songId = staleId, position = 0)),
+                )
+
+                assertFalse(repository.migrateStorageAndSdUris())
+
+                Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_MEDIA_AUDIO)
+                assertTrue(repository.migrateStorageAndSdUris())
+
+                val allSongs = database.musicDao.getAllSongs()
+                assertEquals(1, allSongs.size)
+                assertEquals(expectedUri, allSongs.single().uriString)
+                assertEquals(180_000L, allSongs.single().durationMs)
+                assertEquals(listOf(allSongs.single().id), database.musicDao.getPlaylistSongsOrdered(playlistId).map { it.id })
             } finally {
                 RelinkMediaStoreProvider.entries = emptyList()
                 controller.shutdown()

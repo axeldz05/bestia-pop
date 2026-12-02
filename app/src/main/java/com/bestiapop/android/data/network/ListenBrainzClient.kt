@@ -73,6 +73,7 @@ sealed class SubmitListensResult {
         val isNetworkError: Boolean = false,
         val rateLimitRemaining: Int? = null,
         val rateLimitResetInSec: Int? = null,
+        val httpStatusCode: Int? = null,
     ) : SubmitListensResult()
 }
 
@@ -239,6 +240,7 @@ object ListenBrainzClient {
                                 message = message,
                                 rateLimitRemaining = remaining,
                                 rateLimitResetInSec = resetIn,
+                                httpStatusCode = response.code,
                             )
                         }
                     }

@@ -37,6 +37,21 @@ internal object PcmSampleHelper {
             else -> 0
         }
 
+    /**
+     * Returns the byte count of whole multi-channel PCM frames inside [size], leaving any
+     * trailing partial-frame bytes unconsumed in the input buffer for the next call.
+     */
+    fun alignedConsumableBytes(
+        size: Int,
+        encoding: Int,
+        channels: Int,
+    ): Int {
+        val sampleBytes = bytesPerSample(encoding)
+        if (sampleBytes <= 0) return size
+        val frameBytes = sampleBytes * channels.coerceAtLeast(1)
+        return (size / frameBytes) * frameBytes
+    }
+
     fun readNormalizedSample(
         buffer: ByteBuffer,
         offset: Int,

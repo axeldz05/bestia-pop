@@ -114,4 +114,61 @@ class UserAgentMediaSourceFactoryTest {
         factory.createMediaSource(remoteItem2)
         assertEquals(2, factory.remoteFactoryCount())
     }
+
+    @Test
+    fun boundGoogleVideoRequest_blocksRemoteHttpWhenOfflineModeEnabled() {
+        val prev = com.bestiapop.android.data.network.HttpClients.isOfflineMode
+        try {
+            com.bestiapop.android.data.network.HttpClients.isOfflineMode = { true }
+            val remoteSpec =
+                androidx.media3.datasource.DataSpec
+                    .Builder()
+                    .setUri("https://rr1---sn.googlevideo.com/videoplayback?clen=1000")
+                    .build()
+            val error =
+                org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+                    boundGoogleVideoRequest(remoteSpec)
+                }
+            assertEquals(com.bestiapop.android.data.model.OfflineMessages.blockedByUser, error.message)
+        } finally {
+            com.bestiapop.android.data.network.HttpClients.isOfflineMode = prev
+        }
+    }
+
+    @Test
+    fun dynamicMeteredLoadControl_adaptsBufferProfileWhenNetworkChanges() {
+        var metered = false
+        val loadControl = DynamicMeteredLoadControl(isMetered = { metered })
+        val timeline =
+            androidx.media3.exoplayer.source.SinglePeriodTimeline(
+                180_000_000L,
+                true,
+                false,
+                false,
+                null,
+                androidx.media3.common.MediaItem
+                    .fromUri("https://example.com/a.m4a"),
+            )
+        val periodId =
+            androidx.media3.exoplayer.source.MediaSource
+                .MediaPeriodId(timeline.getUidOfPeriod(0))
+        loadControl.onPrepared(androidx.media3.exoplayer.analytics.PlayerId.UNSET)
+        // At 12s buffered: unmetered (min 15s) starts/continues loading; metered (min 10s) does not.
+        val params12s =
+            androidx.media3.exoplayer.LoadControl.Parameters(
+                androidx.media3.exoplayer.analytics.PlayerId.UNSET,
+                timeline,
+                periodId,
+                0L,
+                12_000_000L,
+                1.0f,
+                true,
+                false,
+                androidx.media3.common.C.TIME_UNSET,
+                androidx.media3.common.C.TIME_UNSET,
+            )
+        org.junit.Assert.assertTrue(loadControl.shouldContinueLoading(params12s))
+        metered = true
+        org.junit.Assert.assertFalse(loadControl.shouldContinueLoading(params12s))
+    }
 }

@@ -9,15 +9,13 @@ package com.bestiapop.android.data.util
 object UploadNameSanitizer {
     private val ASCII_ONLY = Regex("[^a-zA-Z0-9._-]")
 
-    fun sanitize(rawName: String): String {
-        val base = fileNameOnly(rawName)
-        val sb = StringBuilder(base.length)
-        for (ch in base) {
-            if (isPathUnsafe(ch)) sb.append('_') else sb.append(ch)
-        }
-        val result = sb.toString().trim()
-        return if (result.isEmpty() || result.all { it == '.' }) "audio_${System.currentTimeMillis()}.mp3" else result
-    }
+    fun sanitize(rawName: String): String = sanitizeInternal(fileNameOnly(rawName), replaceWhitespace = false)
+
+    /**
+     * Sanitizes a single metadata-derived filename segment (e.g. `Artist_Title`), replacing `/`
+     * and `\` with `_` instead of stripping leading segments as directory paths.
+     */
+    fun sanitizeSegment(rawName: String): String = sanitizeInternal(rawName, replaceWhitespace = false)
 
     /** Pre-unicode sanitizer: non-ASCII letters became `_`. */
     fun asciiLegacy(rawName: String): String {
@@ -26,11 +24,15 @@ object UploadNameSanitizer {
     }
 
     /** Legacy sanitizer that converted spaces to underscores. */
-    fun underscoreSpacesLegacy(rawName: String): String {
-        val base = fileNameOnly(rawName)
-        val sb = StringBuilder(base.length)
-        for (ch in base) {
-            if (isPathUnsafe(ch) || ch.isWhitespace()) sb.append('_') else sb.append(ch)
+    fun underscoreSpacesLegacy(rawName: String): String = sanitizeInternal(fileNameOnly(rawName), replaceWhitespace = true)
+
+    private fun sanitizeInternal(
+        raw: String,
+        replaceWhitespace: Boolean,
+    ): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            if (isPathUnsafe(ch) || (replaceWhitespace && ch.isWhitespace())) sb.append('_') else sb.append(ch)
         }
         val result = sb.toString().trim()
         return if (result.isEmpty() || result.all { it == '.' }) "audio_${System.currentTimeMillis()}.mp3" else result

@@ -84,11 +84,16 @@ class LibraryProjectionState internal constructor(
             .distinctUntilChanged()
             .stateInUi(scope, emptyMap())
 
-    val catalogSongs: SharedFlow<List<Song>> =
+    private val filteredLibrarySongs: SharedFlow<List<Song>> =
         rawSongs
             .map { list -> list.filter { !it.isStreamHistory }.deduplicateLocalOverRemote() }
-            .distinctUntilChanged(::sameLibraryCatalog)
+            .distinctUntilChanged()
             .flowOn(projectionDispatcher)
+            .shareIn(scope, SharingStarted.WhileSubscribed(UI_STATE_STOP_TIMEOUT_MS), replay = 1)
+
+    val catalogSongs: SharedFlow<List<Song>> =
+        filteredLibrarySongs
+            .distinctUntilChanged(::sameLibraryCatalog)
             .shareIn(scope, SharingStarted.WhileSubscribed(UI_STATE_STOP_TIMEOUT_MS), replay = 1)
 
     private val catalogQuery: Flow<String> =
@@ -323,7 +328,7 @@ class LibraryProjectionState internal constructor(
 
     val recentSongs: StateFlow<List<Song>> =
         combine(
-            rawSongs,
+            filteredLibrarySongs,
             playStats,
             searchQuery,
             overlayOpen,
@@ -335,7 +340,7 @@ class LibraryProjectionState internal constructor(
 
     val unfilteredRecentSongs: StateFlow<List<Song>> =
         combine(
-            catalogSongs,
+            filteredLibrarySongs,
             playStats,
         ) { list, stats ->
             useCase.recentSongs(list, query = "", stats)

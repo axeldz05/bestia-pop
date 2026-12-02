@@ -286,6 +286,33 @@ class EqualizerAudioProcessorTest {
         assertEquals(1, input.remaining())
     }
 
+    @Test
+    fun partialMultiEncodingFrames_leaveRemainderUnconsumedAndKeepChannelAlignment() {
+        val processor =
+            EqualizerAudioProcessor().apply {
+                configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
+                isEnabled = true
+                updateBands(listOf(60, 250, 1000, 4000, 16000), listOf(3f, 0f, 0f, 0f, 0f))
+                flush(AudioProcessor.StreamMetadata.DEFAULT)
+            }
+        // 1 complete stereo float frame (8 bytes) + 1 trailing float sample (4 bytes, incomplete frame)
+        val input =
+            ByteBuffer
+                .allocateDirect(12)
+                .order(ByteOrder.nativeOrder())
+                .apply {
+                    putFloat(0.25f)
+                    putFloat(-0.25f)
+                    putFloat(0.50f)
+                    flip()
+                }
+
+        processor.queueInput(input)
+
+        assertEquals(8, processor.output.remaining())
+        assertEquals(4, input.remaining())
+    }
+
     private fun configuredProcessor(
         channels: Int,
         enabled: Boolean,

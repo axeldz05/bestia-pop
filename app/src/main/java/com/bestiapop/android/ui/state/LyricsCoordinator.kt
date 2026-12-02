@@ -224,8 +224,8 @@ class LyricsCoordinator(
 
         scope.launch {
             val res = LyricsTranslationService.fetchRomanization(lines)
-            romanizationCache[songId] = res?.lines ?: emptyList()
             if (res != null) {
+                romanizationCache[songId] = res.lines
                 _translationState.update { it.copy(romanizationVersion = it.romanizationVersion + 1) }
             }
         }
@@ -281,21 +281,27 @@ class LyricsCoordinator(
                         return@launch
                     }
 
-                    val onlineLyrics =
-                        repository.fetchSongLyrics(song)?.trim()?.takeIf {
-                            it.isNotBlank() && !it.equals("null", ignoreCase = true)
+                    when (val result = repository.fetchSongLyricsResult(song)) {
+                        is com.bestiapop.android.domain.repository.LyricsLookupResult.Found -> {
+                            lyricsLookupAttempted.add(song.id)
+                            val onlineLyrics = result.lyrics
+                            if (isRemoteStream) {
+                                updateCurrentItemLyrics(onlineLyrics)
+                            } else {
+                                repository.updateSongLyrics(song.id, onlineLyrics)
+                                updateCurrentSongLyrics(song.id, onlineLyrics)
+                                repository.saveCompanionLrc(song, onlineLyrics)
+                            }
                         }
-                    lyricsLookupAttempted.add(song.id)
-                    if (onlineLyrics != null) {
-                        if (isRemoteStream) {
-                            updateCurrentItemLyrics(onlineLyrics)
-                        } else {
-                            repository.updateSongLyrics(song.id, onlineLyrics)
-                            updateCurrentSongLyrics(song.id, onlineLyrics)
-                            repository.saveCompanionLrc(song, onlineLyrics)
+
+                        com.bestiapop.android.domain.repository.LyricsLookupResult.NotFound -> {
+                            lyricsLookupAttempted.add(song.id)
+                            _fetchError.value = "No se encontró letra"
                         }
-                    } else {
-                        _fetchError.value = "No se encontró letra"
+
+                        com.bestiapop.android.domain.repository.LyricsLookupResult.NetworkError -> {
+                            _fetchError.value = "Error al buscar letra"
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e

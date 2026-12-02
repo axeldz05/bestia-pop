@@ -631,6 +631,46 @@ class LibraryProjectionStateTest {
             collector.cancel()
         }
 
+    @Test
+    fun recentSongs_excludesStreamHistoryAndDeduplicatesLocalOverRemote() =
+        runTest {
+            val rawSongs = MutableStateFlow(emptyList<Song>())
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+            val state =
+                LibraryProjectionState(
+                    scope = backgroundScope,
+                    rawSongs = rawSongs,
+                    albumOverrides = MutableStateFlow(emptyList()),
+                    searchQuery = MutableStateFlow(""),
+                    sortOption = MutableStateFlow(SortOption.TITLE),
+                    sortDirection = MutableStateFlow(SortDirection.ASC),
+                    artistPhotos = MutableStateFlow(emptyMap()),
+                    useCase = GetLibrarySongsUseCase(),
+                    projectionDispatcher = dispatcher,
+                )
+            val collector =
+                backgroundScope.launch(dispatcher) {
+                    state.recentSongs.collect {}
+                }
+
+            val local = song(1, "Creep", "Radiohead", "Pablo Honey", "Rock").copy(lastPlayedAt = 20L)
+            val savedRemoteDup =
+                song(2, "Creep", "Radiohead", "Pablo Honey", "Rock").copy(
+                    uriString = "remote://catalog/creep",
+                    lastPlayedAt = 30L,
+                )
+            val streamHistory =
+                song(3, "Transient Stream", "Artist", "Single", "Pop").copy(
+                    uriString = "remote://stream/xyz",
+                    lastPlayedAt = 50L,
+                )
+            rawSongs.value = listOf(local, savedRemoteDup, streamHistory)
+            runCurrent()
+
+            assertEquals(listOf(1L), state.recentSongs.value.map(Song::id))
+            collector.cancel()
+        }
+
     private fun song(
         id: Long,
         title: String,

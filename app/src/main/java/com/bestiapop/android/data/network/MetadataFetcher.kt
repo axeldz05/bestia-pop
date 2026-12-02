@@ -13,6 +13,7 @@ import com.bestiapop.android.data.model.mergePreferring
 import com.bestiapop.android.data.model.toCatalogTrack
 import com.bestiapop.android.data.model.youtubeSearchQuery
 import com.bestiapop.android.data.util.encodeAlbumTrack
+import com.bestiapop.android.domain.repository.LyricsLookupResult
 import com.bestiapop.android.domain.util.IdentifyQueryVariants
 import com.bestiapop.android.domain.util.IdentifyRanking
 import com.bestiapop.android.domain.util.LyricCandidateMatcher
@@ -990,8 +991,14 @@ object MetadataFetcher {
     suspend fun fetchLyrics(
         artist: String,
         title: String,
-    ): String? =
+    ): String? = (fetchLyricsResult(artist, title) as? LyricsLookupResult.Found)?.lyrics
+
+    suspend fun fetchLyricsResult(
+        artist: String,
+        title: String,
+    ): LyricsLookupResult =
         withContext(Dispatchers.IO) {
+            var hadNetworkError = false
             try {
                 val cleanTitle = cleanString(title)
                 val cleanArtistName = cleanArtist(artist)
@@ -1023,6 +1030,8 @@ object MetadataFetcher {
                                 val syncedLyrics = json.optNullableLyrics("syncedLyrics")
                                 val plainLyrics = json.optNullableLyrics("plainLyrics")
                                 exactLyrics = syncedLyrics ?: plainLyrics
+                            } else if (response.code != 404) {
+                                hadNetworkError = true
                             }
                         }
                         if (!exactLyrics.isNullOrBlank()) break
@@ -1032,7 +1041,7 @@ object MetadataFetcher {
                 if (!exactLyrics.isNullOrBlank() &&
                     LyricCandidateMatcher.isValidExactMatch(exactLyrics!!, cleanTitle, cleanArtistName)
                 ) {
-                    return@withContext exactLyrics
+                    return@withContext LyricsLookupResult.Found(exactLyrics!!)
                 }
 
                 val titleVariants = IdentifyQueryVariants.expand(cleanTitle)
@@ -1087,6 +1096,8 @@ object MetadataFetcher {
                                     ),
                                 )
                             }
+                        } else if (response.code != 404) {
+                            hadNetworkError = true
                         }
                     }
                     val currentBest = LyricCandidateMatcher.selectBest(allCandidates, cleanTitle, cleanArtistName)
@@ -1100,21 +1111,24 @@ object MetadataFetcher {
                                 queryModifiers = LyricCandidateMatcher.extractModifierTags(cleanTitle),
                             )
                         if (score >= 150) {
-                            return@withContext currentBest.lyrics
+                            return@withContext LyricsLookupResult.Found(currentBest.lyrics)
                         }
                     }
                 }
 
                 val finalBest = LyricCandidateMatcher.selectBest(allCandidates, cleanTitle, cleanArtistName)
-                if (finalBest != null) return@withContext finalBest.lyrics
+                if (finalBest != null) return@withContext LyricsLookupResult.Found(finalBest.lyrics)
 
                 if (!exactLyrics.isNullOrBlank()) {
-                    return@withContext exactLyrics
+                    return@withContext LyricsLookupResult.Found(exactLyrics!!)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 e.printStackTrace()
+                hadNetworkError = true
             }
-            return@withContext null
+            return@withContext if (hadNetworkError) LyricsLookupResult.NetworkError else LyricsLookupResult.NotFound
         }
 
     private fun JSONObject.optNullableLyrics(name: String): String? {

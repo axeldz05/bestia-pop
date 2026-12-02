@@ -98,6 +98,21 @@ class UiNavigationCoordinator(
         if (sanitized == NAV_HOME) maybeRestoreDiscoverDetail()
     }
 
+    fun openHomeSearchResults() {
+        navIndexBeforeTransient = null
+        _selectedNavIndex.value = NAV_HOME
+        persistedNavIndex = NAV_HOME
+        onCloseDiscoverSessionUi()
+        updateNavigation {
+            it.copy(
+                selectedNavIndex = NAV_HOME,
+                libraryStack = LibraryBrowseStack.EMPTY,
+                playlistDetail = PlaylistDetailNav.None,
+            )
+        }
+        persistNavSnapshot()
+    }
+
     fun resetHomeSubNavigation() {
         onResetHomeExternal()
         onCloseDiscoverSessionUi()

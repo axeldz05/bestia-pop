@@ -33,6 +33,7 @@ class RadioEngine(
     private val listenBrainzRadio: ListenBrainzRadio? = null,
     private val cfRecommendationsRadio: CfRecommendationsRadio? = null,
     private val similarProviders: List<SimilarTracksProvider> = emptyList(),
+    private val seedsTimeoutMs: Long = SEEDS_TIMEOUT_MS,
 ) {
     suspend fun suggest(
         seed: PlayableItem,
@@ -149,31 +150,32 @@ class RadioEngine(
         // Bounded fan-out with a deadline: sequentially each seed can cost an mbid lookup, an lb-radio
         // call, CF and several Deezer/iTunes round trips, so 10 seeds left the preview spinner up for
         // minutes with nothing but OkHttp timeouts bounding the total.
-        val perSeed =
-            withTimeoutOrNull(SEEDS_TIMEOUT_MS) {
-                val gate = Semaphore(MAX_SEED_CONCURRENCY)
-                coroutineScope {
-                    validSeeds
-                        .map { seed ->
-                            async {
-                                gate.withPermit {
-                                    suggest(
-                                        seed = seed,
-                                        library = library,
-                                        mode = mode,
-                                        excludeKeys = baseExclude,
-                                        limit = limitPerSeed,
-                                        lbToken = lbToken,
-                                        lbAvailable = lbAvailable,
-                                        lbUsername = lbUsername,
-                                        networkAvailable = networkAvailable,
-                                        coPlaylistSongIds = coPlaylistSongIds,
-                                    )
-                                }
+        val completed = java.util.concurrent.ConcurrentLinkedQueue<RadioSuggestResult>()
+        withTimeoutOrNull(seedsTimeoutMs) {
+            val gate = Semaphore(MAX_SEED_CONCURRENCY)
+            coroutineScope {
+                validSeeds
+                    .map { seed ->
+                        async {
+                            gate.withPermit {
+                                suggest(
+                                    seed = seed,
+                                    library = library,
+                                    mode = mode,
+                                    excludeKeys = baseExclude,
+                                    limit = limitPerSeed,
+                                    lbToken = lbToken,
+                                    lbAvailable = lbAvailable,
+                                    lbUsername = lbUsername,
+                                    networkAvailable = networkAvailable,
+                                    coPlaylistSongIds = coPlaylistSongIds,
+                                ).also { completed.add(it) }
                             }
-                        }.awaitAll()
-                }
-            } ?: emptyList()
+                        }
+                    }.awaitAll()
+            }
+        }
+        val perSeed = completed.toList()
 
         val merged =
             roundRobinMerge(

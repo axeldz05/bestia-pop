@@ -452,8 +452,8 @@ fun MainScreen(
         downloadConflict?.let { conflict ->
             com.bestiapop.android.ui.components.DownloadConflictDialog(
                 conflict = conflict,
-                onOverwrite = { viewModel.resolveDownloadConflictOverwrite() },
-                onSaveAs = { title -> viewModel.resolveDownloadConflictSaveAs(title) },
+                onOverwrite = { applyAll -> viewModel.resolveDownloadConflictOverwrite(applyAll) },
+                onSaveAs = { title, applyAll -> viewModel.resolveDownloadConflictSaveAs(title, applyAll) },
                 onCancel = { viewModel.cancelDownloadConflict() },
             )
         }

@@ -8,8 +8,8 @@ import com.bestiapop.android.data.model.DownloadConflictPolicy
 import com.bestiapop.android.data.model.DownloadPhase
 import com.bestiapop.android.data.model.DuplicateSongException
 import com.bestiapop.android.data.model.OnlineCatalogTrack
+import com.bestiapop.android.data.model.ParsedLinkTarget
 import com.bestiapop.android.data.model.Song
-import com.bestiapop.android.data.model.SongPlayStat
 import com.bestiapop.android.data.model.TrackIdentity
 import com.bestiapop.android.data.model.firstArtworkUri
 import com.bestiapop.android.data.model.isLocalArtworkUri
@@ -19,6 +19,7 @@ import com.bestiapop.android.data.model.mergePreferring
 import com.bestiapop.android.data.model.withIdentity
 import com.bestiapop.android.data.model.youtubeSearchQuery
 import com.bestiapop.android.data.network.GoogleVideoRange
+import com.bestiapop.android.data.network.PlaylistUrlParser
 import com.bestiapop.android.data.network.YouTubeExtractor
 import com.bestiapop.android.data.network.YouTubeStreamResult
 import com.bestiapop.android.data.stream.BestiaPopMediaCache
@@ -46,6 +47,9 @@ import kotlin.coroutines.cancellation.CancellationException
 
 private const val MAX_DOWNLOAD_ATTEMPTS = 5
 private const val DOWNLOAD_RETRY_BACKOFF_MS = 750L
+private const val MIN_AUDIO_BYTES = 200_000L
+private const val DIRECT_CLIENT_NAME = "DIRECT"
+private const val DIRECT_USER_AGENT = "BestiaPop/1.0"
 
 internal class OnlineTrackDownloadOperator(
     private val context: Context,
@@ -133,7 +137,7 @@ internal class OnlineTrackDownloadOperator(
 
             val ext = audioExtensionForUrl(downloadUrl)
 
-            val sanitizedName = UploadNameSanitizer.sanitize(finalArtist + "_" + finalTitle)
+            val sanitizedName = UploadNameSanitizer.sanitizeSegment(finalArtist + "_" + finalTitle)
             val displayName = "$sanitizedName.$ext"
             val pendingWrite = audioStore.prepareWrite(displayName)
             val file = pendingWrite.stagingFile
@@ -153,15 +157,20 @@ internal class OnlineTrackDownloadOperator(
             var attempts = 0
             var downloadSuccess = false
             var lastResponseCode = 0
+            var last416TotalBytes: Long? = null
             var lastHttpError: String? = null
 
             val cachedPrefix =
-                BestiaPopMediaCache.copyCachedPrefixToFile(
-                    context = context,
-                    videoId = currentVideoId,
-                    destination = file,
-                    streamUrl = currentUrl,
-                )
+                if (currentClientName == DIRECT_CLIENT_NAME) {
+                    0L
+                } else {
+                    BestiaPopMediaCache.copyCachedPrefixToFile(
+                        context = context,
+                        videoId = currentVideoId,
+                        destination = file,
+                        streamUrl = currentUrl,
+                    )
+                }
             if (cachedPrefix > 0L) {
                 val parsedUrl = currentUrl.toHttpUrlOrNull()
                 val clen =
@@ -184,6 +193,7 @@ internal class OnlineTrackDownloadOperator(
             while (attempts < MAX_DOWNLOAD_ATTEMPTS && !downloadSuccess) {
                 attempts++
                 lastResponseCode = 0
+                last416TotalBytes = null
                 try {
                     var continueChunks = true
                     while (continueChunks) {
@@ -217,6 +227,10 @@ internal class OnlineTrackDownloadOperator(
                         downloadCallFactory.newCall(reqBuilder.build()).useCancellable { response ->
                             lastResponseCode = response.code
                             if (!response.isSuccessful) {
+                                if (response.code == 416) {
+                                    last416TotalBytes =
+                                        GoogleVideoRange.parseContentRangeTotal(response.header("Content-Range"))
+                                }
                                 lastHttpError =
                                     "HTTP ${response.code} (${response.message.ifBlank { "Error de servidor" }})"
                                 return@useCancellable
@@ -265,6 +279,7 @@ internal class OnlineTrackDownloadOperator(
                                     append = resuming,
                                     bufferSize = 65536,
                                     onChunk = { relPos, buf, len ->
+                                        if (currentClientName == DIRECT_CLIENT_NAME) return@copyTransferToFile
                                         if (cacheBufferCount == 0) {
                                             cacheBufferStartPos = baseBytes + relPos
                                         }
@@ -295,7 +310,7 @@ internal class OnlineTrackDownloadOperator(
                                 ) { copied ->
                                     downloadedBytes = baseBytes + copied
                                 }
-                                if (cacheBufferCount > 0) {
+                                if (cacheBufferCount > 0 && currentClientName != DIRECT_CLIENT_NAME) {
                                     BestiaPopMediaCache.writeChunkToCache(
                                         context = context,
                                         videoId = currentVideoId,
@@ -308,12 +323,11 @@ internal class OnlineTrackDownloadOperator(
                                     cacheBufferCount = 0
                                 }
                             }
-                            val minAudioBytes = 200_000L
                             downloadSuccess =
                                 if (expectedTotalBytes > 0L) {
                                     downloadedBytes >= expectedTotalBytes
                                 } else {
-                                    downloadedBytes >= minAudioBytes
+                                    downloadedBytes >= MIN_AUDIO_BYTES
                                 }
                             if (!downloadSuccess) {
                                 val targetStr = if (expectedTotalBytes > 0L) "/$expectedTotalBytes" else ""
@@ -337,12 +351,20 @@ internal class OnlineTrackDownloadOperator(
 
                 if (!downloadSuccess && attempts < MAX_DOWNLOAD_ATTEMPTS) {
                     if (lastResponseCode == 416) {
+                        val total416 = last416TotalBytes
+                        if (total416 != null && downloadedBytes >= total416 && total416 >= MIN_AUDIO_BYTES) {
+                            expectedTotalBytes = total416
+                            downloadSuccess = true
+                            continue
+                        }
                         downloadedBytes = 0L
                         expectedTotalBytes = -1L
                         if (file.exists()) {
                             file.delete()
                         }
-                    } else if (lastResponseCode == 403 || lastResponseCode == 410) {
+                    } else if ((lastResponseCode == 403 || lastResponseCode == 410) &&
+                        currentClientName != DIRECT_CLIENT_NAME
+                    ) {
                         val failedKey = currentClientProfileKey.ifBlank { currentClientName }
                         if (failedKey.isNotBlank()) {
                             failedClients += failedKey
@@ -366,6 +388,10 @@ internal class OnlineTrackDownloadOperator(
                                 file.delete()
                             }
                         }
+                    } else if (currentClientName == DIRECT_CLIENT_NAME &&
+                        lastResponseCode in listOf(401, 403, 404, 410)
+                    ) {
+                        break
                     }
                     try {
                         downloadRetryDelay(DOWNLOAD_RETRY_BACKOFF_MS * attempts)
@@ -379,8 +405,9 @@ internal class OnlineTrackDownloadOperator(
             if (!downloadSuccess) {
                 file.delete()
                 val errorDetails = if (!lastHttpError.isNullOrBlank()) " ($lastHttpError)" else ""
+                val sourceLabel = if (currentClientName == DIRECT_CLIENT_NAME) "audio" else "audio de YouTube"
                 throw IOException(
-                    "No se pudo descargar el archivo de audio de YouTube$errorDetails. Verifica tu conexión a internet o intenta con otra canción.",
+                    "No se pudo descargar el archivo de $sourceLabel$errorDetails. Verifica tu conexión a internet o intenta con otra canción.",
                 )
             }
 
@@ -511,7 +538,7 @@ internal class OnlineTrackDownloadOperator(
 
             val localArtwork = saveAlbumCoverImage?.invoke(finalArtwork) ?: finalArtwork
 
-            val finalSanitizedName = UploadNameSanitizer.sanitize(finalArtist + "_" + finalTitle)
+            val finalSanitizedName = UploadNameSanitizer.sanitizeSegment(finalArtist + "_" + finalTitle)
             val isMuxedVideo =
                 currentUrl.contains("video/mp4") ||
                     currentUrl.contains("mime=video%2Fmp4") ||
@@ -601,7 +628,19 @@ internal class OnlineTrackDownloadOperator(
                             lyrics = lyrics ?: overwriteTarget.lyrics,
                             folderPath = savedRef.folderPath,
                         )
-                musicDao.updateSong(updated)
+                database.withTransaction {
+                    val uriOwner = musicDao.getSongByUri(savedRef.uriString)
+                    if (uriOwner != null && uriOwner.id != overwriteTarget.id) {
+                        remapPlaylistsAndDeleteSong(
+                            musicDao = musicDao,
+                            dropId = uriOwner.id,
+                            keepId = overwriteTarget.id,
+                            mergePlayStats = true,
+                        )
+                    }
+                    musicDao.updateSong(updated)
+                }
+                syncSongsRelations(database, musicDao, listOf(updated))
                 identityCache.remember(updated)
                 if (oldRef != null && !refsReferToSameTarget(oldRef, savedRef)) {
                     audioStore.delete(oldRef)
@@ -653,28 +692,12 @@ internal class OnlineTrackDownloadOperator(
                     }
                 if (matchingRemote != null) {
                     database.withTransaction {
-                        val keepPlaylists = musicDao.getPlaylistIdsForSong(insertedId)
-                        if (keepPlaylists.isNotEmpty()) {
-                            musicDao.deleteSongFromPlaylists(matchingRemote.id, keepPlaylists)
-                        }
-                        musicDao.remapPlaylistSongId(matchingRemote.id, insertedId)
-                        val remoteStat = musicDao.getSongPlayStat(matchingRemote.id)
-                        if (remoteStat != null && (remoteStat.playCount > 0 || remoteStat.lastPlayedAt > 0L)) {
-                            val localStat = musicDao.getSongPlayStat(insertedId)
-                            val mergedCount = (localStat?.playCount ?: 0) + remoteStat.playCount
-                            val mergedLastPlayed = maxOf(localStat?.lastPlayedAt ?: 0L, remoteStat.lastPlayedAt)
-                            musicDao.upsertSongPlayStat(
-                                SongPlayStat(
-                                    songId = insertedId,
-                                    lastPlayedAt = mergedLastPlayed,
-                                    playCount = mergedCount,
-                                ),
-                            )
-                        }
-                        if (matchingRemote.id != insertedId) {
-                            musicDao.deletePlayStatsForSongs(listOf(matchingRemote.id))
-                            musicDao.deleteSong(matchingRemote.id)
-                        }
+                        remapPlaylistsAndDeleteSong(
+                            musicDao = musicDao,
+                            dropId = matchingRemote.id,
+                            keepId = insertedId,
+                            mergePlayStats = true,
+                        )
                     }
                     identityCache.invalidate()
                 }
@@ -690,6 +713,18 @@ internal class OnlineTrackDownloadOperator(
         forceRefresh: Boolean = true,
         excludedClients: Set<String> = emptySet(),
     ): Result<YouTubeStreamResult> {
+        directAudioUrlForTrack(track)?.let { directUrl ->
+            return Result.success(
+                YouTubeStreamResult(
+                    identity = track.identity,
+                    videoId = track.id,
+                    audioUrl = directUrl,
+                    userAgent = DIRECT_USER_AGENT,
+                    clientName = DIRECT_CLIENT_NAME,
+                    clientProfileKey = DIRECT_CLIENT_NAME,
+                ),
+            )
+        }
         val queryOrId = YouTubeExtractor.resolveYouTubeQueryOrId(track)
         return streamResolver.resolveQuery(
             queryOrId = queryOrId,
@@ -698,6 +733,21 @@ internal class OnlineTrackDownloadOperator(
             fallbackQuery = track.youtubeSearchQuery(),
             excludedClients = excludedClients,
         )
+    }
+
+    private fun directAudioUrlForTrack(track: OnlineCatalogTrack): String? {
+        val rawUrl = track.audioUrl.trim()
+        val parsed = rawUrl.toHttpUrlOrNull() ?: return null
+        val allowedScheme =
+            parsed.isHttps ||
+                (track.provider.equals("Direct", ignoreCase = true) && parsed.host in setOf("localhost", "127.0.0.1"))
+        if (!allowedScheme) return null
+        if (track.provider.equals("Direct", ignoreCase = true) ||
+            PlaylistUrlParser.parse(rawUrl) is ParsedLinkTarget.DirectAudio
+        ) {
+            return rawUrl
+        }
+        return null
     }
 
     private fun refsReferToSameTarget(
@@ -734,16 +784,21 @@ internal class OnlineTrackDownloadOperator(
         return false
     }
 
-    internal fun audioExtensionForUrl(url: String): String =
-        when {
-            url.contains("audio/mp4") || url.contains("mime=audio%2Fmp4") || url.endsWith(".m4a") -> "m4a"
-            url.contains("audio/webm") || url.contains("mime=audio%2Fwebm") || url.endsWith(".webm") -> "webm"
-            url.contains("video/mp4") || url.contains("mime=video%2Fmp4") || url.endsWith(".mp4") -> "mp4"
-            url.endsWith(".aac") -> "aac"
-            url.endsWith(".ogg") -> "ogg"
-            url.endsWith(".wav") -> "wav"
+    internal fun audioExtensionForUrl(url: String): String {
+        val cleanPath = url.substringBefore('?').substringBefore('#').lowercase()
+        return when {
+            url.contains("audio/mp4") || url.contains("mime=audio%2Fmp4") || cleanPath.endsWith(".m4a") -> "m4a"
+            url.contains("audio/webm") || url.contains("mime=audio%2Fwebm") || cleanPath.endsWith(".webm") -> "webm"
+            url.contains("video/mp4") || url.contains("mime=video%2Fmp4") || cleanPath.endsWith(".mp4") -> "mp4"
+            cleanPath.endsWith(".mp3") -> "mp3"
+            cleanPath.endsWith(".flac") -> "flac"
+            cleanPath.endsWith(".opus") -> "opus"
+            cleanPath.endsWith(".aac") -> "aac"
+            cleanPath.endsWith(".ogg") -> "ogg"
+            cleanPath.endsWith(".wav") -> "wav"
             else -> "m4a"
         }
+    }
 
     private fun moveOrCopyFile(
         source: File,

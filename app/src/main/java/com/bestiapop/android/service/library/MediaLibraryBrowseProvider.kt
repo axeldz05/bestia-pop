@@ -81,10 +81,16 @@ internal class MediaLibraryBrowseProvider(
             }
 
             is MediaLibraryTarget.Album -> {
-                snapshot()
-                    .albums
-                    .firstOrNull { it.name.equals(target.key, ignoreCase = true) }
-                    ?.let(MediaLibraryBrowseMapper::album)
+                val albums = snapshot().albums.filter { it.name.equals(target.key, ignoreCase = true) }
+                val matched =
+                    target.artist
+                        ?.let { expected ->
+                            albums.firstOrNull {
+                                com.bestiapop.android.domain.util
+                                    .artistsCompatible(it.artist, expected)
+                            }
+                        } ?: albums.firstOrNull()
+                matched?.let(MediaLibraryBrowseMapper::album)
             }
 
             is MediaLibraryTarget.Artist -> {
@@ -136,7 +142,7 @@ internal class MediaLibraryBrowseProvider(
                 }
 
                 is MediaLibraryTarget.Album -> {
-                    useCase.songsForAlbum(snapshot, target.key).map(MediaLibraryBrowseMapper::song)
+                    useCase.songsForAlbum(snapshot, target.key, target.artist).map(MediaLibraryBrowseMapper::song)
                 }
 
                 is MediaLibraryTarget.Artist -> {
@@ -199,7 +205,7 @@ internal class MediaLibraryBrowseProvider(
                 }
 
                 is MediaLibraryTarget.Album -> {
-                    useCase.songsForAlbum(snapshot, singleTarget.key)
+                    useCase.songsForAlbum(snapshot, singleTarget.key, singleTarget.artist)
                 }
 
                 is MediaLibraryTarget.Artist -> {

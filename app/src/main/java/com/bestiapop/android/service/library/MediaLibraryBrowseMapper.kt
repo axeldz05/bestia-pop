@@ -61,7 +61,7 @@ internal object MediaLibraryBrowseMapper {
 
     fun album(album: Album): MediaItem =
         browsable(
-            mediaId = MediaLibraryIds.album(album.name),
+            mediaId = MediaLibraryIds.album(album.name, album.artist),
             title = album.displayName,
             artworkUri = album.artworkUri,
             artist = album.artist,

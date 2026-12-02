@@ -74,6 +74,8 @@ class SongPathNormalizerTest {
             ),
         )
         assertFalse(SongPathNormalizer.isUnderBestiaPop("/storage/emulated/0/Download/x.mp3"))
+        assertFalse(SongPathNormalizer.isUnderBestiaPop("/storage/emulated/0/Music/BestiaPop_backup/x.mp3"))
+        assertFalse(SongPathNormalizer.isUnderBestiaPop("/storage/emulated/0/Music/BestiaPop2/x.mp3"))
     }
 
     @Test

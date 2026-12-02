@@ -31,23 +31,25 @@ internal class LegacyDatabaseMigrationOperator(
     private val libraryScanOperator: LibraryScanOperator,
     private val identifySongMetadata: suspend (Song) -> Unit,
 ) {
-    suspend fun migrateCanonicalAudioUris() =
+    suspend fun migrateCanonicalAudioUris(): Boolean =
         withContext(Dispatchers.IO) {
             try {
                 val songs = musicDao.getIdentitySongs()
-                if (songs.isEmpty()) return@withContext
+                if (songs.isEmpty()) return@withContext true
                 val planned =
                     songs.map { song ->
                         val ref = audioStore.canonicalize(song.uriString, song.folderPath)
                         Triple(song, ref, dedupKeyFor(ref))
                     }
                 applyPlannedUriUpdates(planned)
+                true
             } catch (e: Exception) {
                 e.printStackTrace()
                 CrashReporter.recordNonFatal(
                     e,
                     mapOf("migrate_phase" to "canonical_audio_uris"),
                 )
+                false
             }
         }
 
@@ -56,12 +58,15 @@ internal class LegacyDatabaseMigrationOperator(
      * - External/SD raw filesystem paths covered by a persisted SAF tree grant -> canonical SAF document URI.
      * - Stale `content://media/` URIs whose MediaStore `_ID` shifted (e.g. SD remount/OS update) -> live MediaStore URI.
      * - Blank `folderPath` on `content://media/` rows -> backfilled from MediaStore `DATA`.
+     *
+     * Returns `true` only when all applicable migration steps could run (e.g. MediaStore rows were
+     * inspected with audio read permission granted, or no MediaStore rows exist).
      */
-    suspend fun migrateStorageAndSdUris() =
+    suspend fun migrateStorageAndSdUris(): Boolean =
         withContext(Dispatchers.IO) {
             try {
                 val songs = musicDao.getIdentitySongs().filterNot { it.isRemote }
-                if (songs.isEmpty()) return@withContext
+                if (songs.isEmpty()) return@withContext true
 
                 val persistedTrees =
                     runCatching {
@@ -82,8 +87,9 @@ internal class LegacyDatabaseMigrationOperator(
 
                 val hasMediaStoreRows =
                     songs.any { it.uriString.startsWith("content://media/", ignoreCase = true) }
+                val hasAudioPermission = StorageUtils.hasAudioReadPermission(context)
                 val mediaIndex =
-                    if (hasMediaStoreRows && StorageUtils.hasAudioReadPermission(context)) {
+                    if (hasMediaStoreRows && hasAudioPermission) {
                         StorageUtils.queryMediaStoreAudioIndex(context)
                     } else {
                         null
@@ -130,12 +136,14 @@ internal class LegacyDatabaseMigrationOperator(
                         Triple(song, ref, dedupKeyFor(ref))
                     }
                 applyPlannedUriUpdates(planned)
+                !hasMediaStoreRows || hasAudioPermission
             } catch (e: Exception) {
                 e.printStackTrace()
                 CrashReporter.recordNonFatal(
                     e,
                     mapOf("migrate_phase" to "sd_storage_uris"),
                 )
+                false
             }
         }
 
@@ -148,44 +156,151 @@ internal class LegacyDatabaseMigrationOperator(
         return resolvedPath ?: ref.uriString.lowercase()
     }
 
+    private data class PlannedClusterPlan(
+        val keep: Song,
+        val keepRef: AudioPersistRef,
+        val drops: List<Song>,
+        val targetDuration: Long,
+    )
+
+    private fun clusterPlannedUpdates(
+        planned: List<Triple<Song, AudioPersistRef, String>>,
+    ): List<List<Triple<Song, AudioPersistRef, String>>> {
+        if (planned.isEmpty()) return emptyList()
+        val parent = IntArray(planned.size) { it }
+
+        fun find(x: Int): Int {
+            var cur = x
+            while (parent[cur] != cur) {
+                parent[cur] = parent[parent[cur]]
+                cur = parent[cur]
+            }
+            return cur
+        }
+
+        fun union(
+            a: Int,
+            b: Int,
+        ) {
+            val ra = find(a)
+            val rb = find(b)
+            if (ra != rb) parent[rb] = ra
+        }
+
+        val byKey = HashMap<String, Int>(planned.size * 2)
+        planned.forEachIndexed { idx, (_, ref, dedupKey) ->
+            byKey.putIfAbsent("d:$dedupKey", idx)?.let { union(idx, it) }
+            byKey.putIfAbsent("u:${ref.uriString.lowercase()}", idx)?.let { union(idx, it) }
+        }
+        return planned.indices
+            .groupBy { find(it) }
+            .values
+            .map { indices -> indices.map { planned[it] } }
+    }
+
     private suspend fun applyPlannedUriUpdates(planned: List<Triple<Song, AudioPersistRef, String>>) {
-        val groups = planned.groupBy { it.third }
-        var changed = false
-        database.withTransaction {
-            for ((_, members) in groups) {
-                if (members.size == 1) {
-                    val (song, ref, _) = members[0]
-                    if (song.uriString != ref.uriString || song.folderPath != ref.folderPath) {
-                        musicDao.updateSongUri(song.id, ref.uriString, ref.folderPath)
-                        changed = true
-                    }
-                    continue
-                }
+        val clusters = clusterPlannedUpdates(planned)
+        if (clusters.isEmpty()) return
+
+        val plans =
+            clusters.map { members ->
                 val keepTriple =
-                    members.maxWithOrNull(
-                        compareBy<Triple<Song, AudioPersistRef, String>> { !it.first.artworkUri.isNullOrBlank() }
-                            .thenBy { it.first.durationMs > 0L }
-                            .thenBy { SongPathNormalizer.isUnderBestiaPop(it.second.uriString) }
-                            .thenBy { it.second.uriString.startsWith("content://", ignoreCase = true) }
-                            .thenByDescending { it.first.id },
-                    ) ?: members.first()
+                    if (members.size == 1) {
+                        members[0]
+                    } else {
+                        members.maxWithOrNull(
+                            compareBy<Triple<Song, AudioPersistRef, String>> { !it.first.artworkUri.isNullOrBlank() }
+                                .thenBy { it.first.durationMs > 0L }
+                                .thenBy { SongPathNormalizer.isUnderBestiaPop(it.second.uriString) }
+                                .thenBy { it.second.uriString.startsWith("content://", ignoreCase = true) }
+                                .thenByDescending { it.first.id },
+                        ) ?: members.first()
+                    }
                 val keep = keepTriple.first
                 val keepRef = keepTriple.second
                 var targetDuration = keep.durationMs
+                val drops = ArrayList<Song>(members.size - 1)
                 for ((drop, _, _) in members) {
                     if (drop.id == keep.id) continue
                     if (targetDuration <= 0L && drop.durationMs > 0L) {
                         targetDuration = drop.durationMs
                     }
-                    remapPlaylistsThenDelete(dropId = drop.id, keepId = keep.id)
+                    drops.add(drop)
+                }
+                PlannedClusterPlan(
+                    keep = keep,
+                    keepRef = keepRef,
+                    drops = drops,
+                    targetDuration = targetDuration,
+                )
+            }
+
+        var changed = false
+        database.withTransaction {
+            // Delete duplicates first so surviving URI updates never collide with dropped rows.
+            for (plan in plans) {
+                for (drop in plan.drops) {
+                    remapPlaylistsThenDelete(dropId = drop.id, keepId = plan.keep.id)
                     changed = true
                 }
-                if (keep.uriString != keepRef.uriString || keep.folderPath != keepRef.folderPath) {
-                    musicDao.updateSongUri(keep.id, keepRef.uriString, keepRef.folderPath)
-                    changed = true
+            }
+
+            val occupiedUris = HashMap<String, Long>(plans.size)
+            plans.forEach { occupiedUris[it.keep.uriString] = it.keep.id }
+            val pendingUriUpdates =
+                plans
+                    .filter { it.keep.uriString != it.keepRef.uriString || it.keep.folderPath != it.keepRef.folderPath }
+                    .toMutableList()
+            val currentUriById = plans.associate { it.keep.id to it.keep.uriString }.toMutableMap()
+
+            while (pendingUriUpdates.isNotEmpty()) {
+                var progressed = false
+                val iterator = pendingUriUpdates.iterator()
+                while (iterator.hasNext()) {
+                    val plan = iterator.next()
+                    val targetUri = plan.keepRef.uriString
+                    val ownerId = occupiedUris[targetUri]
+                    if (ownerId == null || ownerId == plan.keep.id) {
+                        val existingOutsidePlan =
+                            if (targetUri != currentUriById[plan.keep.id]) {
+                                musicDao.getSongByUri(targetUri)
+                            } else {
+                                null
+                            }
+                        if (existingOutsidePlan != null && existingOutsidePlan.id != plan.keep.id) {
+                            remapPlaylistsThenDelete(dropId = existingOutsidePlan.id, keepId = plan.keep.id)
+                        }
+                        currentUriById[plan.keep.id]?.let { oldUri ->
+                            if (occupiedUris[oldUri] == plan.keep.id) {
+                                occupiedUris.remove(oldUri)
+                            }
+                        }
+                        musicDao.updateSongUri(plan.keep.id, targetUri, plan.keepRef.folderPath)
+                        occupiedUris[targetUri] = plan.keep.id
+                        currentUriById[plan.keep.id] = targetUri
+                        changed = true
+                        iterator.remove()
+                        progressed = true
+                    }
                 }
-                if (targetDuration > 0L && targetDuration != keep.durationMs) {
-                    musicDao.updateSongDuration(keep.id, targetDuration)
+                if (!progressed) {
+                    // Break any URI swap cycle using a temporary unique marker.
+                    val cycleHead = pendingUriUpdates.first()
+                    val tempUri = "__migrating_uri__${cycleHead.keep.id}"
+                    currentUriById[cycleHead.keep.id]?.let { oldUri ->
+                        if (occupiedUris[oldUri] == cycleHead.keep.id) {
+                            occupiedUris.remove(oldUri)
+                        }
+                    }
+                    musicDao.updateSongUri(cycleHead.keep.id, tempUri, cycleHead.keepRef.folderPath)
+                    occupiedUris[tempUri] = cycleHead.keep.id
+                    currentUriById[cycleHead.keep.id] = tempUri
+                }
+            }
+
+            for (plan in plans) {
+                if (plan.targetDuration > 0L && plan.targetDuration != plan.keep.durationMs) {
+                    musicDao.updateSongDuration(plan.keep.id, plan.targetDuration)
                     changed = true
                 }
             }
@@ -197,13 +312,12 @@ internal class LegacyDatabaseMigrationOperator(
         dropId: Long,
         keepId: Long,
     ) {
-        val keepPlaylists = musicDao.getPlaylistIdsForSong(keepId)
-        if (keepPlaylists.isNotEmpty()) {
-            musicDao.deleteSongFromPlaylists(dropId, keepPlaylists)
-        }
-        musicDao.remapPlaylistSongId(dropId, keepId)
-        musicDao.deletePlayStatsForSongs(listOf(dropId))
-        musicDao.deleteSong(dropId)
+        remapPlaylistsAndDeleteSong(
+            musicDao = musicDao,
+            dropId = dropId,
+            keepId = keepId,
+            mergePlayStats = false,
+        )
     }
 
     suspend fun reconcileDuplicateRemoteSongs() =

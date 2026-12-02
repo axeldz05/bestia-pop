@@ -82,6 +82,30 @@ internal class SongEnhancementOperator(
                 ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
         }
 
+    suspend fun fetchSongLyricsResult(song: Song): com.bestiapop.android.domain.repository.LyricsLookupResult =
+        withContext(Dispatchers.IO) {
+            when (val result = metadataSource.fetchLyricsResult(song.artist, song.title)) {
+                is com.bestiapop.android.domain.repository.LyricsLookupResult.Found -> {
+                    val clean =
+                        result.lyrics
+                            .trim()
+                            .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    if (clean != null) {
+                        com.bestiapop.android.domain.repository.LyricsLookupResult
+                            .Found(clean)
+                    } else {
+                        com.bestiapop.android.domain.repository.LyricsLookupResult.NotFound
+                    }
+                }
+
+                com.bestiapop.android.domain.repository.LyricsLookupResult.NotFound,
+                com.bestiapop.android.domain.repository.LyricsLookupResult.NetworkError,
+                -> {
+                    result
+                }
+            }
+        }
+
     suspend fun enhanceSongMetadataAndLyrics(song: Song) = enhanceSongMetadataAndLyricsBatch(listOf(song))
 
     suspend fun enhanceSongMetadataAndLyricsBatch(songs: List<Song>) =

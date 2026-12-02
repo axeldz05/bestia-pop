@@ -220,10 +220,11 @@ object SongPathNormalizer {
     }
 
     fun isUnderBestiaPop(pathOrUri: String): Boolean {
-        val lower = pathOrUri.lowercase().replace('\\', '/')
-        return lower.contains("/music/bestiapop") ||
-            lower.endsWith("music/bestiapop") ||
-            lower == "music/bestiapop"
+        val lower = pathOrUri.lowercase().replace('\\', '/').trimEnd('/')
+        return lower.contains("/music/bestiapop/") ||
+            lower.endsWith("/music/bestiapop") ||
+            lower == "music/bestiapop" ||
+            lower.startsWith("music/bestiapop/")
     }
 
     fun isSafeToDeleteAppManagedFile(path: String): Boolean {

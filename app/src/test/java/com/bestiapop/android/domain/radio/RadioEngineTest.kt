@@ -747,4 +747,52 @@ class RadioEngineTest {
             lb.suggest(seed, emptyList(), emptySet(), limit = 5, token = "t")
             assertEquals(3, lookupCalls.get())
         }
+
+    @Test
+    fun suggestFromSeeds_preservesCompletedSeedsWhenSlowSeedTimesOut() =
+        runBlocking {
+            val slowProvider =
+                object : SimilarTracksProvider {
+                    override val id = "SlowProvider"
+
+                    override suspend fun suggest(
+                        seed: PlayableItem,
+                        library: List<Song>,
+                        excludeKeys: Set<String>,
+                        limit: Int,
+                    ): List<PlayableItem> {
+                        if (seed.artist == "SlowArtist") {
+                            delay(500L)
+                            return emptyList()
+                        }
+                        return listOf(
+                            PlayableItem.remoteFrom(
+                                artist = "FastFriend",
+                                title = "Fast Hit",
+                            ),
+                        )
+                    }
+                }
+            val engine =
+                RadioEngine(
+                    localRadio = LocalMetadataRadio(random = Random(1)),
+                    similarProviders = listOf(slowProvider),
+                    seedsTimeoutMs = 80L,
+                )
+            val result =
+                engine.suggestFromSeeds(
+                    seeds =
+                        listOf(
+                            song(1, "FastSong", "FastArtist").toPlayable(),
+                            song(2, "SlowSong", "SlowArtist").toPlayable(),
+                        ),
+                    library = emptyList(),
+                    mode = RadioMode.NEW,
+                    excludeKeys = emptySet(),
+                    limit = 5,
+                    networkAvailable = true,
+                )
+            assertEquals(listOf("Fast Hit"), result.items.map { it.title })
+            assertTrue(result.usedOnlineDiscovery)
+        }
 }

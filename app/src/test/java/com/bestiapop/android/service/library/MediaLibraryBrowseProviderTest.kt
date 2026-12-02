@@ -71,6 +71,35 @@ class MediaLibraryBrowseProviderTest {
             }
         }
 
+    @Test
+    fun homonymousAlbumTarget_filtersSongsByAlbumArtist() =
+        runBlocking {
+            val songs =
+                MutableStateFlow(
+                    listOf(
+                        Song(id = 1L, uriString = "file:///1", title = "Hit A", artist = "Artist A", album = "Greatest Hits"),
+                        Song(id = 2L, uriString = "file:///2", title = "Hit B", artist = "Artist B", album = "Greatest Hits"),
+                    ),
+                )
+            val repository =
+                object : FakeMusicRepository() {
+                    override val allSongsFlow = songs
+                    override val albumOverridesFlow = MutableStateFlow<List<AlbumOverride>>(emptyList())
+                    override val playlistsFlow = MutableStateFlow<List<Playlist>>(emptyList())
+                }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val provider = MediaLibraryBrowseProvider(repository, scope)
+            try {
+                val children =
+                    provider
+                        .children(MediaLibraryIds.album("Greatest Hits", "Artist A"), page = 0, pageSize = 100)
+                        .orEmpty()
+                assertEquals(listOf(MediaLibraryIds.song(1L)), children.map { it.mediaId })
+            } finally {
+                scope.cancel()
+            }
+        }
+
     private fun song(
         id: Long,
         title: String,

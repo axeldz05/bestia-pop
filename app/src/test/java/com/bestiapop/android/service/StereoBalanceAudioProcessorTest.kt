@@ -275,6 +275,36 @@ class StereoBalanceAudioProcessorTest {
         assertEquals(1, input.remaining())
     }
 
+    @Test
+    fun partialMultiEncodingFrames_leaveRemainderUnconsumedAndKeepChannelAlignment() {
+        val processor =
+            StereoBalanceAudioProcessor().apply {
+                configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
+                leftGain = 0.5f
+                rightGain = 0.25f
+                flush(AudioProcessor.StreamMetadata.DEFAULT)
+            }
+        // 1 complete stereo float frame (8 bytes) + 1 trailing float sample (4 bytes, incomplete frame)
+        val input =
+            ByteBuffer
+                .allocateDirect(12)
+                .order(ByteOrder.nativeOrder())
+                .apply {
+                    putFloat(0.4f)
+                    putFloat(0.8f)
+                    putFloat(0.9f)
+                    flip()
+                }
+
+        processor.queueInput(input)
+
+        val out = processor.output
+        assertEquals(8, out.remaining())
+        assertEquals(4, input.remaining())
+        assertEquals(0.2f, out.float, 0.01f)
+        assertEquals(0.2f, out.float, 0.01f)
+    }
+
     private fun configuredProcessor(
         channels: Int,
         leftGain: Float,

@@ -20,6 +20,7 @@ internal sealed interface MediaLibraryTarget {
 
     data class Album(
         val key: String,
+        val artist: String? = null,
     ) : MediaLibraryTarget
 
     data class Artist(
@@ -40,7 +41,17 @@ internal object MediaLibraryIds {
 
     fun song(id: Long): String = "bestiapop:song:$id"
 
-    fun album(key: String): String = "bestiapop:album:${encode(key)}"
+    fun album(
+        key: String,
+        artist: String? = null,
+    ): String {
+        val cleanArtist = artist?.trim()?.takeIf(String::isNotBlank)
+        return if (cleanArtist == null) {
+            "bestiapop:album:${encode(key)}"
+        } else {
+            "bestiapop:album:${encode(key)}:${encode(cleanArtist)}"
+        }
+    }
 
     fun artist(name: String): String = "bestiapop:artist:${encode(name)}"
 
@@ -57,22 +68,27 @@ internal object MediaLibraryIds {
         }
 
     private fun parseDynamic(mediaId: String): MediaLibraryTarget? {
-        val parts = mediaId.split(':', limit = 3)
-        if (parts.size != 3 || parts[0] != "bestiapop") return null
+        val parts = mediaId.split(':', limit = 4)
+        if (parts.size < 3 || parts[0] != "bestiapop") return null
         return when (parts[1]) {
             "song" -> {
+                if (parts.size != 3) return null
                 parts[2].toLongOrNull()?.takeIf { it > 0L }?.let(MediaLibraryTarget::Song)
             }
 
             "album" -> {
-                decode(parts[2])?.let(MediaLibraryTarget::Album)
+                val key = decode(parts[2]) ?: return null
+                val artist = if (parts.size == 4) decode(parts[3]) ?: return null else null
+                MediaLibraryTarget.Album(key = key, artist = artist)
             }
 
             "artist" -> {
+                if (parts.size != 3) return null
                 decode(parts[2])?.let(MediaLibraryTarget::Artist)
             }
 
             "playlist" -> {
+                if (parts.size != 3) return null
                 parts[2].toLongOrNull()?.takeIf { it > 0L }?.let(MediaLibraryTarget::Playlist)
             }
 

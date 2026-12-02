@@ -56,7 +56,8 @@ class BrowseLocalLibraryUseCase(
     fun songsForAlbum(
         snapshot: BrowseLocalLibrarySnapshot,
         albumKey: String,
-    ): List<Song> = library.songsForAlbum(snapshot.songs, albumKey)
+        artistHint: String? = null,
+    ): List<Song> = library.songsForAlbum(snapshot.songs, albumKey, artistHint)
 
     fun songsForArtist(
         snapshot: BrowseLocalLibrarySnapshot,

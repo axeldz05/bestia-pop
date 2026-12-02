@@ -303,4 +303,38 @@ class YouTubeThumbnailInterceptorTest {
         assertEquals(ytUrl, artworkDiskCacheKey(ytUrl, 600))
         assertEquals(dzUrl, artworkDiskCacheKey(dzUrl, 144))
     }
+
+    @Test
+    fun intercept_transientIoError_doesNotPoisonMemoryMissCache() =
+        runBlocking {
+            val interceptor = YouTubeThumbnailInterceptor()
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val request =
+                ImageRequest
+                    .Builder(context)
+                    .data("https://i.ytimg.com/vi/TRANSIENT12/hqdefault.jpg")
+                    .build()
+
+            var failNetwork = true
+            val attempts = mutableListOf<String>()
+            val chain =
+                FakeChain(request) { req ->
+                    val data = req.data as String
+                    attempts.add(data)
+                    if (failNetwork) {
+                        ErrorResult(null, req, java.io.IOException("timeout"))
+                    } else {
+                        SuccessResult(ColorDrawable(Color.GREEN), req, coil.decode.DataSource.NETWORK)
+                    }
+                }
+
+            interceptor.intercept(chain)
+            assertTrue(attempts.contains("https://i.ytimg.com/vi/TRANSIENT12/maxresdefault.jpg"))
+
+            failNetwork = false
+            attempts.clear()
+            val res2 = interceptor.intercept(chain)
+            assertTrue(res2 is SuccessResult)
+            assertTrue(attempts.contains("https://i.ytimg.com/vi/TRANSIENT12/maxresdefault.jpg"))
+        }
 }

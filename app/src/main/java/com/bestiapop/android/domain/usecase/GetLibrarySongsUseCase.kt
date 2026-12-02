@@ -752,10 +752,31 @@ class GetLibrarySongsUseCase {
     fun songsForAlbum(
         songs: List<Song>,
         albumKey: String,
-    ): List<Song> =
-        sortSongsWithinAlbum(
-            songsMatchingAlbumBucket(songs, albumKey, IdentifyRanking::isGenericAlbum).deduplicateLocalOverRemote(),
-        )
+        artistHint: String? = null,
+    ): List<Song> {
+        val bucket = songsMatchingAlbumBucket(songs, albumKey, IdentifyRanking::isGenericAlbum)
+        val expectedArtist =
+            artistHint
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !IdentifyRanking.isPlaceholderArtist(it) }
+        val filtered =
+            if (expectedArtist == null) {
+                bucket
+            } else {
+                bucket
+                    .filter { song ->
+                        com.bestiapop.android.domain.util
+                            .artistsCompatible(song.artist, expectedArtist) ||
+                            com.bestiapop.android.domain.util.MetadataSplitter
+                                .splitArtists(song.artist)
+                                .any {
+                                    com.bestiapop.android.domain.util
+                                        .artistsCompatible(it, expectedArtist)
+                                }
+                    }.ifEmpty { bucket }
+            }
+        return sortSongsWithinAlbum(filtered.deduplicateLocalOverRemote())
+    }
 
     fun extractAlbums(
         songs: List<Song>,

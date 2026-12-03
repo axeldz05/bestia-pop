@@ -66,6 +66,12 @@ internal class PlaybackRadioCoordinator(
         _radioError.value = null
     }
 
+    fun cancelPendingRadioStart() {
+        radioStartJob?.cancel()
+        radioStartJob = null
+        _radioLoading.value = false
+    }
+
     fun stopRadio() {
         radioStartJob?.cancel()
         radioStartJob = null
@@ -118,9 +124,19 @@ internal class PlaybackRadioCoordinator(
         }
         if (_radioLoading.value) return
         if (mode != null && !auto) radioPreferredMode = mode
+        val online = dependencies.isOnline()
         val resolvedMode =
-            mode ?: radioPreferredMode
-                ?: if (dependencies.isOnline()) RadioMode.BOTH else RadioMode.KNOWN
+            when {
+                !online && mode == null -> RadioMode.KNOWN
+                else -> mode ?: radioPreferredMode ?: if (online) RadioMode.BOTH else RadioMode.KNOWN
+            }
+        if (!online && resolvedMode == RadioMode.NEW) {
+            val message = "Radio online no disponible"
+            _radioError.value = message
+            onEmitEvent(message)
+            if (auto) onPausePlayback()
+            return
+        }
         val isTargetingCurrent = (seedSong == null && seedPlayable == null) || isCurrentSeed(seed)
         val keepCurrent = !auto && canKeepCurrent() && isTargetingCurrent
         val shouldFastStartSeed = !auto && !keepCurrent
@@ -254,9 +270,10 @@ internal class PlaybackRadioCoordinator(
         val deadline = dependencies.clockMs() + request.timeoutMs
         var attempt = 0
         var result = once()
-        while (result.items.isEmpty() && dependencies.clockMs() < deadline) {
+        while (result.items.isEmpty() && dependencies.isOnline() && dependencies.clockMs() < deadline) {
             attempt++
             delay(minOf(attempt * 1_000L, 5_000L))
+            if (!dependencies.isOnline()) break
             result = once()
         }
         return result

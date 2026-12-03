@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
 
 sealed interface LinkImportUiState {
     data object Idle : LinkImportUiState
@@ -163,7 +165,10 @@ class LinkImportCoordinator(
                     )
 
                 try {
-                    val summary = importPlaylistFromLinkUseCase.execute(current.data, isDownloading = downloadAfterImport)
+                    val summary =
+                        withContext(ioDispatcher) {
+                            importPlaylistFromLinkUseCase.execute(current.data, isDownloading = downloadAfterImport)
+                        }
 
                     val pending =
                         if (downloadAfterImport && summary.pendingStreamCount > 0) {
@@ -188,6 +193,8 @@ class LinkImportCoordinator(
                             repository.enrichPlaylistPendingArtworks(summary.playlistId)
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     _uiState.value = LinkImportUiState.Error(PlaylistImportError.Generic(e.message ?: "Error al importar la playlist"))
                 }

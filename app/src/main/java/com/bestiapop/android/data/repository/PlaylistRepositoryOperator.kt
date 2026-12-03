@@ -1,5 +1,6 @@
 package com.bestiapop.android.data.repository
 
+import androidx.core.net.toUri
 import com.bestiapop.android.data.db.MusicDao
 import com.bestiapop.android.data.db.PlaylistEntity
 import com.bestiapop.android.data.db.PlaylistSongCrossRef
@@ -8,6 +9,7 @@ import com.bestiapop.android.data.model.PlaylistPendingTrack
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.firstArtworkUri
 import com.bestiapop.android.data.model.isRemote
+import com.bestiapop.android.domain.util.SingleFlightGroup
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -18,12 +20,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.File
 
 internal class PlaylistRepositoryOperator(
     private val musicDao: MusicDao,
     private val metadataSource: RepositoryMetadataSource,
     private val savePlaylistCoverImage: (String?) -> String?,
 ) {
+    private val enrichArtworkSingleFlight = SingleFlightGroup<Long, Unit>()
+
     fun getPlaylistSongsFlow(playlistId: Long): Flow<List<Song>> = musicDao.getPlaylistSongsOrderedFlow(playlistId)
 
     fun getPlaylistDetailsFlow(playlistId: Long): Flow<Pair<Playlist, List<Song>>?> =
@@ -36,8 +41,9 @@ internal class PlaylistRepositoryOperator(
                 null
             } else {
                 val pending = pendingEntities.map { it.toPendingTrack() }
+                val explicitCover = entity.coverUri?.takeIf(String::isNotBlank)
                 val effectiveCover =
-                    entity.coverUri?.takeIf(String::isNotBlank)
+                    explicitCover
                         ?: songs.firstArtworkUri()
                         ?: pending.firstArtworkUri()
                 val playlist =
@@ -46,6 +52,7 @@ internal class PlaylistRepositoryOperator(
                         name = entity.name,
                         description = entity.description,
                         coverUri = effectiveCover,
+                        explicitCoverUri = explicitCover,
                         songCount = songs.size + pending.size,
                         createdAt = entity.createdAt,
                     )
@@ -81,11 +88,13 @@ internal class PlaylistRepositoryOperator(
         coverUri: String?,
     ) = withContext(Dispatchers.IO) {
         val existing = musicDao.getPlaylistById(id) ?: return@withContext
+        val previousExplicitCover = existing.coverUri?.takeIf(String::isNotBlank)
+        val cleanRequested = coverUri?.takeIf(String::isNotBlank)
         val savedCover =
-            if (!coverUri.isNullOrEmpty() && coverUri != existing.coverUri) {
-                savePlaylistCoverImage(coverUri)
+            if (cleanRequested != null && cleanRequested != previousExplicitCover) {
+                savePlaylistCoverImage(cleanRequested)
             } else {
-                coverUri
+                cleanRequested
             }
         val updated =
             existing.copy(
@@ -94,13 +103,23 @@ internal class PlaylistRepositoryOperator(
                 coverUri = savedCover,
             )
         musicDao.updatePlaylist(updated)
+        if (previousExplicitCover != null && previousExplicitCover != savedCover) {
+            deleteUnusedManagedCoverFile(previousExplicitCover)
+        }
     }
 
     suspend fun deletePlaylist(id: Long) =
         withContext(Dispatchers.IO) {
-            musicDao.clearPlaylistSongs(id)
-            musicDao.clearPlaylistPendingTracks(id)
-            musicDao.deletePlaylist(id)
+            val existingCover = musicDao.getPlaylistById(id)?.coverUri?.takeIf(String::isNotBlank)
+            musicDao.deletePlaylistWithRefs(id)
+            if (existingCover != null) {
+                deleteUnusedManagedCoverFile(existingCover)
+            }
+        }
+
+    suspend fun getMaxPositionInPlaylist(playlistId: Long): Int =
+        withContext(Dispatchers.IO) {
+            musicDao.getMaxPositionInPlaylist(playlistId) ?: -1
         }
 
     suspend fun addSongToPlaylist(
@@ -108,29 +127,29 @@ internal class PlaylistRepositoryOperator(
         songId: Long,
         position: Int? = null,
     ) = withContext(Dispatchers.IO) {
-        if (position != null) {
-            musicDao.addSongToPlaylist(
-                PlaylistSongCrossRef(playlistId = playlistId, songId = songId, position = position),
-            )
-        } else {
-            val startPos = (musicDao.getMaxPositionInPlaylist(playlistId) ?: -1) + 1
-            musicDao.addSongToPlaylist(
-                PlaylistSongCrossRef(playlistId = playlistId, songId = songId, position = startPos),
-            )
-        }
+        musicDao.appendSongToPlaylistTransaction(playlistId, songId, position)
     }
 
     suspend fun addSongsToPlaylist(
         playlistId: Long,
         songIds: List<Long>,
     ) = withContext(Dispatchers.IO) {
-        if (songIds.isEmpty()) return@withContext
-        val startPos = (musicDao.getMaxPositionInPlaylist(playlistId) ?: -1) + 1
-        val refs =
-            songIds.mapIndexed { index, songId ->
-                PlaylistSongCrossRef(playlistId = playlistId, songId = songId, position = startPos + index)
-            }
-        musicDao.addSongsToPlaylist(refs)
+        musicDao.appendSongsToPlaylistTransaction(playlistId, songIds)
+    }
+
+    private suspend fun deleteUnusedManagedCoverFile(coverUri: String) {
+        if (!coverUri.contains("playlist_covers")) return
+        if (musicDao.countPlaylistsWithCover(coverUri) > 0) return
+        val path =
+            if (coverUri.startsWith("file:")) {
+                runCatching { coverUri.toUri().path }.getOrNull()
+            } else {
+                coverUri
+            } ?: return
+        val file = File(path)
+        if (file.parentFile?.name == "playlist_covers" && file.exists()) {
+            file.delete()
+        }
     }
 
     suspend fun removeSongFromPlaylist(
@@ -171,13 +190,6 @@ internal class PlaylistRepositoryOperator(
         withContext(Dispatchers.IO) {
             if (tracks.isEmpty()) return@withContext
             musicDao.insertPlaylistPendingTracks(tracks.map { it.toEntity() })
-            val firstExistingArt =
-                tracks.firstNotNullOfOrNull {
-                    it.artworkUri?.takeIf { uri -> uri.isNotBlank() && !uri.equals("null", ignoreCase = true) }
-                }
-            if (firstExistingArt != null) {
-                musicDao.updatePlaylistCoverIfEmpty(tracks.first().playlistId, firstExistingArt)
-            }
         }
 
     suspend fun removePlaylistPendingTrack(
@@ -231,40 +243,29 @@ internal class PlaylistRepositoryOperator(
                     idsToDelete.add(pending.id)
                 }
             }
-            if (refsToAdd.isNotEmpty()) {
-                musicDao.addSongsToPlaylist(refsToAdd)
-            }
-            for (id in idsToDelete) {
-                musicDao.deletePlaylistPendingTrackById(id)
-            }
+            musicDao.rematchPendingTracksTransaction(refsToAdd, idsToDelete)
         }
 
     suspend fun enrichPlaylistPendingArtworks(playlistId: Long) =
-        withContext(Dispatchers.IO) {
-            rematchPlaylistPendingTracks(playlistId)
-            val allPending = musicDao.getPlaylistPendingTracks(playlistId)
-            val firstExistingArt =
-                allPending.firstNotNullOfOrNull {
-                    it.artworkUri?.takeIf { uri -> uri.isNotBlank() && !uri.equals("null", ignoreCase = true) }
-                }
-            if (firstExistingArt != null) {
-                musicDao.updatePlaylistCoverIfEmpty(playlistId, firstExistingArt)
-            }
-            val pendingWithoutArtwork =
-                allPending.filter {
-                    it.artworkUri.isNullOrBlank() || it.artworkUri.equals("null", ignoreCase = true)
-                }
-            if (pendingWithoutArtwork.isEmpty()) return@withContext
+        enrichArtworkSingleFlight.run(playlistId) {
+            withContext(Dispatchers.IO) {
+                rematchPlaylistPendingTracks(playlistId)
+                val allPending = musicDao.getPlaylistPendingTracks(playlistId)
+                val pendingWithoutArtwork =
+                    allPending.filter {
+                        it.artworkUri.isNullOrBlank() || it.artworkUri.equals("null", ignoreCase = true)
+                    }
+                if (pendingWithoutArtwork.isEmpty()) return@withContext
 
-            val semaphore = Semaphore(4)
-            coroutineScope {
-                pendingWithoutArtwork.forEach { track ->
-                    launch {
-                        semaphore.withPermit {
-                            val artUrl = metadataSource.fetchTrackArtwork(track.toPendingTrack())
-                            if (!artUrl.isNullOrBlank()) {
-                                musicDao.updatePlaylistPendingTrackArtwork(track.id, artUrl)
-                                musicDao.updatePlaylistCoverIfEmpty(playlistId, artUrl)
+                val semaphore = Semaphore(4)
+                coroutineScope {
+                    pendingWithoutArtwork.forEach { track ->
+                        launch {
+                            semaphore.withPermit {
+                                val artUrl = metadataSource.fetchTrackArtwork(track.toPendingTrack())
+                                if (!artUrl.isNullOrBlank()) {
+                                    musicDao.updatePlaylistPendingTrackArtwork(track.id, artUrl)
+                                }
                             }
                         }
                     }

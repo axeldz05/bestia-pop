@@ -211,5 +211,9 @@ class CatalogSearchCoordinatorTest {
             coordinator.state.value.playlists
                 .isEmpty(),
         )
+        assertTrue(coordinator.state.value.isSearching)
+
+        coordinator.setDraft("")
+        assertFalse(coordinator.state.value.isSearching)
     }
 }

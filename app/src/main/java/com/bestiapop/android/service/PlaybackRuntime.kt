@@ -464,8 +464,20 @@ class PlaybackRuntime internal constructor(
                     libraryReady.value = true
                     if (updated !== oldQueue) {
                         val isPlaying = _isPlaying.value || playWhenReadyIntent
+                        val trackOrderRelevantChanged =
+                            updated.size == oldQueue.size &&
+                                updated.zip(oldQueue).any { (newItem, oldItem) ->
+                                    val newSong = (newItem as? PlayableItem.Local)?.song
+                                    val oldSong = (oldItem as? PlayableItem.Local)?.song
+                                    newSong != null &&
+                                        (
+                                            oldSong == null ||
+                                                newSong.trackNumber != oldSong.trackNumber ||
+                                                !newSong.album.equals(oldSong.album, ignoreCase = true)
+                                        )
+                                }
                         val sortedByTrack =
-                            if (!isPlaying) {
+                            if (!isPlaying && trackOrderRelevantChanged) {
                                 reorderAlbumQueueByTrackNumber(updated, _isShuffle.value)
                             } else {
                                 null
@@ -541,8 +553,17 @@ class PlaybackRuntime internal constructor(
             }
         if (shouldAdoptController) {
             syncFromController()
+        } else {
+            applyPendingExternalPlaybackModes()
         }
-        restorePlaybackModes()
+        val preservePendingUserState =
+            hasPendingRuntimeQueue ||
+                playWhenReadyIntent ||
+                pendingPlayIntentEpoch != null ||
+                sessionHydrator.hasPendingExternalPlaybackModes()
+        if (!preservePendingUserState) {
+            restorePlaybackModes()
+        }
         maybeSeedIdlePlayer()
         if (playWhenReadyIntent && _currentItem.value != null) {
             requestPlaybackForCurrent()
@@ -860,7 +881,8 @@ class PlaybackRuntime internal constructor(
         val player = controller
         val hasLiveSession = (player?.mediaItemCount ?: 0) > 0
         val liveRepeat = repeatModeFromPlayer(player?.repeatMode ?: Player.REPEAT_MODE_OFF)
-        queueCoordinator.restorePlaybackModes(hasLiveSession, liveRepeat)
+        val liveShuffle = player?.shuffleModeEnabled == true
+        queueCoordinator.restorePlaybackModes(hasLiveSession, liveRepeat, liveShuffle)
     }
 
     private fun applyPendingExternalPlaybackModes() {
@@ -1048,6 +1070,9 @@ class PlaybackRuntime internal constructor(
         }
         if (controller == null) {
             persistPlaybackSession(force = true)
+            if (timelineSynchronizer.hasPartialWindow(items.size)) {
+                timelineSynchronizer.scheduleRemainingWindowAppend()
+            }
         }
         return snapshot.currentIndex
     }
@@ -1099,6 +1124,7 @@ class PlaybackRuntime internal constructor(
                 !isEndedOrError &&
                 (_isPlaying.value || isPlaybackLoading.value || player?.playWhenReady == true)
         if (shouldPause) {
+            radioCoordinator.cancelPendingRadioStart()
             playWhenReadyIntent = false
             _isBuffering.value = false
             cancelPendingPlayIntent()
@@ -1190,6 +1216,7 @@ class PlaybackRuntime internal constructor(
     }
 
     fun skipToNext() {
+        radioCoordinator.cancelPendingRadioStart()
         invalidatePlaybackWork(cancelWindowAppend = false)
         bumpQueueFocus()
         queueCoordinator.skipToNext(::skipToQueueIndex)
@@ -1197,6 +1224,7 @@ class PlaybackRuntime internal constructor(
     }
 
     fun skipToPrevious() {
+        radioCoordinator.cancelPendingRadioStart()
         invalidatePlaybackWork(cancelWindowAppend = false)
         bumpQueueFocus()
         queueCoordinator.skipToPrevious(::skipToQueueIndex)
@@ -1401,6 +1429,9 @@ class PlaybackRuntime internal constructor(
                 }
             }
             persistPlaybackSession(force = true)
+            if (timelineSynchronizer.hasPartialWindow(items.size)) {
+                timelineSynchronizer.scheduleRemainingWindowAppend()
+            }
         }
         return true
     }
@@ -1600,6 +1631,14 @@ class PlaybackRuntime internal constructor(
 
     private fun handlePlayerError(error: androidx.media3.common.PlaybackException? = null) {
         streamRecoveryCoordinator.handlePlayerError(error)
+    }
+
+    internal fun onAudioSinkRecoveryExhausted() {
+        scope.launch {
+            streamRecoveryCoordinator.recoverAfterUnplayable(
+                "Error persistente de audio en el dispositivo al reproducir la pista.",
+            )
+        }
     }
 
     private fun cancelRemoteRecoveryJob() {

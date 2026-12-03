@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -88,6 +89,7 @@ class IdentifyReviewCoordinator internal constructor(
     val identifySetup: StateFlow<IdentifySetupState?> = _identifySetup.asStateFlow()
 
     private val identifyMutex = Mutex()
+    private val hydratedFromStore = MutableStateFlow(false)
     private val identifyDroppedIds: MutableSet<Long> = ConcurrentHashMap.newKeySet()
     private var itemSearchJob: Job? = null
     private val albumSearchJobs = ConcurrentHashMap<String, Job>()
@@ -99,11 +101,13 @@ class IdentifyReviewCoordinator internal constructor(
                     awaitCatalogLoaded()
                 }
                 applyPersistedIdentifyQueue(snap)
+                hydratedFromStore.value = true
             }
         }
 
         scope.launch {
             identifyReview
+                .filter { hydratedFromStore.value }
                 .map { state ->
                     Triple(
                         PersistedIdentifyReviewQueue(
@@ -204,10 +208,19 @@ class IdentifyReviewCoordinator internal constructor(
         if (pendingIndex >= 0) {
             val absIndex = state.currentIndex + pendingIndex
             val item = state.items[absIndex]
+            val reorderedItems =
+                if (pendingIndex == 0) {
+                    state.items
+                } else {
+                    state.items.toMutableList().apply {
+                        removeAt(absIndex)
+                        add(state.currentIndex, item)
+                    }
+                }
             _identifyReview.value =
                 state
                     .copy(
-                        currentIndex = absIndex,
+                        items = reorderedItems,
                         phase = IdentifyReviewPhase.Item,
                         openedFromOverview =
                             state.phase == IdentifyReviewPhase.Overview ||
@@ -723,7 +736,7 @@ class IdentifyReviewCoordinator internal constructor(
         scope.launch {
             val extraIds = LinkedHashSet<Long>()
             for ((artist, album) in albums) {
-                val remaining = _identifyReview.value.remaining
+                val remaining = identifyMutex.withLock { _identifyReview.value.remaining }
                 if (remaining.isEmpty()) break
                 extraIds += applyKnownAlbumFanOut(artist, album, remaining)
             }
@@ -732,12 +745,27 @@ class IdentifyReviewCoordinator internal constructor(
                 val state = _identifyReview.value
                 val leftover = state.remaining.filter { it.song.id !in extraIds }
                 identifyDroppedIds += extraIds
-                publishIdentifyLeftover(
-                    leftover = leftover,
-                    sessionApplied = state.sessionApplied + extraIds.size,
-                    sessionSkipped = sessionSkipped,
-                    persist = leftover.isEmpty(),
-                )
+                if (!state.isVisible && leftover.isNotEmpty()) {
+                    val remaining = leftover.map { it.proposal }
+                    val knownIds = state.items.map { it.song.id }.toSet()
+                    val dropped = identifyDroppedIds.toSet()
+                    scope.launch(ioDispatcher) {
+                        identifyReviewStore.mergeUiRemaining(
+                            remaining = remaining,
+                            knownSongIds = knownIds,
+                            droppedIds = dropped,
+                            phase = state.phase.name,
+                            applyFields = state.applyFields,
+                        )
+                    }
+                } else {
+                    publishIdentifyLeftover(
+                        leftover = leftover,
+                        sessionApplied = state.sessionApplied + extraIds.size,
+                        sessionSkipped = state.sessionSkipped.coerceAtLeast(sessionSkipped),
+                        persist = leftover.isEmpty(),
+                    )
+                }
                 extrasMessage(extraIds.size, leftover)?.let { toast(it) }
             }
         }
@@ -1316,18 +1344,23 @@ class IdentifyReviewCoordinator internal constructor(
                                 filters = filters,
                             )
                         }
-                    val latest = _identifyReview.value
-                    if (latest.current?.song?.id != item.song.id) return@launch
-                    val items = latest.items.toMutableList()
-                    items[latest.currentIndex] = item.copy(proposal = proposal)
-                    _identifyReview.value =
-                        latest.copy(
-                            items = items,
-                            selectedCandidateIndex = 0,
-                            isSearching = false,
-                            showSearchField = latest.showSearchField || proposal.candidates.isEmpty(),
-                            visibleCandidateCount = minOf(IdentifyRanking.TOP_N, proposal.candidates.size),
-                        )
+                    identifyMutex.withLock {
+                        val latest = _identifyReview.value
+                        val currentItem = latest.current
+                        if (currentItem?.song?.id != item.song.id || latest.currentIndex !in latest.items.indices) {
+                            return@launch
+                        }
+                        val items = latest.items.toMutableList()
+                        items[latest.currentIndex] = currentItem.copy(proposal = proposal)
+                        _identifyReview.value =
+                            latest.copy(
+                                items = items,
+                                selectedCandidateIndex = 0,
+                                isSearching = false,
+                                showSearchField = latest.showSearchField || proposal.candidates.isEmpty(),
+                                visibleCandidateCount = minOf(IdentifyRanking.TOP_N, proposal.candidates.size),
+                            )
+                    }
                     if (proposal.candidates.isEmpty()) {
                         val label = query.ifBlank { "esos filtros" }
                         toast("Sin resultados para \"$label\"")
@@ -1387,22 +1420,27 @@ class IdentifyReviewCoordinator internal constructor(
                                 existingCandidates = all,
                             )
                         }
-                    val latest = _identifyReview.value
-                    if (latest.current?.song?.id != item.song.id) return@launch
-                    val items = latest.items.toMutableList()
-                    items[latest.currentIndex] = item.copy(proposal = proposal)
                     val grew = proposal.candidates.size > all.size
-                    _identifyReview.value =
-                        latest.copy(
-                            items = items,
-                            isLoadingMore = false,
-                            visibleCandidateCount =
-                                if (grew) {
-                                    (visible + IdentifyRanking.PAGE_SIZE).coerceAtMost(proposal.candidates.size)
-                                } else {
-                                    proposal.candidates.size
-                                },
-                        )
+                    identifyMutex.withLock {
+                        val latest = _identifyReview.value
+                        val currentItem = latest.current
+                        if (currentItem?.song?.id != item.song.id || latest.currentIndex !in latest.items.indices) {
+                            return@launch
+                        }
+                        val items = latest.items.toMutableList()
+                        items[latest.currentIndex] = currentItem.copy(proposal = proposal)
+                        _identifyReview.value =
+                            latest.copy(
+                                items = items,
+                                isLoadingMore = false,
+                                visibleCandidateCount =
+                                    if (grew) {
+                                        (visible + IdentifyRanking.PAGE_SIZE).coerceAtMost(proposal.candidates.size)
+                                    } else {
+                                        proposal.candidates.size
+                                    },
+                            )
+                    }
                     if (!grew) {
                         toast("No hay más candidatos")
                     }
@@ -1582,6 +1620,7 @@ class IdentifyReviewCoordinator internal constructor(
         val nextSkipped = state.sessionSkipped + if (applied) 0 else 1
         val nextIndex = state.currentIndex + 1
         if (nextIndex >= state.items.size) {
+            clearCatalogPreview()
             val next = IdentifyReviewState()
             _identifyReview.value = next
             persistIdentifyReviewNow(next)

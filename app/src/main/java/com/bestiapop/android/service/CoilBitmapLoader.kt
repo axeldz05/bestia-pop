@@ -11,6 +11,8 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import coil.size.Precision
+import com.bestiapop.android.data.model.OfflineMessages
+import com.bestiapop.android.data.network.HttpClients
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +45,10 @@ internal class CoilBitmapLoader(
         scope.launch {
             if (future.isCancelled) return@launch
             try {
+                if (HttpClients.isOfflineMode()) {
+                    future.setException(java.io.IOException(OfflineMessages.blockedByUser))
+                    return@launch
+                }
                 val request =
                     ImageRequest
                         .Builder(appContext)
@@ -56,6 +62,8 @@ internal class CoilBitmapLoader(
                 val bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
                 if (bitmap != null) {
                     future.set(bitmap)
+                } else if (HttpClients.isOfflineMode()) {
+                    future.setException(java.io.IOException(OfflineMessages.blockedByUser))
                 } else {
                     val fallback = delegate.loadBitmap(uri)
                     future.setFuture(fallback)

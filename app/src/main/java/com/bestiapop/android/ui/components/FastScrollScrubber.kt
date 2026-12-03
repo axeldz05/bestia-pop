@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bestiapop.android.data.preferences.FastScrollSettings
 import com.bestiapop.android.data.preferences.FastScrollSide
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -321,6 +322,8 @@ fun FastScrollScrubber(
     var activeIndex by remember { mutableIntStateOf(0) }
     var touchY by remember { mutableFloatStateOf(0f) }
     var railHeightPx by remember { mutableFloatStateOf(0f) }
+    var scrollJob by remember { mutableStateOf<Job?>(null) }
+    var hideBubbleJob by remember { mutableStateOf<Job?>(null) }
 
     val density = LocalDensity.current
     val bubbleOffsetYPx = with(density) { 24.dp.toPx() }
@@ -391,21 +394,27 @@ fun FastScrollScrubber(
             isDragging = isDragging,
             side = side,
             onSectionSelected = { newIndex, absoluteY ->
+                hideBubbleJob?.cancel()
+                hideBubbleJob = null
                 touchY = absoluteY
                 if (newIndex != activeIndex || !isDragging) {
                     activeIndex = newIndex
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    coroutineScope.launch {
-                        listState.scrollToItem(sections[newIndex].itemIndex)
-                    }
+                    scrollJob?.cancel()
+                    scrollJob =
+                        coroutineScope.launch {
+                            listState.scrollToItem(sections[newIndex].itemIndex)
+                        }
                 }
                 isDragging = true
             },
             onDragEnd = {
-                coroutineScope.launch {
-                    delay(250)
-                    isDragging = false
-                }
+                hideBubbleJob?.cancel()
+                hideBubbleJob =
+                    coroutineScope.launch {
+                        delay(250)
+                        isDragging = false
+                    }
             },
             modifier =
                 Modifier
@@ -530,27 +539,12 @@ fun FastScrollRail(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             sections.forEachIndexed { index, section ->
-                val isTouched = index == activeIndex && isDragging
-                val isCurrent = index == currentVisibleIndex
-                val scale by animateFloatAsState(
-                    targetValue =
-                        if (isTouched) {
-                            1.5f
-                        } else if (isCurrent) {
-                            1.2f
-                        } else {
-                            1.0f
-                        },
-                    animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
-                    label = "fastScrollCharScale",
-                )
-                val itemBackground =
-                    if (isCurrent && !isDragging) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                    } else {
-                        androidx.compose.ui.graphics.Color.Transparent
-                    }
-                Box(
+                FastScrollRailLetter(
+                    label = section.label,
+                    isTouched = index == activeIndex && isDragging,
+                    isCurrent = index == currentVisibleIndex,
+                    isDragging = isDragging,
+                    fontSize = fontSize,
                     modifier =
                         Modifier
                             .weight(1f)
@@ -571,30 +565,60 @@ fun FastScrollRail(
                                     }
                                 }
                             },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = section.label,
-                        fontSize = fontSize,
-                        lineHeight = fontSize,
-                        fontWeight = if (isTouched || isCurrent) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        color =
-                            if (isTouched || isCurrent) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-                            },
-                        textAlign = TextAlign.Center,
-                        modifier =
-                            Modifier
-                                .scale(scale)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(itemBackground)
-                                .padding(horizontal = 2.dp),
-                    )
-                }
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun FastScrollRailLetter(
+    label: String,
+    isTouched: Boolean,
+    isCurrent: Boolean,
+    isDragging: Boolean,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    modifier: Modifier = Modifier,
+) {
+    val scale by animateFloatAsState(
+        targetValue =
+            when {
+                isTouched -> 1.5f
+                isCurrent -> 1.2f
+                else -> 1.0f
+            },
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
+        label = "fastScrollCharScale",
+    )
+    val itemBackground =
+        if (isCurrent && !isDragging) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+        } else {
+            androidx.compose.ui.graphics.Color.Transparent
+        }
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = fontSize,
+            lineHeight = fontSize,
+            fontWeight = if (isTouched || isCurrent) FontWeight.ExtraBold else FontWeight.SemiBold,
+            color =
+                if (isTouched || isCurrent) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                },
+            textAlign = TextAlign.Center,
+            modifier =
+                Modifier
+                    .scale(scale)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(itemBackground)
+                    .padding(horizontal = 2.dp),
+        )
     }
 }
 

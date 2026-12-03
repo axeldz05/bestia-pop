@@ -1046,6 +1046,70 @@ class ProcessIdentifyRuntimeTest {
         )
     }
 
+    @Test
+    fun albumGroupWithArtworkAndUnmatchedOtherGaps_terminatesWithoutInfiniteLoop() =
+        runBlocking {
+            val s1 =
+                Song(
+                    id = 101L,
+                    uriString = "file://101.mp3",
+                    title = "Track One",
+                    artist = "Band X",
+                    album = "Album Y",
+                    artworkUri = null,
+                    year = 0,
+                    trackNumber = 0,
+                )
+            val s2 =
+                Song(
+                    id = 102L,
+                    uriString = "file://102.mp3",
+                    title = "Track Two",
+                    artist = "Band X",
+                    album = "Album Y",
+                    artworkUri = null,
+                    year = 0,
+                    trackNumber = 0,
+                )
+            val albumLookups = AtomicInteger(0)
+            val fixture =
+                fixture(
+                    songsById = mapOf(101L to s1, 102L to s2),
+                    loadScopedAlbumTracks = { _, _ ->
+                        albumLookups.incrementAndGet()
+                        null
+                    },
+                    searchAlbums = {
+                        listOf(
+                            com.bestiapop.android.data.model.CatalogAlbum(
+                                id = "alb-1",
+                                title = "Album Y",
+                                artist = "Band X",
+                                coverUrl = "https://example.com/cover.jpg",
+                            ),
+                        )
+                    },
+                    propose = { song, _, _ ->
+                        IdentifyProposal(
+                            songId = song.id,
+                            queryArtist = song.artist,
+                            queryTitle = song.title,
+                            confidence = IdentifyConfidence.NONE,
+                        )
+                    },
+                )
+            try {
+                withTimeout(TIMEOUT_MS) {
+                    fixture.runtime.submit(listOf(s1, s2)).join()
+                    fixture.runtime.awaitIdle()
+                }
+                assertEquals(1, albumLookups.get())
+                assertTrue(fixture.work.isEmpty())
+            } finally {
+                fixture.close()
+            }
+        }
+
     private companion object {
         const val TIMEOUT_MS = 5_000L
     }

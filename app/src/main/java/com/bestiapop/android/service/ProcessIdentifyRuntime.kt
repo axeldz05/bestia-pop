@@ -141,7 +141,7 @@ internal class ProcessIdentifyRuntime(
     private val workGeneration = AtomicLong(0L)
 
     @Volatile
-    private var userCancelled = false
+    private var cancelledBeforeGeneration = 0L
 
     fun submit(
         songs: List<Song>,
@@ -151,14 +151,13 @@ internal class ProcessIdentifyRuntime(
         fillGapsOnly: Boolean = false,
     ): Job {
         val gen = workGeneration.incrementAndGet()
-        userCancelled = false
         val job =
             scope.launch(ioDispatcher) {
                 val started = enqueue(songs, force, showReview, fields, fillGapsOnly)
                 if (started) {
                     runMutex.withLock {
-                        if (workGeneration.get() == gen && !userCancelled) {
-                            processUntilEmpty()
+                        if (workGeneration.get() == gen && gen >= cancelledBeforeGeneration) {
+                            processUntilEmpty(gen)
                         }
                     }
                 }
@@ -175,13 +174,13 @@ internal class ProcessIdentifyRuntime(
                 ensureHydrated()
                 val shouldRun =
                     workMutex.withLock {
-                        if (userCancelled || workGeneration.get() != gen) return@withLock false
+                        if (gen < cancelledBeforeGeneration || workGeneration.get() != gen) return@withLock false
                         snapshot?.hasRemaining == true
                     }
                 if (!shouldRun) return@launch
                 runMutex.withLock {
-                    if (!userCancelled && workGeneration.get() == gen) {
-                        processUntilEmpty()
+                    if (gen >= cancelledBeforeGeneration && workGeneration.get() == gen) {
+                        processUntilEmpty(gen)
                     }
                 }
             }
@@ -216,7 +215,7 @@ internal class ProcessIdentifyRuntime(
 
     fun cancelUser() {
         val cancelGen = workGeneration.incrementAndGet()
-        userCancelled = true
+        cancelledBeforeGeneration = cancelGen
         val jobsToCancel = ArrayList(activeWorkerJobs)
         activeWorkerJobs.clear()
         jobsToCancel.forEach { it.cancel() }
@@ -337,7 +336,7 @@ internal class ProcessIdentifyRuntime(
         ) : WorkTask
     }
 
-    private suspend fun processUntilEmpty() =
+    private suspend fun processUntilEmpty(gen: Long) =
         withContext(ioDispatcher) {
             ensureHydrated()
             var lease: AutoCloseable? = null
@@ -444,14 +443,18 @@ internal class ProcessIdentifyRuntime(
                 }
             } catch (cancelled: CancellationException) {
                 withContext(NonCancellable) {
-                    if (userCancelled) {
-                        workMutex.withLock {
-                            reviewBuffer.clear()
-                            reviewBufferFields = null
-                            snapshot = null
-                            persistLocked(null, force = true)
-                            attemptedAlbumGroupKeys.clear()
-                            songIdentityCache.clear()
+                    if (gen < cancelledBeforeGeneration) {
+                        if (workGeneration.get() == cancelledBeforeGeneration) {
+                            workMutex.withLock {
+                                if (workGeneration.get() == cancelledBeforeGeneration) {
+                                    reviewBuffer.clear()
+                                    reviewBufferFields = null
+                                    snapshot = null
+                                    persistLocked(null, force = true)
+                                    attemptedAlbumGroupKeys.clear()
+                                    songIdentityCache.clear()
+                                }
+                            }
                         }
                     } else {
                         flushReviewBuffer()
@@ -535,8 +538,8 @@ internal class ProcessIdentifyRuntime(
             knownAlbum?.artworkUri?.takeIf { it.isNotBlank() }
                 ?: catalogAlbum?.coverUrl?.takeIf { it.isNotBlank() }
 
+        attemptedAlbumGroupKeys += candidate.groupKey
         if (artworkUri.isNullOrBlank()) {
-            attemptedAlbumGroupKeys += candidate.groupKey
             val seed = candidate.songs.first()
             val otherIds = candidate.songIds.filter { it != seed.id }
             workMutex.withLock {
@@ -545,8 +548,6 @@ internal class ProcessIdentifyRuntime(
             processOne(seed.id, baseline, inFlight, listenBrainzToken)
             return
         }
-
-        applyAlbumArtwork(candidate.album, artworkUri, candidate.artist)
 
         val fillGapsIds = workMutex.withLock { snapshot?.fillGapsOnlySongIds.orEmpty().toSet() }
         val batchFields = workMutex.withLock { snapshot?.applyFields ?: IdentifyApplyFields.ALL }
@@ -557,6 +558,19 @@ internal class ProcessIdentifyRuntime(
                 batchFields = batchFields,
                 fillGapsOnlyIds = fillGapsIds,
             )
+
+        val shouldApplyArtwork =
+            batchFields.artwork ||
+                partition.artworkOnlyIds.isNotEmpty() ||
+                partition.otherGaps.any { it.id in fillGapsIds && it.artworkUri.isNullOrBlank() }
+        if (shouldApplyArtwork) {
+            applyAlbumArtwork(candidate.album, artworkUri, candidate.artist)
+            candidate.songIds.forEach { id ->
+                songIdentityCache[id]?.let { cached ->
+                    songIdentityCache[id] = cached.copy(artworkUri = artworkUri)
+                }
+            }
+        }
 
         val trackMatchResult =
             if (partition.otherGaps.isNotEmpty() && knownAlbum != null) {
@@ -583,6 +597,23 @@ internal class ProcessIdentifyRuntime(
 
         val appliedIds = (partition.artworkOnlyIds + trackMatchResult.appliedSongIds).toSet()
         val completedIds = appliedIds + trackMatchResult.reviewProposals.map { it.songId }
+
+        if (completedIds.isEmpty()) {
+            val seed = candidate.songs.first()
+            val otherIds = candidate.songIds.filter { it != seed.id }
+            workMutex.withLock {
+                inFlight.removeAll(otherIds.toSet())
+            }
+            processOne(seed.id, baseline, inFlight, listenBrainzToken)
+            return
+        }
+
+        if (trackMatchResult.appliedSongIds.isNotEmpty()) {
+            val updatedSongs =
+                dependencies.getSongs?.invoke(trackMatchResult.appliedSongIds.toList())
+                    ?: trackMatchResult.appliedSongIds.mapNotNull { dependencies.getSong(it) }
+            updatedSongs.forEach { songIdentityCache[it.id] = it }
+        }
 
         workMutex.withLock {
             commitCompletedLocked(
@@ -638,12 +669,14 @@ internal class ProcessIdentifyRuntime(
                 when (dependencies.apply(song.id, proposal, applyFields)) {
                     is IdentifyResult.Updated -> {
                         deltaUpdated = 1
+                        dependencies.getSong(song.id)?.let { songIdentityCache[it.id] = it }
                         val candArt = proposal.suggested.artworkUri
                         val candAlbum = proposal.suggested.album
                         if (applyFields.artwork && !candArt.isNullOrBlank() && !IdentifyRanking.isGenericAlbum(candAlbum)) {
                             applyAlbumArtwork(candAlbum, candArt, proposal.suggested.artist)
                             omitRemainingArtworkOnlySiblings(
                                 albumName = candAlbum,
+                                artistName = proposal.suggested.artist,
                                 seedId = song.id,
                                 inFlight = inFlight,
                             )
@@ -689,6 +722,7 @@ internal class ProcessIdentifyRuntime(
 
     private suspend fun omitRemainingArtworkOnlySiblings(
         albumName: String,
+        artistName: String,
         seedId: Long,
         inFlight: MutableSet<Long>,
     ) {
@@ -705,7 +739,15 @@ internal class ProcessIdentifyRuntime(
         val fillGapsIds = workMutex.withLock { snapshot?.fillGapsOnlySongIds.orEmpty().toSet() }
         val batchFields = workMutex.withLock { snapshot?.applyFields ?: IdentifyApplyFields.ALL }
 
-        val albumSongs = songs.filter { s -> s.album.equals(albumName, ignoreCase = true) }
+        val albumSongs =
+            songs.filter { s ->
+                s.album.equals(albumName, ignoreCase = true) &&
+                    (
+                        IdentifyRanking.isPlaceholderArtist(artistName) || IdentifyRanking.isPlaceholderArtist(s.artist) ||
+                            com.bestiapop.android.domain.util
+                                .artistsCompatible(s.artist, artistName)
+                    )
+            }
         if (albumSongs.isEmpty()) return
 
         val partition =

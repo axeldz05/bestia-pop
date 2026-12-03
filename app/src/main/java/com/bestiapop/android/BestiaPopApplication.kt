@@ -34,11 +34,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 
 class BestiaPopApplication :
     Application(),
     ImageLoaderFactory {
     private val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val playlistTargetMutexes = ConcurrentHashMap<Long, Mutex>()
+
+    internal fun launchProcessWork(block: suspend () -> Unit) {
+        processScope.launch { block() }
+    }
 
     val musicRepository: MusicRepository by lazy {
         MusicRepository(this)
@@ -51,27 +59,30 @@ class BestiaPopApplication :
             context = this,
             scope = processScope,
             onPlaylistTargetCompleted = { target, song ->
-                val pendingTracks = musicRepository.getPlaylistPendingTracks(target.playlistId)
-                val targetKeys =
-                    (TrackMatchKeys.candidateMatchKeys(target.identity) + TrackMatchKeys.candidateMatchKeys(song)).toSet()
-                val matchedPending =
-                    pendingTracks.firstOrNull { pending ->
-                        TrackMatchKeys.candidateMatchKeys(pending).any { it in targetKeys }
+                val mutex = playlistTargetMutexes.computeIfAbsent(target.playlistId) { Mutex() }
+                mutex.withLock {
+                    val pendingTracks = musicRepository.getPlaylistPendingTracks(target.playlistId)
+                    val targetKeys =
+                        (TrackMatchKeys.candidateMatchKeys(target.identity) + TrackMatchKeys.candidateMatchKeys(song)).toSet()
+                    val matchedPending =
+                        pendingTracks.firstOrNull { pending ->
+                            TrackMatchKeys.candidateMatchKeys(pending).any { it in targetKeys }
+                        }
+                    val existingSongIds =
+                        musicRepository.getPlaylistSongsOrdered(target.playlistId).mapTo(HashSet()) { it.id }
+                    if (song.id !in existingSongIds) {
+                        if (matchedPending != null) {
+                            musicRepository.addSongToPlaylist(target.playlistId, song.id, position = matchedPending.position)
+                        } else {
+                            musicRepository.addSongToPlaylist(target.playlistId, song.id)
+                        }
                     }
-                val existingSongIds =
-                    musicRepository.getPlaylistSongsOrdered(target.playlistId).mapTo(HashSet()) { it.id }
-                if (song.id !in existingSongIds) {
-                    if (matchedPending != null) {
-                        musicRepository.addSongToPlaylist(target.playlistId, song.id, position = matchedPending.position)
-                    } else {
-                        musicRepository.addSongToPlaylist(target.playlistId, song.id)
-                    }
+                    musicRepository.removePlaylistPendingTrack(
+                        playlistId = target.playlistId,
+                        artist = matchedPending?.artist ?: target.identity.artist,
+                        title = matchedPending?.title ?: target.identity.title,
+                    )
                 }
-                musicRepository.removePlaylistPendingTrack(
-                    playlistId = target.playlistId,
-                    artist = matchedPending?.artist ?: target.identity.artist,
-                    title = matchedPending?.title ?: target.identity.title,
-                )
             },
         )
     }
@@ -97,6 +108,9 @@ class BestiaPopApplication :
                     source = source,
                     allowMeteredBackgroundJob = allowMetered,
                 )
+            },
+            scheduleDeferredAutosave = {
+                OnlineDownloadServiceLauncher.scheduleDeferredAutomaticJob(this)
             },
         )
     }
@@ -247,7 +261,11 @@ class BestiaPopApplication :
             .components {
                 add(
                     com.bestiapop.android.data.network
-                        .YouTubeThumbnailInterceptor(this@BestiaPopApplication),
+                        .YouTubeThumbnailInterceptor(
+                            context = this@BestiaPopApplication,
+                            isMetered = com.bestiapop.android.data.network
+                                .ConnectivityObserver(this@BestiaPopApplication)::isMetered,
+                        ),
                 )
             }.memoryCache {
                 MemoryCache

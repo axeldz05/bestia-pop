@@ -9,8 +9,15 @@ import com.bestiapop.android.data.model.toIdentity
 import com.bestiapop.android.domain.repository.IMusicRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Coordinator for playlist CRUD operations, song assignments, reordering, and detail flows.
@@ -21,6 +28,11 @@ class PlaylistCoordinator(
     private val repository: IMusicRepository,
     private val onPlaylistDeleted: (Long) -> Unit = {},
 ) {
+    private val reorderMutex = Mutex()
+    private val pendingReorderTargets = ConcurrentHashMap<Long, List<Long>>()
+    private val _pendingReorderPlaylistIds = MutableStateFlow<Set<Long>>(emptySet())
+    val pendingReorderPlaylistIds: StateFlow<Set<Long>> = _pendingReorderPlaylistIds.asStateFlow()
+
     fun getPlaylistSongsFlow(playlistId: Long): Flow<List<Song>> = repository.getPlaylistSongsFlow(playlistId)
 
     fun getPlaylistDetailsFlow(playlistId: Long): Flow<Pair<Playlist, List<Song>>?> = repository.getPlaylistDetailsFlow(playlistId)
@@ -144,8 +156,18 @@ class PlaylistCoordinator(
         playlistId: Long,
         songIds: List<Long>,
     ) {
+        pendingReorderTargets[playlistId] = songIds
+        _pendingReorderPlaylistIds.update { it + playlistId }
         scope.launch {
-            repository.reorderPlaylistSongs(playlistId, songIds)
+            reorderMutex.withLock {
+                while (true) {
+                    val latest = pendingReorderTargets.remove(playlistId) ?: break
+                    repository.reorderPlaylistSongs(playlistId, latest)
+                }
+            }
+            if (!pendingReorderTargets.containsKey(playlistId)) {
+                _pendingReorderPlaylistIds.update { it - playlistId }
+            }
         }
     }
 

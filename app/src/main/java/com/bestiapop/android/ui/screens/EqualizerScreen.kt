@@ -622,6 +622,7 @@ fun EqualizerScreen(
                     )
                     TextButton(
                         onClick = { showCustomPresetDialog = true },
+                        enabled = eqSettings.enabled,
                         contentPadding = PaddingValues(horizontal = 8.dp),
                     ) {
                         Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -639,6 +640,7 @@ fun EqualizerScreen(
                         val isSelected = effectivePresetName == preset.name
                         FilterChip(
                             selected = isSelected,
+                            enabled = eqSettings.enabled,
                             onClick = { viewModel.setEqualizerPreset(preset.name, activeRule) },
                             label = {
                                 Text(
@@ -658,6 +660,7 @@ fun EqualizerScreen(
                         item {
                             FilterChip(
                                 selected = true,
+                                enabled = eqSettings.enabled,
                                 onClick = {},
                                 label = {
                                     Text(
@@ -715,14 +718,14 @@ fun EqualizerScreen(
                         ) {
                             IconButton(
                                 onClick = { viewModel.setEqualizerBandCount(effectiveBandCount - 1, activeRule) },
-                                enabled = effectiveBandCount > MIN_EQUALIZER_BANDS,
+                                enabled = eqSettings.enabled && effectiveBandCount > MIN_EQUALIZER_BANDS,
                                 modifier = Modifier.size(34.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Remove,
                                     contentDescription = "Menos bandas",
                                     tint =
-                                        if (effectiveBandCount > MIN_EQUALIZER_BANDS) {
+                                        if (eqSettings.enabled && effectiveBandCount > MIN_EQUALIZER_BANDS) {
                                             MaterialTheme.colorScheme.primary
                                         } else {
                                             MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
@@ -745,14 +748,14 @@ fun EqualizerScreen(
 
                             IconButton(
                                 onClick = { viewModel.setEqualizerBandCount(effectiveBandCount + 1, activeRule) },
-                                enabled = effectiveBandCount < MAX_EQUALIZER_BANDS,
+                                enabled = eqSettings.enabled && effectiveBandCount < MAX_EQUALIZER_BANDS,
                                 modifier = Modifier.size(34.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Add,
                                     contentDescription = "Más bandas",
                                     tint =
-                                        if (effectiveBandCount < MAX_EQUALIZER_BANDS) {
+                                        if (eqSettings.enabled && effectiveBandCount < MAX_EQUALIZER_BANDS) {
                                             MaterialTheme.colorScheme.primary
                                         } else {
                                             MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)

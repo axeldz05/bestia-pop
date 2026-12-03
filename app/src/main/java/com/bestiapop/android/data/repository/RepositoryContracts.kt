@@ -21,7 +21,10 @@ import com.bestiapop.android.data.util.CrashReporter
 import com.bestiapop.android.data.util.MusicFileStore
 import com.bestiapop.android.data.util.StorageUtils
 import com.bestiapop.android.domain.repository.LibraryScanProgress
+import com.bestiapop.android.domain.util.IdentifyRanking
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -303,6 +306,8 @@ internal object ProductionRepositoryMetadataSource : RepositoryMetadataSource {
                 durationMs = durationMs.takeIf { it > 0L },
                 limit = limit,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             e.printStackTrace()
             emptyList()
@@ -396,17 +401,68 @@ internal data class MusicRepositoryDependencies(
     val downloadCallFactory: okhttp3.Call.Factory,
     val metadataSource: RepositoryMetadataSource,
     val downloadRetryDelay: suspend (Long) -> Unit,
+    val ensureTransferAllowed: suspend () -> Unit = {},
 )
 
-internal fun productionDependencies(context: Context) =
-    MusicRepositoryDependencies(
+/** MusicBrainz WS2 recording search using unified [TrackMeta] identity. */
+internal suspend fun RepositoryMetadataSource.searchMusicBrainzRecordings(
+    expected: TrackMeta,
+    limit: Int = 25,
+): List<OnlineCatalogTrack> {
+    if (this === ProductionRepositoryMetadataSource) {
+        return try {
+            com.bestiapop.android.data.network.MusicBrainzClient
+                .searchRecordings(expected = expected, limit = limit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.printStackTrace()
+            emptyList()
+        }
+    }
+    val query =
+        IdentifyRanking.catalogSearchText(
+            artist = expected.artist,
+            title = expected.title,
+            album = expected.album,
+            artistIsPlaceholder = IdentifyRanking.isPlaceholderArtist(expected.artist),
+        )
+    if (query.isEmpty()) return emptyList()
+    return searchMusicBrainzRecordings(
+        query = query,
+        durationMs = expected.durationMs.coerceAtLeast(0L),
+        limit = limit,
+    )
+}
+
+internal fun productionDependencies(context: Context): MusicRepositoryDependencies {
+    val connectivity =
+        com.bestiapop.android.data.network
+            .ConnectivityObserver(context)
+    val downloadPrefs =
+        com.bestiapop.android.data.preferences
+            .DownloadPreferencesRepository(context)
+    return MusicRepositoryDependencies(
         db = AppDatabase.getDatabase(context),
-        streamResolver = StreamResolver(),
+        streamResolver = StreamResolver(isMetered = connectivity::isMetered),
         audioStore = AndroidRepositoryFileStore(MusicFileStore(context)),
         downloadCallFactory = com.bestiapop.android.data.network.HttpClients.transfer,
         metadataSource = ProductionRepositoryMetadataSource,
         downloadRetryDelay = { millis -> delay(millis) },
+        ensureTransferAllowed = {
+            if (!connectivity.isCurrentlyOnline()) {
+                throw com.bestiapop.android.data.repository.DownloadTransferBlockedException(
+                    com.bestiapop.android.data.model.OfflineMessages.connectionDisabled,
+                )
+            }
+            if (connectivity.isMetered() && !downloadPrefs.settingsFlow.first().downloadOnMeteredNetwork) {
+                throw com.bestiapop.android.data.repository.DownloadTransferBlockedException(
+                    com.bestiapop.android.data.model.DownloadMessages.blockedOnMetered,
+                )
+            }
+        },
     )
+}
 
 internal class RepositoryIdentityCache(
     private val musicDao: com.bestiapop.android.data.db.MusicDao,

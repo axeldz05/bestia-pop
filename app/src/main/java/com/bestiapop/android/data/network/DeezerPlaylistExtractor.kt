@@ -6,9 +6,12 @@ import com.bestiapop.android.data.model.PlaylistPlatform
 import com.bestiapop.android.data.model.TrackIdentity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 
 object DeezerPlaylistExtractor {
     private const val DEEZER_API_BASE = "https://api.deezer.com"
@@ -66,40 +69,9 @@ object DeezerPlaylistExtractor {
                 }
 
                 val tracks = mutableListOf<TrackIdentity>()
-                for (i in 0 until trackData.length()) {
-                    val trackObj = trackData.optJSONObject(i) ?: continue
-                    val trackTitle = trackObj.optString("title").trim()
-                    if (trackTitle.isBlank()) continue
+                parseDeezerTrackPage(trackData, tracks)
 
-                    val artistName =
-                        trackObj
-                            .optJSONObject("artist")
-                            ?.optString("name")
-                            ?.trim()
-                            .orEmpty()
-                    val albumObj = trackObj.optJSONObject("album")
-                    val albumName = albumObj?.optString("title")?.trim().orEmpty()
-                    val durationSec = trackObj.optLong("duration", 0L)
-                    val trackCover =
-                        albumObj
-                            ?.optString("cover_medium")
-                            ?.ifBlank {
-                                albumObj.optString("cover_big")
-                            }?.takeIf { it.isNotBlank() } ?: coverUrl
-
-                    tracks.add(
-                        TrackIdentity(
-                            title = trackTitle,
-                            artist = artistName,
-                            album = albumName.ifBlank { title },
-                            artworkUri = trackCover,
-                            durationMs = durationSec * 1000L,
-                            trackNumber = i + 1,
-                        ),
-                    )
-                }
-
-                var nextUrl = root.optJSONObject("tracks")?.optString("next")?.takeIf { it.isNotBlank() }
+                var nextUrl = root.optJSONObject("tracks")?.optString("next")?.takeIf { isValidDeezerPaginationUrl(it) }
                 var pageCount = 0
                 while (!nextUrl.isNullOrBlank() && pageCount < 20 && tracks.size < 500) {
                     pageCount++
@@ -114,41 +86,16 @@ object DeezerPlaylistExtractor {
                             HttpClients.api
                                 .newCall(nextReq)
                                 .execute()
-                                .use { it.body?.string().orEmpty() }
+                                .use { response ->
+                                    if (!response.isSuccessful) "" else response.body?.string().orEmpty()
+                                }
+                        if (nextJson.isBlank()) break
                         val nextRoot = JSONObject(nextJson)
                         val nextData = nextRoot.optJSONArray("data") ?: break
-                        for (i in 0 until nextData.length()) {
-                            val trackObj = nextData.optJSONObject(i) ?: continue
-                            val trackTitle = trackObj.optString("title").trim()
-                            if (trackTitle.isBlank()) continue
-                            val artistName =
-                                trackObj
-                                    .optJSONObject("artist")
-                                    ?.optString("name")
-                                    ?.trim()
-                                    .orEmpty()
-                            val albumObj = trackObj.optJSONObject("album")
-                            val albumName = albumObj?.optString("title")?.trim().orEmpty()
-                            val durationSec = trackObj.optLong("duration", 0L)
-                            val trackCover =
-                                albumObj
-                                    ?.optString("cover_medium")
-                                    ?.ifBlank {
-                                        albumObj.optString("cover_big")
-                                    }?.takeIf { it.isNotBlank() } ?: coverUrl
-
-                            tracks.add(
-                                TrackIdentity(
-                                    title = trackTitle,
-                                    artist = artistName,
-                                    album = albumName.ifBlank { title },
-                                    artworkUri = trackCover,
-                                    durationMs = durationSec * 1000L,
-                                    trackNumber = tracks.size + 1,
-                                ),
-                            )
-                        }
-                        nextUrl = nextRoot.optString("next").takeIf { it.isNotBlank() }
+                        parseDeezerTrackPage(nextData, tracks)
+                        nextUrl = nextRoot.optString("next").takeIf { isValidDeezerPaginationUrl(it) }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                         break
                     }
@@ -167,6 +114,47 @@ object DeezerPlaylistExtractor {
                 )
             }
         }
+
+    private fun isValidDeezerPaginationUrl(url: String?): Boolean {
+        val parsed = url?.takeIf { it.isNotBlank() }?.toHttpUrlOrNull() ?: return false
+        return parsed.isHttps && parsed.host.equals("api.deezer.com", ignoreCase = true)
+    }
+
+    private fun parseDeezerTrackPage(
+        data: JSONArray,
+        tracks: MutableList<TrackIdentity>,
+    ) {
+        for (i in 0 until data.length()) {
+            val trackObj = data.optJSONObject(i) ?: continue
+            val trackTitle = trackObj.optString("title").trim()
+            if (trackTitle.isBlank()) continue
+            val artistName =
+                trackObj
+                    .optJSONObject("artist")
+                    ?.optString("name")
+                    ?.trim()
+                    .orEmpty()
+            val albumObj = trackObj.optJSONObject("album")
+            val albumName = albumObj?.optString("title")?.trim().orEmpty()
+            val durationSec = trackObj.optLong("duration", 0L)
+            val trackCover =
+                albumObj
+                    ?.optString("cover_medium")
+                    ?.ifBlank { albumObj.optString("cover_big") }
+                    ?.takeIf { it.isNotBlank() }
+
+            tracks.add(
+                TrackIdentity(
+                    title = trackTitle,
+                    artist = artistName,
+                    album = albumName,
+                    artworkUri = trackCover,
+                    durationMs = durationSec * 1000L,
+                    trackNumber = tracks.size + 1,
+                ),
+            )
+        }
+    }
 
     suspend fun fetchTrack(trackId: String): Result<TrackIdentity> =
         withContext(Dispatchers.IO) {

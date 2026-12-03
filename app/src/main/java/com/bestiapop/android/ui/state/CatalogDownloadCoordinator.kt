@@ -71,6 +71,7 @@ internal class CatalogDownloadCoordinator(
         apply: suspend (List<OnlineCatalogTrack>) -> OnlineCatalogTrack?,
     ) -> Unit,
     private val isOnline: () -> Boolean = { true },
+    private val isMeteredDownloadBlocked: () -> Boolean = { false },
     private val onInspectPlaylistUrl: (String) -> Unit = {},
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -152,6 +153,15 @@ internal class CatalogDownloadCoordinator(
         return true
     }
 
+    private fun checkDownloadNetworkAllowed(): Boolean {
+        if (!checkOnline()) return false
+        if (isMeteredDownloadBlocked()) {
+            toast(DownloadMessages.blockedOnMetered)
+            return false
+        }
+        return true
+    }
+
     /**
      * Level 2: Shared pre-flight validation, status checks, and feedback toast for downloading any online track.
      */
@@ -160,7 +170,7 @@ internal class CatalogDownloadCoordinator(
         source: ActiveDownloadSource,
         enqueue: suspend () -> Unit,
     ): Boolean {
-        if (!checkOnline()) return false
+        if (!checkDownloadNetworkAllowed()) return false
         val key = TrackMatchKeys.downloadIdFor(meta.artist, meta.title)
         if (key.isEmpty()) {
             toast(DownloadMessages.missingArtistOrTitle)
@@ -324,7 +334,7 @@ internal class CatalogDownloadCoordinator(
         localRemoteSongs: List<Song>,
         candidates: List<CatalogTrackCandidate>,
     ) {
-        if (!checkOnline()) return
+        if (!checkDownloadNetworkAllowed()) return
         scope.launch {
             clearBatchConflictPolicy()
             val library = repository.allSongsFlow.firstOrNull().orEmpty()
@@ -576,6 +586,7 @@ internal class CatalogDownloadCoordinator(
         toastQueued: Boolean = false,
     ) {
         if (items.isEmpty()) return
+        if (!checkDownloadNetworkAllowed()) return
         if (toastQueued) {
             toastDownloadsQueued(false, items.size)
         }
@@ -607,6 +618,7 @@ internal class CatalogDownloadCoordinator(
             }
 
         val successCount = AtomicInteger(0)
+        val conflictCount = AtomicInteger(0)
         coroutineScope {
             queued
                 .map { (item, downloadId, safeIndex) ->
@@ -622,12 +634,19 @@ internal class CatalogDownloadCoordinator(
                                 lookupIdentity = item.lookupIdentity,
                                 batchId = batchId,
                             )
-                        if (result.isSuccess) successCount.incrementAndGet()
+                        if (result.isSuccess) {
+                            successCount.incrementAndGet()
+                        } else if (result.exceptionOrNull() is com.bestiapop.android.data.model.DuplicateSongException) {
+                            conflictCount.incrementAndGet()
+                        }
                     }
                 }.awaitAll()
         }
 
-        toast(DownloadMessages.batchProcessed(successCount.get(), queued.size))
+        val immediateTotal = (queued.size - conflictCount.get()).coerceAtLeast(0)
+        if (immediateTotal > 0) {
+            toast(DownloadMessages.batchProcessed(successCount.get(), immediateTotal))
+        }
     }
 
     suspend fun enqueuePendingDownloads(

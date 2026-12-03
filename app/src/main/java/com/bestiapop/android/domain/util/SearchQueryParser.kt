@@ -93,55 +93,59 @@ object SearchQueryParser {
         }
 
         val ranges = mutableListOf<IntRange>()
-        var working = TrackMatchKeys.normalize(trimmed)
-
-        // 1. Check explicit year ranges: "2000-2010", "1970 a 1985"
-        YEAR_RANGE_REGEX.findAll(working).forEach { match ->
-            val y1 = match.groupValues[1].toIntOrNull()
-            val y2 = match.groupValues[2].toIntOrNull()
-            if (y1 != null && y2 != null) {
-                val start = minOf(y1, y2)
-                val end = maxOf(y1, y2)
-                ranges.add(start..end)
-                working = working.replaceRange(match.range, " ")
+        // 1. Extract explicit year ranges before TrackMatchKeys.normalize replaces '-' with spaces.
+        val afterYearRanges =
+            stripMatches(trimmed, YEAR_RANGE_REGEX) { match ->
+                val y1 = match.groupValues[1].toIntOrNull()
+                val y2 = match.groupValues[2].toIntOrNull()
+                if (y1 != null && y2 != null) {
+                    ranges.add(minOf(y1, y2)..maxOf(y1, y2))
+                    true
+                } else {
+                    false
+                }
             }
-        }
+        var working = TrackMatchKeys.normalize(afterYearRanges)
 
         // 2. Check multi-decade combinations: "70 y 80", "80s & 90s"
-        MULTI_DECADE_REGEX.findAll(working).forEach { match ->
-            val d1 = parseDecadeChunk(match.groupValues[1])
-            val d2 = parseDecadeChunk(match.groupValues[2])
-            if (d1 != null) ranges.add(d1)
-            if (d2 != null) ranges.add(d2)
-            if (d1 != null || d2 != null) {
-                working = working.replaceRange(match.range, " ")
+        working =
+            stripMatches(working, MULTI_DECADE_REGEX) { match ->
+                val d1 = parseDecadeChunk(match.groupValues[1])
+                val d2 = parseDecadeChunk(match.groupValues[2])
+                if (d1 != null) ranges.add(d1)
+                if (d2 != null) ranges.add(d2)
+                d1 != null || d2 != null
             }
-        }
 
         // 3. Check 2000 decade expressions: "2000", "2000s", "los 2000", "dos mil", "dosmiles"
-        YEAR_2000_DECADE_REGEX.findAll(working).forEach { match ->
-            // "2000" can span 2000..2009 (and accommodate 2000-2010)
-            ranges.add(2000..2010)
-            working = working.replaceRange(match.range, " ")
-        }
+        working =
+            stripMatches(working, YEAR_2000_DECADE_REGEX) {
+                // "2000" can span 2000..2009 (and accommodate 2000-2010)
+                ranges.add(2000..2010)
+                true
+            }
 
         // 4. Check Spanish named decades: "ochentas", "setentas", "noventas", "sesentas", "cincuentas"
         for ((nameRegex, range) in SPANISH_NAMED_DECADE_REGEXES) {
-            nameRegex.findAll(working).forEach { match ->
-                ranges.add(range)
-                working = working.replaceRange(match.range, " ")
-            }
+            working =
+                stripMatches(working, nameRegex) {
+                    ranges.add(range)
+                    true
+                }
         }
 
         // 5. Check single decades: "70s", "los 80", "del 70", or standalone "70"
-        PREFIXED_OR_SUFFIXED_DECADE_REGEX.findAll(working).forEach { match ->
-            val digits = match.groupValues[1].ifEmpty { match.groupValues[2] }
-            val decadeRange = parse2DigitDecade(digits)
-            if (decadeRange != null) {
-                ranges.add(decadeRange)
-                working = working.replaceRange(match.range, " ")
+        working =
+            stripMatches(working, PREFIXED_OR_SUFFIXED_DECADE_REGEX) { match ->
+                val digits = match.groupValues[1].ifEmpty { match.groupValues[2] }
+                val decadeRange = parse2DigitDecade(digits)
+                if (decadeRange != null) {
+                    ranges.add(decadeRange)
+                    true
+                } else {
+                    false
+                }
             }
-        }
         if (ranges.isEmpty()) {
             STANDALONE_DECADE_REGEX.matchEntire(working.trim())?.let { match ->
                 val digits = match.groupValues[1]
@@ -154,13 +158,16 @@ object SearchQueryParser {
         }
 
         // 6. Check single 4-digit exact years (e.g. 1984, 1999) if not already consumed
-        EXACT_YEAR_REGEX.findAll(working).forEach { match ->
-            val yr = match.groupValues[1].toIntOrNull()
-            if (yr != null) {
-                ranges.add(yr..yr)
-                working = working.replaceRange(match.range, " ")
+        working =
+            stripMatches(working, EXACT_YEAR_REGEX) { match ->
+                val yr = match.groupValues[1].toIntOrNull()
+                if (yr != null) {
+                    ranges.add(yr..yr)
+                    true
+                } else {
+                    false
+                }
             }
-        }
 
         // Clean up remaining text query
         // Strip filler phrases left by decade patterns: "de los", "de las", "anos", "del"
@@ -181,6 +188,15 @@ object SearchQueryParser {
             isLyricSearchCandidate = isLyricCandidate,
         )
     }
+
+    private inline fun stripMatches(
+        input: String,
+        regex: Regex,
+        crossinline onMatch: (MatchResult) -> Boolean,
+    ): String =
+        regex.replace(input) { match ->
+            if (onMatch(match)) " " else match.value
+        }
 
     private fun parseDecadeChunk(chunk: String): IntRange? {
         val clean = chunk.trim().lowercase()

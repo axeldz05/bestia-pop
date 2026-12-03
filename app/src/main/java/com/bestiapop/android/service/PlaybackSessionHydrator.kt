@@ -76,6 +76,8 @@ internal class PlaybackSessionHydrator(
         }
     }
 
+    fun hasPendingExternalPlaybackModes(): Boolean = pendingExternalPlaybackModes != null
+
     fun consumePendingExternalPlaybackModes(): Pair<Boolean, RepeatMode>? {
         val modes = pendingExternalPlaybackModes ?: return null
         pendingExternalPlaybackModes = null

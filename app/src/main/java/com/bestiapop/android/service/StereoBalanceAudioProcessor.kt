@@ -164,9 +164,11 @@ class StereoBalanceAudioProcessor : BaseAudioProcessor() {
             }
 
             else -> {
-                // Interleaved multi-channel (> 2 channels): process stereo pair L and R, pass through remaining channels.
+                // Interleaved multi-channel (> 2 channels): apply L/R gains on ch 0/1 and balanced boost/attenuation on remaining channels.
+                val centerGain = (effLeft + effRight) * 0.5f
                 val capL = computeCapacity(effLeft)
                 val capR = computeCapacity(effRight)
+                val capCenter = computeCapacity(centerGain)
                 var i = position
                 var channel = 0
                 while (i + 2 <= limit) {
@@ -175,7 +177,7 @@ class StereoBalanceAudioProcessor : BaseAudioProcessor() {
                         when (channel % channels) {
                             0 -> scaleSample(sample, effLeft, capL)
                             1 -> scaleSample(sample, effRight, capR)
-                            else -> sample
+                            else -> scaleSample(sample, centerGain, capCenter)
                         }
                     output.putShort(outSample)
                     i += 2
@@ -239,7 +241,12 @@ class StereoBalanceAudioProcessor : BaseAudioProcessor() {
                         }
 
                         else -> {
-                            PcmSampleHelper.copyRawSample(inputBuffer, i, output, encoding)
+                            val raw = PcmSampleHelper.readNormalizedSample(inputBuffer, i, encoding)
+                            PcmSampleHelper.writeNormalizedSample(
+                                output,
+                                encoding,
+                                scaleNormalizedSample(raw, monoGain, monoCap),
+                            )
                         }
                     }
                     channel++

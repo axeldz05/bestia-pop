@@ -10,6 +10,7 @@ import com.bestiapop.android.data.db.MusicDao
 import com.bestiapop.android.data.db.SongColumnIndices
 import com.bestiapop.android.data.db.toSong
 import com.bestiapop.android.data.model.Song
+import com.bestiapop.android.data.model.isRemote
 import com.bestiapop.android.data.util.AlbumArtworkCache
 import com.bestiapop.android.data.util.AudioFileMetadata
 import com.bestiapop.android.data.util.AudioTagReader
@@ -80,9 +81,10 @@ internal class LibraryScanOperator(
                 val indices = SongColumnIndices.from(it)
                 while (it.moveToNext()) {
                     val song = it.toSong(indices)
-                    val tickName = song.title.ifBlank { song.folderPath.substringAfterLast('/') }
+                    val fileName = song.folderPath.substringAfterLast('/')
+                    val tickName = song.title.ifBlank { fileName }
                     ticker.tick(tickName)
-                    if (!isRealMusicTrack(song.durationMs, song.folderPath)) continue
+                    if (!isRealMusicTrack(song.durationMs, song.folderPath, fileName = fileName)) continue
                     if (SongPathNormalizer.isUnderBestiaPop(song.folderPath) ||
                         SongPathNormalizer.isUnderBestiaPop(song.uriString)
                     ) {
@@ -247,7 +249,7 @@ internal class LibraryScanOperator(
                 com.bestiapop.android.data.util
                     .sha256Hex(identifier, 24)
             val artFile = File(artDir, "art_$hash.jpg")
-            val tempFile = File(artDir, "art_${hash}_tmp.jpg")
+            val tempFile = File(artDir, "art_${hash}_${java.util.UUID.randomUUID()}.tmp")
             tempFile.outputStream().use { out -> out.write(pictureBytes) }
             if (!tempFile.renameTo(artFile)) {
                 tempFile.copyTo(artFile, overwrite = true)
@@ -289,11 +291,15 @@ internal class LibraryScanOperator(
         LibraryDedupSets(
             existingKeys =
                 existing
+                    .asSequence()
+                    .filter { !it.isRemote }
                     .mapNotNull { song ->
                         TrackMatchKeys.matchKey(song.artist, song.title).takeIf { it.isNotEmpty() }
                     }.toHashSet(),
             existingPaths =
                 existing
+                    .asSequence()
+                    .filter { !it.isRemote }
                     .flatMap { song ->
                         listOfNotNull(
                             SongPathNormalizer.resolveFilePath(song.uriString, song.folderPath),
@@ -306,10 +312,18 @@ internal class LibraryScanOperator(
 
     private suspend fun persistInsertedSongs(scanned: List<Song>): List<Song> {
         if (scanned.isEmpty()) return emptyList()
-        musicDao.insertSongs(scanned)
+        val preExistingUris =
+            scanned
+                .map { it.uriString }
+                .chunked(IDENTITY_SONG_ID_CHUNK)
+                .flatMap { chunk -> musicDao.getSongsByUris(chunk) }
+                .mapTo(HashSet()) { it.uriString }
+        val toInsert = scanned.filterNot { it.uriString in preExistingUris }
+        if (toInsert.isEmpty()) return emptyList()
+        musicDao.insertSongs(toInsert)
         identityCache.invalidate()
         val inserted =
-            scanned
+            toInsert
                 .map { it.uriString }
                 .chunked(IDENTITY_SONG_ID_CHUNK)
                 .flatMap { chunk -> musicDao.getSongsByUris(chunk) }

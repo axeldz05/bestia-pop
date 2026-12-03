@@ -115,4 +115,25 @@ class SearchQueryParserTest {
         assertFalse(parsed66.hasYearConstraint)
         assertEquals(listOf("route", "66"), parsed66.textTokens)
     }
+
+    @Test
+    fun parse_multipleTemporalTokens_doesNotThrowIndexOutOfBounds() {
+        val multiYears = SearchQueryParser.parse("1980 1990 2005")
+        assertTrue(multiYears.hasYearConstraint)
+        assertTrue(multiYears.matchesYear(1980))
+        assertTrue(multiYears.matchesYear(1990))
+        assertTrue(multiYears.matchesYear(2005))
+
+        val multiDecades = SearchQueryParser.parse("rock 70s 80s 90s")
+        assertTrue(multiDecades.hasYearConstraint)
+        assertTrue(multiDecades.matchesYear(1975))
+        assertTrue(multiDecades.matchesYear(1985))
+        assertTrue(multiDecades.matchesYear(1995))
+        assertEquals(listOf("rock"), multiDecades.textTokens)
+
+        val multiSpans = SearchQueryParser.parse("2000-2005 2010-2015 pop")
+        assertTrue(multiSpans.matchesYear(2003))
+        assertTrue(multiSpans.matchesYear(2012))
+        assertEquals(listOf("pop"), multiSpans.textTokens)
+    }
 }

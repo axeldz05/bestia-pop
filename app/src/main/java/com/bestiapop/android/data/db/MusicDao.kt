@@ -286,7 +286,8 @@ interface MusicDao {
                 WHERE playlist_pending_tracks.playlistId = playlists.playlistId AND playlist_pending_tracks.artworkUri IS NOT NULL AND playlist_pending_tracks.artworkUri != '' 
                 ORDER BY playlist_pending_tracks.position ASC, playlist_pending_tracks.id ASC 
                 LIMIT 1
-            )) AS coverUri, 
+            )) AS coverUri,
+            NULLIF(playlists.coverUri, '') AS explicitCoverUri,
             (
                 (SELECT COUNT(*) FROM playlist_song_cross_ref WHERE playlist_song_cross_ref.playlistId = playlists.playlistId) +
                 (SELECT COUNT(*) FROM playlist_pending_tracks WHERE playlist_pending_tracks.playlistId = playlists.playlistId)
@@ -301,6 +302,9 @@ interface MusicDao {
     @Query("SELECT * FROM playlists WHERE playlistId = :playlistId")
     suspend fun getPlaylistById(playlistId: Long): PlaylistEntity?
 
+    @Query("SELECT COUNT(*) FROM playlists WHERE coverUri = :coverUri")
+    suspend fun countPlaylistsWithCover(coverUri: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
 
@@ -312,6 +316,13 @@ interface MusicDao {
 
     @Query("DELETE FROM playlist_song_cross_ref WHERE playlistId = :playlistId")
     suspend fun clearPlaylistSongs(playlistId: Long)
+
+    @Transaction
+    suspend fun deletePlaylistWithRefs(playlistId: Long) {
+        clearPlaylistSongs(playlistId)
+        clearPlaylistPendingTracks(playlistId)
+        deletePlaylist(playlistId)
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addSongToPlaylist(ref: PlaylistSongCrossRef)
@@ -345,8 +356,63 @@ interface MusicDao {
         addSongsToPlaylist(refs)
     }
 
-    @Query("SELECT MAX(position) FROM playlist_song_cross_ref WHERE playlistId = :playlistId")
+    @Query(
+        """
+        SELECT MAX(pos) FROM (
+            SELECT MAX(position) AS pos FROM playlist_song_cross_ref WHERE playlistId = :playlistId
+            UNION ALL
+            SELECT MAX(position) AS pos FROM playlist_pending_tracks WHERE playlistId = :playlistId
+        )
+        """,
+    )
     suspend fun getMaxPositionInPlaylist(playlistId: Long): Int?
+
+    @Transaction
+    suspend fun appendSongToPlaylistTransaction(
+        playlistId: Long,
+        songId: Long,
+        position: Int? = null,
+    ) {
+        val targetPos = position ?: ((getMaxPositionInPlaylist(playlistId) ?: -1) + 1)
+        addSongToPlaylist(
+            PlaylistSongCrossRef(
+                playlistId = playlistId,
+                songId = songId,
+                position = targetPos,
+            ),
+        )
+    }
+
+    @Transaction
+    suspend fun appendSongsToPlaylistTransaction(
+        playlistId: Long,
+        songIds: List<Long>,
+    ) {
+        if (songIds.isEmpty()) return
+        val startPos = (getMaxPositionInPlaylist(playlistId) ?: -1) + 1
+        val refs =
+            songIds.mapIndexed { index, songId ->
+                PlaylistSongCrossRef(
+                    playlistId = playlistId,
+                    songId = songId,
+                    position = startPos + index,
+                )
+            }
+        addSongsToPlaylist(refs)
+    }
+
+    @Transaction
+    suspend fun rematchPendingTracksTransaction(
+        refsToAdd: List<PlaylistSongCrossRef>,
+        pendingIdsToDelete: List<Long>,
+    ) {
+        if (refsToAdd.isNotEmpty()) {
+            addSongsToPlaylist(refsToAdd)
+        }
+        for (id in pendingIdsToDelete) {
+            deletePlaylistPendingTrackById(id)
+        }
+    }
 
     @Query(
         "DELETE FROM playlist_song_cross_ref WHERE id = (SELECT id FROM playlist_song_cross_ref WHERE playlistId = :playlistId AND songId = :songId ORDER BY position ASC, id ASC LIMIT 1)",
@@ -393,29 +459,7 @@ interface MusicDao {
     )
     suspend fun getCoPlaylistSongIds(songId: Long): List<Long>
 
-    @Query(
-        """
-        SELECT 
-            playlistId, 
-            name, 
-            description, 
-            COALESCE(
-                NULLIF(coverUri, ''),
-                (SELECT songs.artworkUri FROM songs 
-                 INNER JOIN playlist_song_cross_ref AS refs ON refs.songId = songs.id 
-                 WHERE refs.playlistId = playlists.playlistId AND songs.artworkUri IS NOT NULL AND songs.artworkUri != '' 
-                 ORDER BY refs.position ASC, refs.id ASC 
-                 LIMIT 1),
-                (SELECT ppt.artworkUri FROM playlist_pending_tracks AS ppt
-                 WHERE ppt.playlistId = playlists.playlistId AND ppt.artworkUri IS NOT NULL AND ppt.artworkUri != ''
-                 ORDER BY ppt.position ASC, ppt.id ASC
-                 LIMIT 1)
-            ) AS coverUri, 
-            createdAt 
-        FROM playlists 
-        WHERE playlistId = :playlistId
-        """,
-    )
+    @Query("SELECT * FROM playlists WHERE playlistId = :playlistId")
     fun getPlaylistByIdFlow(playlistId: Long): Flow<PlaylistEntity?>
 
     @Query("UPDATE playlist_pending_tracks SET artworkUri = :artworkUri WHERE id = :id")

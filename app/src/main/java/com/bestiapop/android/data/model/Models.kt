@@ -238,9 +238,44 @@ data class Playlist(
     val name: String,
     val description: String? = null,
     val coverUri: String? = null,
+    val explicitCoverUri: String? = null,
     val songCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
 )
+
+/**
+ * Interleaves ordered local playlist entries with sparse [pending] entries positioned at their
+ * respective [pendingPosition] slots without losing relative ordering.
+ */
+fun <L, P, R> interleaveOrderedPlaylistItems(
+    locals: List<L>,
+    pending: List<P>,
+    pendingPosition: (P) -> Int,
+    onPending: (position: Int, pending: P) -> R,
+    onLocal: (position: Int, localIndex: Int, local: L) -> R,
+): List<R> {
+    if (pending.isEmpty()) {
+        return locals.mapIndexed { idx, item -> onLocal(idx, idx, item) }
+    }
+    val pendingQueue = ArrayDeque(pending.sortedBy(pendingPosition))
+    if (locals.isEmpty()) {
+        return pendingQueue.map { item -> onPending(pendingPosition(item), item) }
+    }
+    val localQueue = ArrayDeque(locals.mapIndexed { idx, item -> idx to item })
+    val result = ArrayList<R>(locals.size + pendingQueue.size)
+    var pos = 0
+    while (pendingQueue.isNotEmpty() || localQueue.isNotEmpty()) {
+        val nextPending = pendingQueue.firstOrNull()
+        if (nextPending != null && (localQueue.isEmpty() || pendingPosition(nextPending) <= pos)) {
+            result.add(onPending(pos, pendingQueue.removeFirst()))
+        } else if (localQueue.isNotEmpty()) {
+            val (localIdx, item) = localQueue.removeFirst()
+            result.add(onLocal(pos, localIdx, item))
+        }
+        pos++
+    }
+    return result
+}
 
 /** Metadata-only playlist member awaiting download (no audio file / no CDN URL). */
 data class PlaylistPendingTrack(
@@ -598,7 +633,7 @@ data class ActiveDownload(
     fun restoredConflictPolicy(): DownloadConflictPolicy? =
         when {
             overwriteTargetSongId != null -> DownloadConflictPolicy.Overwrite(overwriteTargetSongId)
-            titleOverride != null && downloadStarted -> DownloadConflictPolicy.SaveAs(titleOverride)
+            !titleOverride.isNullOrBlank() -> DownloadConflictPolicy.SaveAs(titleOverride)
             else -> null
         }
 

@@ -68,10 +68,14 @@ object AudioTagWriter {
             tag.setField(FieldKey.GENRE, song.genre.ifBlank { "Music" })
             if (song.year > 0) {
                 tag.setField(FieldKey.YEAR, song.year.toString())
+            } else {
+                tag.deleteField(FieldKey.YEAR)
             }
             val track = albumTrackDisplayNumber(song.trackNumber)
             if (track > 0) {
                 tag.setField(FieldKey.TRACK, track.toString())
+            } else {
+                tag.deleteField(FieldKey.TRACK)
             }
             writeArtworkIfLocal(tag, song.artworkUri)
             audioFile.commit()
@@ -110,6 +114,9 @@ object AudioTagWriter {
         } finally {
             if (stagingFile.exists()) {
                 runCatching { stagingFile.delete() }
+            }
+            if (backupFile.exists() && file.exists() && file.length() > 0L) {
+                runCatching { backupFile.delete() }
             }
         }
     }

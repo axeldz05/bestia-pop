@@ -21,6 +21,7 @@ import com.bestiapop.android.data.preferences.TtlNegativeCacheStore
  */
 class YouTubeThumbnailInterceptor(
     context: Context? = null,
+    private val isMetered: () -> Boolean = { false },
 ) : Interceptor {
     private val cacheLock = Any()
     private val missStore = context?.let { TtlNegativeCacheStore(it, "yt_thumb_404_cache") }
@@ -51,7 +52,7 @@ class YouTubeThumbnailInterceptor(
         val heightPx = (size.height as? Dimension.Pixels)?.px
         val isSmallThumbnail = widthPx != null && heightPx != null && widthPx <= SMALL_THUMB_MAX_PX && heightPx <= SMALL_THUMB_MAX_PX
 
-        if (isSmallThumbnail) {
+        if (isSmallThumbnail || isMetered()) {
             val hqUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
             if (url == hqUrl) {
                 return chain.proceed(request)

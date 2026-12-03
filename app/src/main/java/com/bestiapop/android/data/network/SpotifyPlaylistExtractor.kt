@@ -79,7 +79,15 @@ object SpotifyPlaylistExtractor {
                 for (i in 0 until trackList.length()) {
                     val trackObj = trackList.optJSONObject(i) ?: continue
                     val trackTitle = trackObj.optString("title").trim()
-                    val trackArtist = trackObj.optString("subtitle").trim()
+                    val trackArtist =
+                        trackObj.optString("subtitle").trim().ifBlank {
+                            trackObj
+                                .optJSONArray("artists")
+                                ?.optJSONObject(0)
+                                ?.optString("name")
+                                ?.trim()
+                                .orEmpty()
+                        }
                     if (trackTitle.isBlank()) continue
 
                     val durationMs = trackObj.optLong("duration", 0L)

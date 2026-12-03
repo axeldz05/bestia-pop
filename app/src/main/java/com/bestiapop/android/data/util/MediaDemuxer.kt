@@ -5,6 +5,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 
 /**
@@ -71,12 +72,20 @@ object MediaDemuxer {
                     DEFAULT_BUFFER_SIZE
                 }
 
-            val buffer = ByteBuffer.allocate(bufferSize)
+            var buffer = ByteBuffer.allocate(bufferSize)
             val bufferInfo = MediaCodec.BufferInfo()
             var sampleCount = 0
 
             while (true) {
-                val sampleSize = extractor.readSampleData(buffer, 0)
+                val sampleSize =
+                    try {
+                        extractor.readSampleData(buffer, 0)
+                    } catch (_: IllegalArgumentException) {
+                        val nextCap = (buffer.capacity() * 2).coerceAtMost(4 * 1024 * 1024)
+                        if (nextCap <= buffer.capacity()) throw IOException("Sample exceeds max demuxer buffer")
+                        buffer = ByteBuffer.allocate(nextCap)
+                        extractor.readSampleData(buffer, 0)
+                    }
                 if (sampleSize < 0) break
 
                 bufferInfo.offset = 0

@@ -74,4 +74,16 @@ class PlaybackCrossfadeTest {
         assertEquals(1f, calculateCrossfadeVolume(600L, shortDuration, 3), 0.001f)
         assertEquals(1f, calculateCrossfadeVolume(1199L, shortDuration, 3), 0.001f)
     }
+
+    @Test
+    fun calculateCrossfadeVolume_whenApplyFadeInFalse_startsAtFullVolumeAndFadesOut() {
+        val duration = 100_000L
+        val fadeSeconds = 3
+
+        assertEquals(1f, calculateCrossfadeVolume(0L, duration, fadeSeconds, applyFadeIn = false), 0.001f)
+        assertEquals(1f, calculateCrossfadeVolume(1_500L, duration, fadeSeconds, applyFadeIn = false), 0.001f)
+        assertEquals(1f, calculateCrossfadeVolume(0L, -1L, fadeSeconds, applyFadeIn = false), 0.001f)
+        assertEquals(0.5f, calculateCrossfadeVolume(98_500L, duration, fadeSeconds, applyFadeIn = false), 0.001f)
+        assertEquals(0f, calculateCrossfadeVolume(100_000L, duration, fadeSeconds, applyFadeIn = false), 0.001f)
+    }
 }

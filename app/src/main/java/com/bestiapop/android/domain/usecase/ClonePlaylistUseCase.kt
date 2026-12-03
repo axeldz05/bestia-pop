@@ -48,6 +48,15 @@ class ClonePlaylistUseCase(
             val existingSongs = repository.getPlaylistSongsOrdered(existing.id)
             val existingPending = repository.getPlaylistPendingTracks(existing.id)
             if (existingSongs.isEmpty() && existingPending.isEmpty() && items.isNotEmpty()) {
+                val targetCover = coverUri?.takeIf { it.isNotBlank() }
+                if (targetCover != null && existing.explicitCoverUri.isNullOrBlank()) {
+                    repository.updatePlaylist(
+                        id = existing.id,
+                        name = existing.name,
+                        description = existing.description ?: description,
+                        coverUri = targetCover,
+                    )
+                }
                 repository.addPlayablesToPlaylist(existing.id, items)
                 return ClonedPlaylistOutcome(
                     playlistId = existing.id,
@@ -84,8 +93,12 @@ class ClonePlaylistUseCase(
                         }
                     }
                 if (newItems.isNotEmpty()) {
-                    val maxPendingPos = existingPending.maxOfOrNull { it.position } ?: -1
-                    val basePos = maxOf(existingSongs.size, maxPendingPos + 1)
+                    val maxExistingPos =
+                        maxOf(
+                            repository.getMaxPositionInPlaylist(existing.id),
+                            existingPending.maxOfOrNull { it.position } ?: -1,
+                        )
+                    val basePos = maxOf(existingSongs.size, maxExistingPos + 1)
                     repository.addPlayablesToPlaylist(
                         playlistId = existing.id,
                         items = newItems,

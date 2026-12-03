@@ -184,4 +184,14 @@ class PlaylistUrlParserTest {
             )
         assertEquals("Daft Punk One More Time", spotifyTrack.audioUrl)
     }
+
+    @Test
+    fun parse_rejectsSpoofedHostsAndInsecureUrlsForSpotifyAndDeezer() {
+        assertTrue(
+            PlaylistUrlParser.parse("https://evil.com/open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M") is ParsedLinkTarget.Unsupported,
+        )
+        assertTrue(PlaylistUrlParser.parse("http://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M") is ParsedLinkTarget.Unsupported)
+        assertTrue(PlaylistUrlParser.parse("https://evil.com/deezer.com/playlist/30595446") is ParsedLinkTarget.Unsupported)
+        assertTrue(PlaylistUrlParser.parse("http://www.deezer.com/track/30595446") is ParsedLinkTarget.Unsupported)
+    }
 }

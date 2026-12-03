@@ -77,6 +77,7 @@ object PlaybackModeRestore {
         settings: PlaybackSettings,
         hasLiveSession: Boolean,
         liveRepeat: RepeatMode,
+        liveShuffle: Boolean = settings.lastShuffleEnabled,
     ): PlaybackModesSnapshot =
         resolve(
             rememberShuffle = settings.rememberShuffleOnLaunch,
@@ -85,6 +86,7 @@ object PlaybackModeRestore {
             lastRepeat = settings.lastRepeatMode,
             hasLiveSession = hasLiveSession,
             liveRepeat = liveRepeat,
+            liveShuffle = liveShuffle,
         )
 
     fun resolve(
@@ -94,10 +96,11 @@ object PlaybackModeRestore {
         lastRepeat: RepeatMode,
         hasLiveSession: Boolean,
         liveRepeat: RepeatMode,
+        liveShuffle: Boolean = lastShuffle,
     ): PlaybackModesSnapshot {
         if (hasLiveSession) {
             return PlaybackModesSnapshot(
-                shuffle = lastShuffle,
+                shuffle = liveShuffle,
                 repeat = liveRepeat,
                 applyRepeatToPlayer = false,
             )
@@ -250,6 +253,13 @@ class PlaybackPreferencesRepository internal constructor(
 
     suspend fun setVolumeBoostEnabled(enabled: Boolean) {
         dataStore.put(Keys.VOLUME_BOOST_ENABLED, enabled)
+    }
+
+    suspend fun disableVolumeBoost() {
+        dataStore.edit { prefs ->
+            prefs[Keys.VOLUME_BOOST_ENABLED] = false
+            prefs[Keys.VOLUME_BOOST_AMOUNT] = 0f
+        }
     }
 
     suspend fun setVolumeBoostAmount(amount: Float) {

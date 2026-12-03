@@ -163,6 +163,10 @@ internal object OnlineDownloadServiceLauncher {
         }
     }
 
+    fun scheduleDeferredAutomaticJob(context: Context) {
+        scheduleAutomaticJob(context.applicationContext, allowMetered = false)
+    }
+
     private fun scheduleAutomaticJob(
         context: Context,
         allowMetered: Boolean,

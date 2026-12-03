@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.bestiapop.android.data.preferences.SubmenuGestureSettings
 import com.bestiapop.android.data.preferences.SubmenuSwipeAction
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -114,10 +116,26 @@ fun SubmenuSwipeBox(
     val maxDragPx = with(density) { MAX_DRAG_OFFSET.toPx() }
 
     val offsetX = remember { Animatable(0f) }
+    var animJob by remember { mutableStateOf<Job?>(null) }
     var hasTickedThreshold by remember { mutableStateOf(false) }
 
     val canSwipeRight = swipeRightEnabled && onSwipeRight != null
     val canSwipeLeft = swipeLeftEnabled && onSwipeLeft != null && swipeLeftAction != SubmenuSwipeAction.DISABLED
+    val swipeDirection by remember(canSwipeRight, canSwipeLeft) {
+        derivedStateOf {
+            when {
+                canSwipeRight && offsetX.value > 10f -> 1
+                canSwipeLeft && offsetX.value < -10f -> -1
+                else -> 0
+            }
+        }
+    }
+    val reachedThresholdState by remember(thresholdPx, canSwipeRight, canSwipeLeft) {
+        derivedStateOf {
+            (canSwipeRight && offsetX.value >= thresholdPx) ||
+                (canSwipeLeft && -offsetX.value >= thresholdPx)
+        }
+    }
 
     Box(
         modifier =
@@ -128,37 +146,43 @@ fun SubmenuSwipeBox(
 
                     detectHorizontalDragGestures(
                         onDragStart = {
+                            animJob?.cancel()
+                            animJob = null
                             hasTickedThreshold = false
                         },
                         onDragEnd = {
                             val currentOffset = offsetX.value
-                            coroutineScope.launch {
-                                if (currentOffset >= thresholdPx && canSwipeRight) {
-                                    onSwipeRight?.invoke()
-                                } else if (currentOffset <= -thresholdPx && canSwipeLeft) {
-                                    onSwipeLeft?.invoke()
+                            animJob?.cancel()
+                            animJob =
+                                coroutineScope.launch {
+                                    if (currentOffset >= thresholdPx && canSwipeRight) {
+                                        onSwipeRight?.invoke()
+                                    } else if (currentOffset <= -thresholdPx && canSwipeLeft) {
+                                        onSwipeLeft?.invoke()
+                                    }
+                                    offsetX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec =
+                                            spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium,
+                                            ),
+                                    )
                                 }
-                                offsetX.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec =
-                                        spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium,
-                                        ),
-                                )
-                            }
                         },
                         onDragCancel = {
-                            coroutineScope.launch {
-                                offsetX.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec =
-                                        spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium,
-                                        ),
-                                )
-                            }
+                            animJob?.cancel()
+                            animJob =
+                                coroutineScope.launch {
+                                    offsetX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec =
+                                            spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium,
+                                            ),
+                                    )
+                                }
                         },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
@@ -190,18 +214,16 @@ fun SubmenuSwipeBox(
                     )
                 },
     ) {
-        val currentOffset = offsetX.value
-
         // Left indicator (Swipe Right: Volver)
-        if (canSwipeRight && currentOffset > 10f) {
-            val progress = (currentOffset / thresholdPx).coerceIn(0f, 1f)
-            val reached = currentOffset >= thresholdPx
+        if (swipeDirection > 0) {
+            val reached = reachedThresholdState
             Box(
                 modifier =
                     Modifier
                         .align(Alignment.CenterStart)
                         .padding(start = 16.dp)
                         .graphicsLayer {
+                            val progress = (offsetX.value / thresholdPx).coerceIn(0f, 1f)
                             alpha = progress
                             scaleX = 0.8f + (0.2f * progress)
                             scaleY = 0.8f + (0.2f * progress)
@@ -243,15 +265,15 @@ fun SubmenuSwipeBox(
         }
 
         // Right indicator (Swipe Left: Custom Action)
-        if (canSwipeLeft && currentOffset < -10f) {
-            val progress = (-currentOffset / thresholdPx).coerceIn(0f, 1f)
-            val reached = -currentOffset >= thresholdPx
+        if (swipeDirection < 0) {
+            val reached = reachedThresholdState
             Box(
                 modifier =
                     Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 16.dp)
                         .graphicsLayer {
+                            val progress = (-offsetX.value / thresholdPx).coerceIn(0f, 1f)
                             alpha = progress
                             scaleX = 0.8f + (0.2f * progress)
                             scaleY = 0.8f + (0.2f * progress)
@@ -297,7 +319,7 @@ fun SubmenuSwipeBox(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .offset { IntOffset(currentOffset.roundToInt(), 0) },
+                    .offset { IntOffset(offsetX.value.roundToInt(), 0) },
         ) {
             content()
         }

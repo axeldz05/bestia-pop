@@ -5,9 +5,12 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,6 +18,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -69,6 +73,7 @@ import com.bestiapop.android.data.util.MusicFileStore
 import com.bestiapop.android.data.util.PlaybackDiagnostics
 import com.bestiapop.android.service.library.BestiaPopMediaLibraryCallback
 import com.bestiapop.android.service.library.MediaLibraryBrowseProvider
+import com.bestiapop.android.ui.state.AudioVolumeCoordinator
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -101,6 +106,24 @@ class MusicService : MediaLibraryService() {
     private var lastPausedAtElapsedRealtime: Long = 0L
     private var pauseGraceJob: Job? = null
     private var crossfadeJob: Job? = null
+    private var crossfadeFadeInEnabledForCurrentItem = false
+    private var volumeReceiverRegistered = false
+    private val volumeChangeReceiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(
+                context: Context?,
+                intent: Intent?,
+            ) {
+                val streamType =
+                    intent?.getIntExtra(
+                        AudioVolumeCoordinator.EXTRA_VOLUME_STREAM_TYPE,
+                        AudioManager.STREAM_MUSIC,
+                    )
+                if (streamType == AudioManager.STREAM_MUSIC) {
+                    applyBoost(latestPlaybackSettings)
+                }
+            }
+        }
     private var restrictionNoticePosted = false
     private var restrictionConfirmJob: Job? = null
     private var appOpsWatcher: AppOpsManager.OnOpChangedListener? = null
@@ -121,6 +144,15 @@ class MusicService : MediaLibraryService() {
         super.onCreate()
         PlaybackDiagnostics.log(PlaybackDiagnostics.TAG_SERVICE, "MusicService.onCreate() starting")
         createPlaybackNotificationChannel()
+        if (!volumeReceiverRegistered) {
+            ContextCompat.registerReceiver(
+                this,
+                volumeChangeReceiver,
+                IntentFilter(AudioVolumeCoordinator.ACTION_VOLUME_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            volumeReceiverRegistered = true
+        }
         watchBackgroundAppOps()
         maybeNotifyBackgroundRestriction("onCreate")
         notificationProvider =
@@ -242,6 +274,7 @@ class MusicService : MediaLibraryService() {
                         "consecutive_attempts" to consecutiveRecoveryAttempts.toString(),
                     ),
                 )
+                (application as? BestiaPopApplication)?.playbackRuntime?.onAudioSinkRecoveryExhausted()
                 return
             }
         } else {
@@ -289,12 +322,12 @@ class MusicService : MediaLibraryService() {
         newPlayer.volume = savedVolume
         mediaLibrarySession?.player = newPlayer
 
-        applyEqualizer(latestPlaybackSettings)
         applyStereoBalance(latestPlaybackSettings)
         applyBoost(latestPlaybackSettings)
 
         if (currentItems.isNotEmpty()) {
             newPlayer.setMediaItems(currentItems, currentIndex, currentPosition)
+            applyEqualizer(latestPlaybackSettings, currentItems.getOrNull(currentIndex))
             if (savedShuffleEnabled) {
                 applyIdentityShuffleOrderIfEnabled()
             }
@@ -302,6 +335,8 @@ class MusicService : MediaLibraryService() {
             if (playWhenReady) {
                 newPlayer.play()
             }
+        } else {
+            applyEqualizer(latestPlaybackSettings, null)
         }
         updateWakeMode()
         updateCrossfadeLoop(restart = true)
@@ -515,19 +550,19 @@ class MusicService : MediaLibraryService() {
                 val p = player ?: return
                 PlaybackDiagnostics.logMediaItemTransition(mediaItem, reason)
                 applyEqualizer(latestPlaybackSettings, mediaItem)
+                crossfadeFadeInEnabledForCurrentItem = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
                 if (latestPlaybackSettings.crossfadeEnabled) {
-                    if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
-                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
-                    ) {
-                        p.volume = 0f
-                    } else {
-                        p.volume =
+                    p.volume =
+                        if (crossfadeFadeInEnabledForCurrentItem) {
+                            0f
+                        } else {
                             calculateCrossfadeVolume(
                                 positionMs = p.currentPosition,
                                 durationMs = p.duration,
                                 crossfadeDurationSeconds = latestPlaybackSettings.crossfadeDurationSeconds,
+                                applyFadeIn = false,
                             )
-                    }
+                        }
                 }
                 updateWakeMode()
                 updateCrossfadeLoop(restart = true)
@@ -553,6 +588,11 @@ class MusicService : MediaLibraryService() {
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                    reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                ) {
+                    crossfadeFadeInEnabledForCurrentItem = false
+                }
                 updateCrossfadeLoop(restart = true)
             }
 
@@ -596,6 +636,7 @@ class MusicService : MediaLibraryService() {
                     positionMs = p.currentPosition,
                     durationMs = p.duration,
                     crossfadeDurationSeconds = latestPlaybackSettings.crossfadeDurationSeconds,
+                    applyFadeIn = crossfadeFadeInEnabledForCurrentItem,
                 )
             if (shouldUpdateCrossfadeVolume(p.volume, targetVolume)) {
                 p.volume = targetVolume
@@ -620,6 +661,7 @@ class MusicService : MediaLibraryService() {
                             positionMs = positionMs,
                             durationMs = durationMs,
                             crossfadeDurationSeconds = crossfadeDurationSeconds,
+                            applyFadeIn = crossfadeFadeInEnabledForCurrentItem,
                         )
                     if (shouldUpdateCrossfadeVolume(p.volume, targetVolume)) {
                         p.volume = targetVolume
@@ -629,9 +671,8 @@ class MusicService : MediaLibraryService() {
                         val effectiveFadeMs = minOf(fadeMs, durationMs / 3).coerceAtLeast(500L)
                         val timeUntilFadeOut = (durationMs - effectiveFadeMs) - positionMs
                         if (positionMs in effectiveFadeMs until (durationMs - effectiveFadeMs) && timeUntilFadeOut > 100L) {
-                            // Stable body of the track: volume is 1.0f. Sleep directly until fade-out begins.
-                            // Seeks/skips trigger onPositionDiscontinuity and re-evaluate immediately.
-                            delay(timeUntilFadeOut)
+                            // Stable body of the track: volume is 1.0f. Cap sleep so long tracks re-sync drift/speed changes.
+                            delay(minOf(timeUntilFadeOut, 5_000L))
                             continue
                         }
                     } else if (durationMs in 1L..1500L || positionMs < 0L) {
@@ -666,16 +707,16 @@ class MusicService : MediaLibraryService() {
                         ?.currentItem
                         ?.value
                 val title =
-                    explicitMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
-                        ?: itemMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
+                    itemMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
+                        ?: explicitMetadata?.title?.toString()?.takeIf { it.isNotBlank() }
                         ?: fallbackItem?.title.orEmpty()
                 val artist =
-                    explicitMetadata?.artist?.toString()?.takeIf { it.isNotBlank() }
-                        ?: itemMetadata?.artist?.toString()?.takeIf { it.isNotBlank() }
+                    itemMetadata?.artist?.toString()?.takeIf { it.isNotBlank() }
+                        ?: explicitMetadata?.artist?.toString()?.takeIf { it.isNotBlank() }
                         ?: fallbackItem?.artist.orEmpty()
                 val album =
-                    explicitMetadata?.albumTitle?.toString()?.takeIf { it.isNotBlank() }
-                        ?: itemMetadata?.albumTitle?.toString()?.takeIf { it.isNotBlank() }
+                    itemMetadata?.albumTitle?.toString()?.takeIf { it.isNotBlank() }
+                        ?: explicitMetadata?.albumTitle?.toString()?.takeIf { it.isNotBlank() }
                         ?: fallbackItem?.album.orEmpty()
                 val trackMeta =
                     if (title.isNotEmpty() || artist.isNotEmpty() || album.isNotEmpty()) {
@@ -718,9 +759,20 @@ class MusicService : MediaLibraryService() {
         publishAppliedSettings()
     }
 
+    private fun isDeviceMusicVolumeAtMax(): Boolean {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return true
+        val current = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return current >= max
+    }
+
     private fun applyBoost(settings: PlaybackSettings) {
         val clampedAmount =
-            if (settings.volumeBoostEnabled) settings.volumeBoostAmount.coerceIn(0f, 1f) else 0f
+            if (settings.volumeBoostEnabled && isDeviceMusicVolumeAtMax()) {
+                settings.volumeBoostAmount.coerceIn(0f, 1f)
+            } else {
+                0f
+            }
         if (clampedAmount <= 0f) {
             stereoBalanceProcessor.boostGain = 1f
             appliedSettings = appliedSettings.copy(targetGainMb = 0)
@@ -842,6 +894,10 @@ class MusicService : MediaLibraryService() {
             "MusicService.onDestroy() invoked! Releasing player and session.",
         )
         persistPlaybackEngaged(false)
+        if (volumeReceiverRegistered) {
+            runCatching { unregisterReceiver(volumeChangeReceiver) }
+            volumeReceiverRegistered = false
+        }
         stopWatchingBackgroundAppOps()
         releaseTransientWakeLock()
         serviceWakeLock = null

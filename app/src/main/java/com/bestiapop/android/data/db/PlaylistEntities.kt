@@ -73,6 +73,7 @@ data class PlaylistSummary(
     val name: String,
     val description: String? = null,
     val coverUri: String? = null,
+    val explicitCoverUri: String? = null,
     val songCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
 )

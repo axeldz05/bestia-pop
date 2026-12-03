@@ -283,11 +283,11 @@ object StorageUtils {
         if (!staging.exists() || staging.length() == 0L) {
             throw IOException("No hay audio para publicar en Music/BestiaPop")
         }
-        deleteMediaStoreEntry(context, displayName)
         val resolver = context.contentResolver
+        val tempDisplayName = "_pending_${System.nanoTime()}_$displayName"
         val values =
             ContentValues().apply {
-                put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Audio.Media.DISPLAY_NAME, tempDisplayName)
                 put(MediaStore.Audio.Media.MIME_TYPE, mime)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     put(MediaStore.Audio.Media.RELATIVE_PATH, RELATIVE_MUSIC_DIR)
@@ -301,11 +301,14 @@ object StorageUtils {
             resolver.openOutputStream(uri)?.use { out ->
                 staging.inputStream().use { input -> input.copyTo(out) }
             } ?: throw IOException("No se pudo escribir $displayName vía MediaStore")
+            // Delete previous target only after the new payload has been safely written.
+            deleteMediaStoreEntry(context, displayName)
+            values.clear()
+            values.put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
                 values.put(MediaStore.Audio.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
             }
+            resolver.update(uri, values, null, null)
         } catch (e: Exception) {
             runCatching { resolver.delete(uri, null, null) }
             throw e

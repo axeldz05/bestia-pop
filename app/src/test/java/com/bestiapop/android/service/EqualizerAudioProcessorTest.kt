@@ -313,6 +313,54 @@ class EqualizerAudioProcessorTest {
         assertEquals(4, input.remaining())
     }
 
+    @Test
+    fun lowSampleRate_treatsBandsAboveNyquistCutoffAsPassThrough() {
+        val processor =
+            EqualizerAudioProcessor().apply {
+                configure(AudioProcessor.AudioFormat(22_050, 2, C.ENCODING_PCM_16BIT))
+                isEnabled = true
+                flush(AudioProcessor.StreamMetadata.DEFAULT)
+                updateBands(
+                    listOf(60, 250, 1000, 12_000, 16_000),
+                    listOf(0f, 0f, 0f, 12f, 12f),
+                )
+            }
+        assertEquals(1.0f, processor.autoPreampGain, 0.001f)
+        val inputSamples = listOf<Short>(1000, -1000, 2000, -2000)
+        assertEquals(inputSamples, queue(processor, inputSamples))
+    }
+
+    @Test
+    fun geometryChange_clearsFilterHistoryBetweenModes() {
+        val processor = configuredProcessor(channels = 1, enabled = true)
+        processor.updateBands(listOf(60, 250, 1000, 4000, 16000), listOf(12f, 0f, 0f, 0f, 0f))
+        queue(processor, List(16) { 20_000.toShort() })
+
+        // Reconfigure to 6 bands (all 0 dB except 16 kHz = 6 dB): prior 60 Hz tail must be cleared.
+        processor.updateBands(
+            listOf(60, 250, 1000, 4000, 8000, 16000),
+            listOf(0f, 0f, 0f, 0f, 0f, 6f),
+        )
+        val zeroTail = queue(processor, listOf(0, 0, 0, 0))
+        assertEquals(listOf<Short>(0, 0, 0, 0), zeroTail)
+    }
+
+    @Test
+    fun multichannelAudio_filtersSurroundChannelsUniformly() {
+        val processor = configuredProcessor(channels = 6, enabled = true)
+        processor.updateBands(
+            listOf(60, 250, 1000, 4000, 16000),
+            listOf(-12f, -12f, -12f, -12f, -12f),
+        )
+        // One 6-channel frame with identical sample on L, R, C, LFE, Ls, Rs
+        val output = queue(processor, List(6) { 10_000.toShort() })
+        assertEquals(6, output.size)
+        // Surround channels (index 2..5) must also be attenuated, not left raw at 10_000
+        assertEquals(output[0], output[2])
+        assertEquals(output[0], output[5])
+        assertTrue(output[2] < 9_000)
+    }
+
     private fun configuredProcessor(
         channels: Int,
         enabled: Boolean,

@@ -225,41 +225,56 @@ object BestiaPopMediaCache {
         if (streamUrl != null && !hasVerifiableStreamVariant(streamUrl)) return
         val cache = getCache(context)
         val key = cacheKey(videoId, streamUrl)
-        val span =
-            try {
-                cache.startReadWriteNonBlocking(key, position, length.toLong())
-            } catch (_: Exception) {
-                null
-            } ?: return
-
-        try {
-            if (!span.isCached) {
-                val sink =
-                    CacheDataSink
-                        .Factory()
-                        .setCache(cache)
-                        .createDataSink()
-
-                val dataSpec =
-                    DataSpec
-                        .Builder()
-                        .setUri("dummy://$key")
-                        .setKey(key)
-                        .setPosition(position)
-                        .setLength(length.toLong())
-                        .build()
-
-                sink.open(dataSpec)
+        var cursorPos = position
+        var cursorOff = offset
+        var remaining = length
+        while (remaining > 0) {
+            val span =
                 try {
-                    sink.write(bytes, offset, length)
-                } finally {
-                    runCatching { sink.close() }
-                }
+                    cache.startReadWriteNonBlocking(key, cursorPos, remaining.toLong())
+                } catch (_: Exception) {
+                    null
+                } ?: break
+
+            val spanLen = span.length.coerceAtMost(remaining.toLong()).toInt()
+            if (spanLen <= 0) {
+                runCatching { cache.releaseHoleSpan(span) }
+                break
             }
-        } catch (_: Exception) {
-            // Cache write failure is non-fatal
-        } finally {
-            runCatching { cache.releaseHoleSpan(span) }
+
+            try {
+                if (!span.isCached) {
+                    val sink =
+                        CacheDataSink
+                            .Factory()
+                            .setCache(cache)
+                            .createDataSink()
+
+                    val dataSpec =
+                        DataSpec
+                            .Builder()
+                            .setUri("dummy://$key")
+                            .setKey(key)
+                            .setPosition(cursorPos)
+                            .setLength(spanLen.toLong())
+                            .build()
+
+                    sink.open(dataSpec)
+                    try {
+                        sink.write(bytes, cursorOff, spanLen)
+                    } finally {
+                        runCatching { sink.close() }
+                    }
+                }
+            } catch (_: Exception) {
+                // Cache write failure is non-fatal
+                break
+            } finally {
+                runCatching { cache.releaseHoleSpan(span) }
+            }
+            cursorPos += spanLen
+            cursorOff += spanLen
+            remaining -= spanLen
         }
     }
 }

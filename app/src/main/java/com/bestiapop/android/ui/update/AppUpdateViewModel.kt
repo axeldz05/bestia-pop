@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bestiapop.android.BuildConfig
 import com.bestiapop.android.data.model.OfflineMessages
+import com.bestiapop.android.data.network.ConnectivityObserver
 import com.bestiapop.android.data.preferences.NetworkPreferencesRepository
 import com.bestiapop.android.data.update.ApkUpdateInstaller
 import com.bestiapop.android.data.update.AppRelease
@@ -76,6 +77,7 @@ internal data class AppUpdateDependencies(
     val currentVersionCode: Int,
     val currentVersionName: String,
     val userAgent: String,
+    val isMetered: () -> Boolean = { false },
 ) {
     companion object {
         fun production(app: Application): AppUpdateDependencies {
@@ -111,6 +113,7 @@ internal data class AppUpdateDependencies(
                 currentVersionCode = BuildConfig.VERSION_CODE,
                 currentVersionName = BuildConfig.VERSION_NAME,
                 userAgent = userAgent,
+                isMetered = ConnectivityObserver(app)::isMetered,
             )
         }
     }
@@ -203,6 +206,7 @@ class AppUpdateViewModel internal constructor(
         if (isOffline()) return
         viewModelScope.launch {
             loadCachedNotes()
+            if (dependencies.isMetered()) return@launch
             val last = dependencies.store.lastCheckAtMs()
             if (dependencies.clock.nowMs() - last < CHECK_INTERVAL_MS) return@launch
             val selection = fetchSelection().getOrNull() ?: return@launch

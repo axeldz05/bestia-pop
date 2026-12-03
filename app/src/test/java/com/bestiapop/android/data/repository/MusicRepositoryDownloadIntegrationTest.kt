@@ -27,6 +27,7 @@ import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
+import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -34,6 +35,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.experimental.categories.Category
@@ -49,6 +51,13 @@ import java.util.concurrent.atomic.AtomicInteger
 class MusicRepositoryDownloadIntegrationTest {
     @get:Rule
     val database = RoomTestDatabaseRule()
+
+    @Before
+    @After
+    fun resetYouTubeClientCooldowns() {
+        com.bestiapop.android.data.network.YouTubeExtractor
+            .resetClientCooldowns()
+    }
 
     @get:Rule
     val server = MockWebServerRule()
@@ -960,6 +969,41 @@ class MusicRepositoryDownloadIntegrationTest {
             val saved = repository.downloadAndSaveOnlineTrack(track(title = "Complete 416"))
 
             assertArrayEquals(fullAudio, java.io.File(saved.uriString).readBytes())
+        }
+
+    @Test
+    fun forbiddenWithNullRefresh_breaksRetryLoopImmediatelyWithoutRetryingDeadUrl() =
+        runTest {
+            val resolveCalls = AtomicInteger()
+            val expired = server.url("/dead-403.m4a").toString()
+            server.enqueue(MockResponse().setResponseCode(403))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("should never be requested"))
+            val failingRefreshResolver =
+                StreamResolver(
+                    extract = {
+                        val attempt = resolveCalls.incrementAndGet()
+                        if (attempt == 1) {
+                            YouTubeExtractResult.Success(
+                                YouTubeStreamResult(
+                                    identity = TrackIdentity(title = "Dead 403"),
+                                    videoId = "vid-dead-403",
+                                    audioUrl = expired,
+                                    userAgent = "BestiaPop-Test",
+                                ),
+                            )
+                        } else {
+                            YouTubeExtractResult.Error("refresh unavailable")
+                        }
+                    },
+                )
+            val repository = repository(failingRefreshResolver)
+
+            expectFailure {
+                repository.downloadAndSaveOnlineTrack(track(title = "Dead 403"))
+            }
+
+            assertEquals(2, resolveCalls.get())
+            assertEquals(1, server.server.requestCount)
         }
 
     private fun repository(

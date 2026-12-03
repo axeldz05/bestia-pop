@@ -52,6 +52,10 @@ private const val MIN_AUDIO_BYTES = 200_000L
 private const val DIRECT_CLIENT_NAME = "DIRECT"
 private const val DIRECT_USER_AGENT = "BestiaPop/1.0"
 
+internal class DownloadTransferBlockedException(
+    message: String,
+) : IOException(message)
+
 internal class OnlineTrackDownloadOperator(
     private val context: Context,
     private val database: AppDatabase,
@@ -64,6 +68,7 @@ internal class OnlineTrackDownloadOperator(
     private val identityCache: RepositoryIdentityCache,
     private val onSongSaved: suspend (Song) -> Unit,
     private val saveAlbumCoverImage: ((String?) -> String?)? = null,
+    private val ensureTransferAllowed: suspend () -> Unit = {},
 ) {
     suspend fun downloadAndSaveOnlineTrack(
         track: OnlineCatalogTrack,
@@ -109,10 +114,19 @@ internal class OnlineTrackDownloadOperator(
                 }
 
                 is DownloadConflictPolicy.SaveAs -> {
-                    identity =
-                        identity.copy(
-                            title = conflictPolicy.newTitle.trim().ifBlank { identity.title },
-                        )
+                    val requestedTitle = conflictPolicy.newTitle.trim().ifBlank { identity.title }
+                    var uniqueTitle = requestedTitle
+                    var suffix = 2
+                    while (true) {
+                        val candidateId = identity.copy(title = uniqueTitle)
+                        val collision =
+                            identityCache.findSong(candidateId)
+                                ?: identityCache.findSongByArtistTitle(candidateId.artist, candidateId.title)
+                        if (collision == null || collision.isRemote) break
+                        uniqueTitle = "$requestedTitle ($suffix)"
+                        suffix++
+                    }
+                    identity = identity.copy(title = uniqueTitle)
                 }
 
                 null -> {
@@ -184,7 +198,7 @@ internal class OnlineTrackDownloadOperator(
                     file.delete()
                 } else {
                     downloadedBytes = cachedPrefix
-                    if (clen != null && downloadedBytes == clen) {
+                    if (clen != null && downloadedBytes == clen && clen >= MIN_AUDIO_BYTES) {
                         expectedTotalBytes = clen
                         downloadSuccess = true
                     }
@@ -199,6 +213,7 @@ internal class OnlineTrackDownloadOperator(
                     var continueChunks = true
                     while (continueChunks) {
                         continueChunks = false
+                        ensureTransferAllowed()
                         val chunkStart = downloadedBytes
                         val reqBuilder =
                             Request
@@ -344,6 +359,9 @@ internal class OnlineTrackDownloadOperator(
                 } catch (e: CancellationException) {
                     file.delete()
                     throw e
+                } catch (e: DownloadTransferBlockedException) {
+                    file.delete()
+                    throw e
                 } catch (e: Exception) {
                     e.printStackTrace()
                     lastHttpError = e.localizedMessage ?: "Error de red"
@@ -377,23 +395,25 @@ internal class OnlineTrackDownloadOperator(
                                 forceRefresh = true,
                                 excludedClients = failedClients,
                             ).getOrNull()
-                        refreshed?.let {
-                            currentVideoId = it.videoId
-                            currentUrl = it.audioUrl
-                            userAgentToUse = it.userAgent
-                            currentClientName = it.clientName
-                            currentClientProfileKey = it.clientProfileKey
-                            downloadedBytes = 0L
-                            expectedTotalBytes = -1L
-                            if (file.exists()) {
-                                file.delete()
-                            }
+                        if (refreshed == null) {
+                            break
+                        }
+                        currentVideoId = refreshed.videoId
+                        currentUrl = refreshed.audioUrl
+                        userAgentToUse = refreshed.userAgent
+                        currentClientName = refreshed.clientName
+                        currentClientProfileKey = refreshed.clientProfileKey
+                        downloadedBytes = 0L
+                        expectedTotalBytes = -1L
+                        if (file.exists()) {
+                            file.delete()
                         }
                     } else if (currentClientName == DIRECT_CLIENT_NAME &&
                         lastResponseCode in listOf(401, 403, 404, 410)
                     ) {
                         break
                     }
+                    ensureTransferAllowed()
                     try {
                         downloadRetryDelay(DOWNLOAD_RETRY_BACKOFF_MS * attempts)
                     } catch (e: CancellationException) {
@@ -413,6 +433,7 @@ internal class OnlineTrackDownloadOperator(
             }
 
             onProgress?.invoke(DownloadPhase.FetchingMetadata)
+            ensureTransferAllowed()
 
             var finalAlbum = track.album
             val hasUsefulAlbum = !IdentifyRanking.isGenericAlbum(finalAlbum)
@@ -579,7 +600,20 @@ internal class OnlineTrackDownloadOperator(
                                 if (!file.exists() || file.length() <= 0L) {
                                     throw IOException("No se pudo extraer el audio del contenedor MP4")
                                 }
-                                audioStore.canonicalize(pendingWrite.publish())
+                                val actualExt = audioExtensionForUrl(currentUrl)
+                                if (actualExt != ext || finalSanitizedName != sanitizedName) {
+                                    val retypedWrite = audioStore.prepareWrite("$finalSanitizedName.$actualExt")
+                                    try {
+                                        moveOrCopyFile(file, retypedWrite.stagingFile)
+                                        audioStore.canonicalize(retypedWrite.publish())
+                                    } finally {
+                                        if (retypedWrite.stagingFile.exists()) {
+                                            retypedWrite.stagingFile.delete()
+                                        }
+                                    }
+                                } else {
+                                    audioStore.canonicalize(pendingWrite.publish())
+                                }
                             }
                         } finally {
                             if (m4aWrite.stagingFile.exists()) {

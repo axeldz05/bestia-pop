@@ -26,6 +26,8 @@ class AudioVolumeCoordinator(
     companion object {
         const val VOLUME_BOOST_STEP = 0.10f
         const val VOLUME_BOOST_HUD_DURATION_MS = 2000L
+        const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+        const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
     }
 
     private val _volumeLevel = MutableStateFlow(getDeviceVolumeRatio())
@@ -86,6 +88,9 @@ class AudioVolumeCoordinator(
         } else {
             pendingBoostAmount = 0f
             _volumeLevel.value = systemRatio
+            if (getPlaybackSettings().volumeBoostAmount > 0.001f) {
+                scope.launch { playbackPreferences.setVolumeBoostAmount(0f) }
+            }
         }
     }
 
@@ -100,9 +105,9 @@ class AudioVolumeCoordinator(
 
     fun setVolumeBoostEnabled(enabled: Boolean) {
         scope.launch {
-            playbackPreferences.setVolumeBoostEnabled(enabled)
             val deviceRatio = getDeviceVolumeRatio().coerceAtMost(1f)
             if (enabled) {
+                playbackPreferences.setVolumeBoostEnabled(true)
                 var amount = currentBoostAmount()
                 if (amount <= 0f) {
                     amount = 0.20f
@@ -112,6 +117,7 @@ class AudioVolumeCoordinator(
                 _volumeLevel.value = if (deviceRatio >= 0.999f) 1f + amount else deviceRatio
             } else {
                 pendingBoostAmount = 0f
+                playbackPreferences.disableVolumeBoost()
                 _volumeLevel.value = deviceRatio
             }
         }

@@ -128,6 +128,10 @@ internal class PlaybackQueueCoordinator(
         val additions = items.withFreshQueueEntryIds()
         val previousSize = getQueue().size
         onSetQueue(getQueue() + additions)
+        if (previousSize == 0) {
+            setLastMediaItemIndex(0)
+            onSetCurrentItem(additions.first(), true, PlaybackChangeHint.NEW_PLAYBACK)
+        }
         onBatchAppended(previousSize, additions)
         onEnsureControllerConnection()
         onPersistPlaybackSession(true)
@@ -139,10 +143,15 @@ internal class PlaybackQueueCoordinator(
         onInvalidatePlaybackWork(false)
         val additions = items.withFreshQueueEntryIds()
         val live = getQueue().toMutableList()
+        val wasEmpty = live.isEmpty()
         val currentIndex = currentQueueIndex().coerceAtLeast(0)
-        val insertAt = if (live.isEmpty()) 0 else (currentIndex + 1).coerceAtMost(live.size)
+        val insertAt = if (wasEmpty) 0 else (currentIndex + 1).coerceAtMost(live.size)
         live.addAll(insertAt, additions)
         onSetQueue(live)
+        if (wasEmpty) {
+            setLastMediaItemIndex(0)
+            onSetCurrentItem(additions.first(), true, PlaybackChangeHint.NEW_PLAYBACK)
+        }
         onBatchInserted(insertAt, additions)
         onEnsureControllerConnection()
         onPersistPlaybackSession(true)
@@ -322,7 +331,7 @@ internal class PlaybackQueueCoordinator(
             setLastMediaItemIndex(nextIndex)
             if (currentSlot == old[index].queueEntryId) {
                 onSetPlaybackPositionMs(0L)
-                onSetCurrentItem(live[nextIndex], false, PlaybackChangeHint.METADATA_UPDATE)
+                onSetCurrentItem(live[nextIndex], true, PlaybackChangeHint.NEW_PLAYBACK)
             }
         }
         onPersistPlaybackSession(true)
@@ -647,10 +656,11 @@ internal class PlaybackQueueCoordinator(
     fun restorePlaybackModes(
         hasLiveSession: Boolean,
         liveRepeat: RepeatMode,
+        liveShuffle: Boolean = dependencies.playbackSettings.value.lastShuffleEnabled,
     ) {
         if (!dependencies.playbackSettingsReady.value) return
         val settings = dependencies.playbackSettings.value
-        val resolved = PlaybackModeRestore.resolve(settings, hasLiveSession, liveRepeat)
+        val resolved = PlaybackModeRestore.resolve(settings, hasLiveSession, liveRepeat, liveShuffle)
         onSetShuffleState(resolved.shuffle)
         onSetRepeatModeState(resolved.repeat)
         if (resolved.applyRepeatToPlayer) applyRepeatModeToController(resolved.repeat)

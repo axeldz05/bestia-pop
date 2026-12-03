@@ -36,16 +36,26 @@ import java.util.Collections
 import java.util.LinkedHashMap
 
 private const val MAX_UNRESOLVABLE_URIS = 500
+private const val UNRESOLVABLE_URI_RETRY_MS = 15_000L
 
-/** Thread-safe bounded set of URIs that failed to load (e.g. FileNotFoundException in MediaStore). */
-private val unresolvableArtworkUris: MutableSet<String> =
-    Collections.synchronizedSet(
-        Collections.newSetFromMap(
-            object : LinkedHashMap<String, Boolean>(MAX_UNRESOLVABLE_URIS, 0.75f, true) {
-                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean = size > MAX_UNRESOLVABLE_URIS
-            },
-        ),
+/** Thread-safe bounded map of URIs that recently failed to load locally, with short TTL for retries. */
+private val unresolvableArtworkUris: MutableMap<String, Long> =
+    Collections.synchronizedMap(
+        object : LinkedHashMap<String, Long>(MAX_UNRESOLVABLE_URIS, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > MAX_UNRESOLVABLE_URIS
+        },
     )
+
+private fun isTemporarilyUnresolvable(uri: String): Boolean {
+    val failedAt = unresolvableArtworkUris[uri] ?: return false
+    if (System.currentTimeMillis() - failedAt < UNRESOLVABLE_URI_RETRY_MS) return true
+    unresolvableArtworkUris.remove(uri)
+    return false
+}
+
+private fun markTemporarilyUnresolvable(uri: String) {
+    unresolvableArtworkUris[uri] = System.currentTimeMillis()
+}
 
 internal fun artworkMemoryCacheKey(
     uri: String,
@@ -95,7 +105,7 @@ fun preloadArtwork(
     uri: String?,
     sizePx: Int? = null,
 ) {
-    if (uri.isNullOrEmpty() || unresolvableArtworkUris.contains(uri)) return
+    if (uri.isNullOrEmpty() || (!isRemoteNetworkUri(uri) && isTemporarilyUnresolvable(uri))) return
     if (isArtworkCachedInMemory(context, uri, sizePx)) return
     val request = buildArtworkImageRequest(context, uri, sizePx)
     context.imageLoader.enqueue(request)
@@ -110,13 +120,13 @@ suspend fun preloadArtworkSuspend(
     uri: String?,
     sizePx: Int? = null,
 ): Boolean {
-    if (uri.isNullOrEmpty() || (!isRemoteNetworkUri(uri) && unresolvableArtworkUris.contains(uri))) return false
+    if (uri.isNullOrEmpty() || (!isRemoteNetworkUri(uri) && isTemporarilyUnresolvable(uri))) return false
     if (isArtworkCachedInMemory(context, uri, sizePx)) return false
     val request = buildArtworkImageRequest(context, uri, sizePx)
     val result = context.imageLoader.execute(request)
     if (result is coil.request.ErrorResult) {
         if (!isRemoteNetworkUri(uri)) {
-            unresolvableArtworkUris.add(uri)
+            markTemporarilyUnresolvable(uri)
         }
         return false
     }
@@ -130,7 +140,7 @@ fun rememberArtworkRequest(
 ): ImageRequest? {
     val context = LocalContext.current
     return remember(uri, sizePx) {
-        if (uri.isNullOrEmpty() || (!isRemoteNetworkUri(uri) && unresolvableArtworkUris.contains(uri))) {
+        if (uri.isNullOrEmpty() || (!isRemoteNetworkUri(uri) && isTemporarilyUnresolvable(uri))) {
             null
         } else {
             buildArtworkImageRequest(context, uri, sizePx)
@@ -146,8 +156,6 @@ fun ArtworkThumbnail(
     cornerRadius: Dp = 8.dp,
     fallbackIcon: ImageVector = Icons.Default.MusicNote,
     contentDescription: String? = "Artwork",
-    isFastScroll: Boolean = false,
-    allowIntermittent: Boolean = true,
 ) {
     val sizePx = size?.let { with(LocalDensity.current) { it.roundToPx().coerceAtLeast(1) } }
     val imageRequest = rememberArtworkRequest(artworkUri, sizePx)
@@ -170,7 +178,7 @@ fun ArtworkThumbnail(
                 contentScale = ContentScale.Crop,
                 onError = {
                     if (artworkUri != null && !isRemoteNetworkUri(artworkUri)) {
-                        unresolvableArtworkUris.add(artworkUri)
+                        markTemporarilyUnresolvable(artworkUri)
                     }
                 },
             )

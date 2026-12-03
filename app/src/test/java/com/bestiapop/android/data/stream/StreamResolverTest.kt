@@ -10,6 +10,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -348,6 +349,62 @@ class StreamResolverTest {
             } finally {
                 YouTubeExtractor.resetClientCooldowns()
             }
+        }
+
+    @Test
+    fun resolveQuery_isolatesCompactMeteredStream_fromDownloadAndUnmeteredStreams() =
+        runBlocking {
+            var compactFlag = true
+            var extractCalls = 0
+            val resolver =
+                StreamResolver(
+                    extractDetailed = { _, _, _, _ ->
+                        extractCalls++
+                        val isCompact = compactFlag
+                        YouTubeExtractResult.Success(
+                            YouTubeStreamResult(
+                                identity =
+                                    TrackIdentity(
+                                        title = "Song",
+                                        artist = "Artist",
+                                        durationMs = 180_000L,
+                                    ),
+                                videoId = "vid12345678",
+                                audioUrl =
+                                    if (isCompact) {
+                                        "https://googlevideo.example/compact-$extractCalls"
+                                    } else {
+                                        "https://googlevideo.example/full-$extractCalls"
+                                    },
+                                userAgent = "TestUA",
+                                isCompactMetered = isCompact,
+                            ),
+                        )
+                    },
+                    clockMs = { 1_000L },
+                    ttlMs = 4 * 60 * 1000L,
+                    isMetered = { compactFlag },
+                )
+
+            val item = PlayableItem.remoteFrom(title = "Song", artist = "Artist")
+            val meteredPlayback = resolver.resolve(item).getOrThrow()
+            assertTrue(meteredPlayback.audioUrl.contains("compact-1"))
+            assertTrue(meteredPlayback.isCompactMetered)
+            assertEquals(1, extractCalls)
+
+            // Download path (resolveQuery) must not reuse compact metered stream even if cached.
+            compactFlag = false
+            val downloadStream = resolver.resolveQuery("Artist Song", forceRefresh = false).getOrThrow()
+            assertTrue(downloadStream.audioUrl.contains("full-2"))
+            assertFalse(downloadStream.isCompactMetered)
+            assertEquals(2, extractCalls)
+
+            // Compact flag back to true still hits isolated compact cache entry without re-extracting.
+            compactFlag = true
+            val cachedCompact = resolver.resolve(item).getOrThrow()
+            assertTrue(cachedCompact.audioUrl.contains("compact-1"))
+            assertTrue(cachedCompact.isCompactMetered)
+            assertEquals(2, extractCalls)
         }
 
     private fun successfulExtract(call: Int): YouTubeExtractResult.Success =

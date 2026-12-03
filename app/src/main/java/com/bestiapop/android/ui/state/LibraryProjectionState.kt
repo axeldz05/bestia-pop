@@ -138,15 +138,18 @@ class LibraryProjectionState internal constructor(
             ::SongListSpec,
         ).distinctUntilChanged()
 
+    private var hasProjectedOnce = false
+
     private val catalog: StateFlow<CatalogSnapshot> =
         combine(
             filterFlow,
             prefsReady,
             specFlow,
         ) { filter, ready, spec ->
-            if (filter.paused || !ready) {
+            if ((filter.paused && hasProjectedOnce) || !ready) {
                 null
             } else {
+                hasProjectedOnce = true
                 val listMode =
                     if (spec.display.viewMode == LibraryViewMode.ALBUM_GROUPS &&
                         spec.display.browseFilter != LibraryBrowseFilter.RECENT

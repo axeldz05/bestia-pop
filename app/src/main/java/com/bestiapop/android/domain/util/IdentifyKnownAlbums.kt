@@ -139,18 +139,37 @@ fun knownAlbumsFromLibrary(
             song.id !in excludeSongIds && !IdentifyRanking.isGenericAlbum(song.album)
         }
     if (eligible.isEmpty()) return emptyList()
-    return songsByAlbumBucket(eligible, IdentifyRanking::isGenericAlbum).mapNotNull { (_, group) ->
-        if (group.isEmpty()) return@mapNotNull null
-        val albumName = preferredAlbumDisplayName(group.map { it.album })
-        if (albumName.isBlank() || IdentifyRanking.isGenericAlbum(albumName)) return@mapNotNull null
-        val artist = pickPersistedArtistName(group.map { it.artist }, group.first().artist)
-        KnownAlbumTracks(
-            key = albumGroupKey(artist, albumName),
-            artist = artist,
-            album = albumName,
-            artworkUri = group.firstArtworkUri(),
-            tracks = group.map { it.toKnownAlbumTrack() },
-        )
+    return songsByAlbumBucket(eligible, IdentifyRanking::isGenericAlbum).flatMap { (_, bucketSongs) ->
+        if (bucketSongs.isEmpty()) return@flatMap emptyList()
+        val albumName = preferredAlbumDisplayName(bucketSongs.map { it.album })
+        if (albumName.isBlank() || IdentifyRanking.isGenericAlbum(albumName)) return@flatMap emptyList()
+
+        // Split homonymous albums by compatible non-placeholder artists so e.g. two "Greatest Hits" don't merge.
+        val subGroups = mutableListOf<MutableList<Song>>()
+        for (song in bucketSongs) {
+            val targetGroup =
+                subGroups.firstOrNull { grp ->
+                    val repArtist = grp.firstOrNull { !IdentifyRanking.isPlaceholderArtist(it.artist) }?.artist ?: grp.first().artist
+                    IdentifyRanking.isPlaceholderArtist(song.artist) ||
+                        IdentifyRanking.isPlaceholderArtist(repArtist) ||
+                        artistsCompatible(song.artist, repArtist)
+                }
+            if (targetGroup != null) {
+                targetGroup += song
+            } else {
+                subGroups += mutableListOf(song)
+            }
+        }
+        subGroups.map { group ->
+            val artist = pickPersistedArtistName(group.map { it.artist }, group.first().artist)
+            KnownAlbumTracks(
+                key = albumGroupKey(artist, albumName),
+                artist = artist,
+                album = albumName,
+                artworkUri = group.firstArtworkUri(),
+                tracks = group.map { it.toKnownAlbumTrack() },
+            )
+        }
     }
 }
 

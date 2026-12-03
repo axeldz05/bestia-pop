@@ -42,6 +42,7 @@ class CatalogSearchCoordinator(
     private var catalogDebounceJob: Job? = null
     private var catalogSearchMoreJob: Job? = null
     private var catalogSearchGeneration: Long = 0L
+    private var deezerTrackOffset: Int = 0
 
     var lastQuery: String = ""
         private set
@@ -50,6 +51,7 @@ class CatalogSearchCoordinator(
 
     fun setCategory(category: CatalogCategory) {
         _state.update { it.copy(category = category) }
+        if (!isOnline()) return
         search(lastQuery, lastFilters, saveToRecent = false)
     }
 
@@ -58,6 +60,7 @@ class CatalogSearchCoordinator(
             if (current.searchQueryDraft != query) {
                 current.copy(
                     searchQueryDraft = query,
+                    isSearching = query.isNotBlank(),
                     tracks = emptyList(),
                     albums = emptyList(),
                     artists = emptyList(),
@@ -133,6 +136,7 @@ class CatalogSearchCoordinator(
         catalogSearchJob?.cancel()
         catalogSearchMoreJob?.cancel()
         catalogSearchGeneration++
+        deezerTrackOffset = 0
         lastQuery = ""
         _state.update {
             if (clearResults) {
@@ -184,6 +188,7 @@ class CatalogSearchCoordinator(
         val normalizedFilters = filters.normalized()
         val effectiveQuery = IdentifyCatalogQuery.build(cleanQ, normalizedFilters)
         val generation = ++catalogSearchGeneration
+        deezerTrackOffset = 0
         val category = _state.value.category
         catalogSearchJob?.cancel()
         catalogSearchJob =
@@ -226,13 +231,22 @@ class CatalogSearchCoordinator(
                                 }
                                 launch {
                                     val albumQuery = if (effectiveQuery.isNotEmpty()) effectiveQuery else cleanQ
-                                    val albums = MetadataFetcher.searchAlbums(albumQuery)
+                                    val albums = MetadataFetcher.searchAlbums(albumQuery).distinctBy { it.id }
                                     if (albums.isNotEmpty()) {
+                                        val normCleanQ = TrackMatchKeys.normalize(cleanQ)
+                                        val queryTokens = normCleanQ.split(' ').filter { it.isNotEmpty() }
                                         updateIfCurrent(generation) { current ->
                                             val extraArtists =
                                                 albums
                                                     .map { it.artist }
-                                                    .filter { it.isNotBlank() && !it.equals("Artista", ignoreCase = true) }
+                                                    .filter { name ->
+                                                        name.isNotBlank() &&
+                                                            !name.equals("Artista", ignoreCase = true) &&
+                                                            (
+                                                                normCleanQ.isEmpty() ||
+                                                                    TrackMatchKeys.matchesQuery(name, normCleanQ, queryTokens)
+                                                            )
+                                                    }.take(6)
                                                     .map { Artist(name = it, songCount = 0, albumCount = 0) }
                                             current.copy(
                                                 albums = albums,
@@ -251,15 +265,28 @@ class CatalogSearchCoordinator(
                                     }
                                 }
                                 launch {
+                                    val rawTracks = MetadataFetcher.searchOnlineCatalog(effectiveQuery)
+                                    val seenIds = HashSet<String>(rawTracks.size * 2)
+                                    val seenKeys = HashSet<String>(rawTracks.size * 2)
                                     val uniqueTracks =
-                                        MetadataFetcher
-                                            .searchOnlineCatalog(effectiveQuery)
-                                            .distinctBy { it.id }
+                                        rawTracks.filter { track ->
+                                            if (!seenIds.add(track.id)) return@filter false
+                                            val key = track.identity.matchKey()
+                                            key.isBlank() || seenKeys.add(key)
+                                        }
+                                    val deezerHits = rawTracks.count { it.provider.equals("Deezer", ignoreCase = true) }
+                                    val normCleanQ = TrackMatchKeys.normalize(cleanQ)
+                                    val queryTokens = normCleanQ.split(' ').filter { it.isNotEmpty() }
                                     updateIfCurrent(generation) { current ->
+                                        deezerTrackOffset = deezerHits
                                         val extraArtists =
                                             uniqueTracks
                                                 .map { it.artist }
-                                                .filter { it.isNotBlank() && !it.equals("Artista", ignoreCase = true) }
+                                                .filter { name ->
+                                                    name.isNotBlank() &&
+                                                        !name.equals("Artista", ignoreCase = true) &&
+                                                        (normCleanQ.isEmpty() || TrackMatchKeys.matchesQuery(name, normCleanQ, queryTokens))
+                                                }.take(6)
                                                 .map { Artist(name = it, songCount = 0, albumCount = 0) }
                                         current.copy(
                                             tracks = uniqueTracks,
@@ -274,7 +301,7 @@ class CatalogSearchCoordinator(
 
                     CatalogCategory.ALBUMS -> {
                         val albumQuery = if (effectiveQuery.isNotEmpty()) effectiveQuery else cleanQ
-                        val results = MetadataFetcher.searchAlbums(albumQuery)
+                        val results = MetadataFetcher.searchAlbums(albumQuery).distinctBy { it.id }
                         updateIfCurrent(generation) { it.copy(albums = results, canLoadMore = results.isNotEmpty()) }
                     }
 
@@ -316,6 +343,10 @@ class CatalogSearchCoordinator(
     fun searchMore() {
         val current = _state.value
         if (current.isSearching || current.isLoadingMore || !current.canLoadMore) return
+        if (!isOnline()) {
+            onNotifyToast("Sin conexión: no se pudo buscar más resultados")
+            return
+        }
         val cleanQ = lastQuery.trim()
         val normalizedFilters = lastFilters.normalized()
         val effectiveQuery = IdentifyCatalogQuery.build(cleanQ, normalizedFilters)
@@ -344,9 +375,17 @@ class CatalogSearchCoordinator(
                             }
                         }
 
-                        // 1. Next page from Deezer
-                        val nextPage = MetadataFetcher.searchOnlineCatalog(effectiveQuery, limit = 25, index = existingTracks.size)
-                        appendDeduplicated(nextPage)
+                        // 1. Next page from Deezer (only when Deezer produced results on prior page)
+                        if (deezerTrackOffset > 0) {
+                            val nextPage =
+                                MetadataFetcher.searchOnlineCatalog(
+                                    effectiveQuery,
+                                    limit = 25,
+                                    index = deezerTrackOffset,
+                                )
+                            deezerTrackOffset += nextPage.size
+                            appendDeduplicated(nextPage)
+                        }
 
                         // 2. Also search YouTube and iTunes for deep search if Deezer provided few or none
                         if (newTracks.size < 10) {

@@ -39,16 +39,7 @@ class ConnectivityObserver(
                         networkCapabilities: NetworkCapabilities,
                     ) {
                         val overridden = testOverrides?.currentlyOnline
-                        trySend(
-                            overridden ?: (
-                                networkCapabilities.hasCapability(
-                                    NetworkCapabilities.NET_CAPABILITY_INTERNET,
-                                ) &&
-                                    networkCapabilities.hasCapability(
-                                        NetworkCapabilities.NET_CAPABILITY_VALIDATED,
-                                    )
-                            ),
-                        )
+                        trySend(overridden ?: isPhysicalNetworkOnline())
                     }
                 }
 

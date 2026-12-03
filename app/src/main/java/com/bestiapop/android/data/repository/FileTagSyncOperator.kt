@@ -36,10 +36,7 @@ internal class FileTagSyncOperator(
     private val autoWriteMutex = Mutex()
     private val pendingAutoWriteSongs = LinkedHashMap<Long, Song>()
     private var autoWriteDrainJob: Job? = null
-    private val fileLocks =
-        object : LinkedHashMap<String, Any>(64, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Any>?): Boolean = size > MAX_FILE_LOCKS
-        }
+    private val lockStripes = Array(FILE_LOCK_STRIPES) { Any() }
     var isSongActiveInPlayback: (Long) -> Boolean = { false }
 
     suspend fun syncTagsToFiles(onProgress: LibraryScanProgress?): TagSyncSummary =
@@ -161,8 +158,9 @@ internal class FileTagSyncOperator(
             if (postponedTagWrites.isEmpty()) return@withContext
             val toWrite = postponedTagWrites.filterKeys { it != activeSongId }
             for ((id, song) in toWrite) {
-                postponedTagWrites.remove(id)
-                writeTagsToFile(song)
+                if (postponedTagWrites.remove(id, song)) {
+                    writeTagsToFile(song)
+                }
             }
         }
 
@@ -190,12 +188,11 @@ internal class FileTagSyncOperator(
 
     private fun lockFor(file: File): Any {
         val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
-        return synchronized(fileLocks) {
-            fileLocks.getOrPut(key) { Any() }
-        }
+        val index = (key.hashCode() and Int.MAX_VALUE) % FILE_LOCK_STRIPES
+        return lockStripes[index]
     }
 
     private companion object {
-        const val MAX_FILE_LOCKS = 512
+        const val FILE_LOCK_STRIPES = 64
     }
 }

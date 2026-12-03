@@ -77,12 +77,14 @@ internal class PlaybackSaveWhileListeningCoordinator(
                 }
 
                 is SaveWhileListeningDownloadResult.Failed -> {
-                    failureCooldowns[key] = dependencies.clockMs()
                     attemptedKeys.remove(key)
-                    onEmitEvent(
-                        "No se pudo guardar «${remote.title}»: " +
-                            (result.error.localizedMessage ?: "error"),
-                    )
+                    if (result.error !is MeteredDownloadDeferredException) {
+                        failureCooldowns[key] = dependencies.clockMs()
+                        onEmitEvent(
+                            "No se pudo guardar «${remote.title}»: " +
+                                (result.error.localizedMessage ?: "error"),
+                        )
+                    }
                 }
             }
         }

@@ -39,6 +39,7 @@ object YouTubePlaylistExtractor {
                 var playlistTitle = "Playlist de YouTube"
                 var coverUrl: String? = null
                 var hasAlertError = false
+                var initialData: JSONObject? = null
 
                 try {
                     HttpClients.api.newCall(request).execute().use { response ->
@@ -52,6 +53,7 @@ object YouTubePlaylistExtractor {
                         val matcher = YouTubeExtractor.YT_INITIAL_DATA_PATTERN.matcher(html)
                         if (matcher.find()) {
                             val data = JSONObject(matcher.group(1).orEmpty())
+                            initialData = data
 
                             // Check alerts for private/non-existent playlist
                             val alerts = data.optJSONArray("alerts")
@@ -80,7 +82,16 @@ object YouTubePlaylistExtractor {
                                     ?.optJSONObject("title")
                                     ?.let { t ->
                                         t.optString("simpleText").ifBlank {
-                                            t.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
+                                            val runs = t.optJSONArray("runs")
+                                            if (runs != null && runs.length() > 0) {
+                                                buildString {
+                                                    for (i in 0 until runs.length()) {
+                                                        append(runs.optJSONObject(i)?.optString("text").orEmpty())
+                                                    }
+                                                }
+                                            } else {
+                                                ""
+                                            }
                                         }
                                     }
 
@@ -117,7 +128,12 @@ object YouTubePlaylistExtractor {
                     throw PlaylistImportException.PrivateOrUnavailable("YouTube")
                 }
 
-                val candidates = YouTubeExtractor.fetchPlaylistTrackCandidates(cleanId, playlistTitle)
+                val candidates =
+                    YouTubeExtractor.parsePlaylistTrackCandidates(
+                        initialData = initialData,
+                        playlistId = cleanId,
+                        playlistTitle = playlistTitle,
+                    )
                 if (candidates.isEmpty()) {
                     if (hasAlertError || playlistTitle == "Playlist de YouTube") {
                         throw PlaylistImportException.PrivateOrUnavailable("YouTube")

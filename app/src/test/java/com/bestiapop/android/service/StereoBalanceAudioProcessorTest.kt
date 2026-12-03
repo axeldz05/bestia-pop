@@ -305,6 +305,17 @@ class StereoBalanceAudioProcessorTest {
         assertEquals(0.2f, out.float, 0.01f)
     }
 
+    @Test
+    fun multichannelInput_appliesBoostAcrossSurroundChannels() {
+        val processor =
+            configuredProcessor(channels = 6, leftGain = 1f, rightGain = 1f).apply {
+                boostGain = 1.5f
+            }
+
+        val output = queue(processor, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000)
+        assertEquals(listOf(15_000, 15_000, 15_000, 15_000, 15_000, 15_000).map(Int::toShort), output)
+    }
+
     private fun configuredProcessor(
         channels: Int,
         leftGain: Float,

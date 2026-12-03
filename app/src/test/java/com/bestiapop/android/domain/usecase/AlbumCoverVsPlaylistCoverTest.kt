@@ -51,4 +51,33 @@ class AlbumCoverVsPlaylistCoverTest {
         assertEquals("file:///song-art", songs[0].artworkUri)
         assertEquals("LP", songs[0].album)
     }
+
+    @Test
+    fun albumOverride_remoteCoverOverridesLocalSongArtwork() {
+        val songs =
+            listOf(
+                Song(
+                    id = 1L,
+                    uriString = "file:///1",
+                    title = "A",
+                    artist = "Band",
+                    album = "LP",
+                    artworkUri = "file:///local-song-art",
+                ),
+            )
+        val override =
+            AlbumOverride(
+                albumKey = "LP",
+                displayName = "LP",
+                artworkUri = "https://example.com/new-cover.jpg",
+            )
+        val albums =
+            useCase.extractAlbums(
+                songs = songs,
+                overrides = mapOf("LP" to override),
+                sortOption = SortOption.ALBUM,
+                sortDirection = SortDirection.ASC,
+            )
+        assertEquals("https://example.com/new-cover.jpg", albums.single().artworkUri)
+    }
 }

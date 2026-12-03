@@ -237,6 +237,14 @@ fun LibraryArtistDetailView(
             isFetchingOnline = false
             return@LaunchedEffect
         }
+        val hasLocalTracks =
+            withContext(Dispatchers.Default) {
+                viewModel.songsForArtist(allSongs, artistName).isNotEmpty()
+            }
+        if (hasLocalTracks && viewModel.isNetworkMetered()) {
+            isFetchingOnline = false
+            return@LaunchedEffect
+        }
         isFetchingOnline = true
         try {
             val discography =

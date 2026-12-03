@@ -272,4 +272,17 @@ class IdentifyKnownAlbumsTest {
             ),
         )
     }
+
+    @Test
+    fun homonymousAlbumsFromDifferentArtistsRemainSeparate() {
+        val albums =
+            knownAlbumsFromLibrary(
+                listOf(
+                    song(1, "Bohemian Rhapsody", artist = "Queen", album = "Greatest Hits"),
+                    song(2, "Livin' On A Prayer", artist = "Bon Jovi", album = "Greatest Hits"),
+                ),
+            )
+        assertEquals(2, albums.size)
+        assertEquals(setOf("Queen", "Bon Jovi"), albums.map { it.artist }.toSet())
+    }
 }

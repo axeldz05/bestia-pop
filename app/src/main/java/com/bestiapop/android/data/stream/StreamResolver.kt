@@ -25,6 +25,7 @@ class StreamResolver internal constructor(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val ttlMs: Long = DEFAULT_TTL_MS,
     private val onKeyLockReserved: suspend (String, Any) -> Unit = { _, _ -> },
+    private val isMetered: () -> Boolean = { false },
 ) {
     constructor(
         extractDetailed3: suspend (
@@ -92,7 +93,7 @@ class StreamResolver internal constructor(
         // extraction (several HTTP round trips) for the same video and the last writer won.
         return withKeyLock(qKey) {
             if (!forceRefresh && excludedClients.isEmpty()) {
-                cachedStream(qKey, query, ttlMs)?.let {
+                cachedStream(qKey, query, ttlMs, requireUnmetered = true)?.let {
                     val cooldownKey = it.clientProfileKey.ifBlank { it.clientName }
                     if (it.clientName !in excludedClients &&
                         cooldownKey !in excludedClients &&
@@ -117,6 +118,7 @@ class StreamResolver internal constructor(
         qKey: String,
         query: String,
         maxCachedAgeMs: Long,
+        requireUnmetered: Boolean = false,
     ): YouTubeStreamResult? =
         mutex.withLock {
             freshestCachedLocked(
@@ -126,6 +128,7 @@ class StreamResolver internal constructor(
                         if (looksLikeVideoId(query)) add("id:$query")
                     },
                 maxCachedAgeMs = maxCachedAgeMs,
+                wantCompactMetered = if (requireUnmetered) false else null,
             )?.toStreamResultStub()
         }
 
@@ -175,8 +178,9 @@ class StreamResolver internal constructor(
         }
 
         val qKey = queryCacheKey(query)
+        val metered = isMetered()
         return withKeyLock(qKey) {
-            cachedResolvedForPlayback(item, qKey, query, maxCachedAgeMs)?.let {
+            cachedResolvedForPlayback(item, qKey, query, maxCachedAgeMs, metered)?.let {
                 return@withKeyLock Result.success(it)
             }
             extractAndCache(
@@ -211,9 +215,14 @@ class StreamResolver internal constructor(
         mutex.withLock {
             if (videoId != null) {
                 cache.remove("id:$videoId")
+                cache.remove("id:$videoId:m")
                 cache.values.removeAll { it.videoId == videoId }
             }
-            if (query.isNotBlank()) cache.remove(queryCacheKey(query))
+            if (query.isNotBlank()) {
+                val qKey = queryCacheKey(query)
+                cache.remove(qKey)
+                cache.remove("$qKey:m")
+            }
         }
     }
 
@@ -222,22 +231,26 @@ class StreamResolver internal constructor(
         qKey: String,
         query: String,
         maxCachedAgeMs: Long,
+        metered: Boolean = false,
     ): ResolvedStream? =
         mutex.withLock {
+            val suffix = if (metered) ":m" else ""
             freshestCachedLocked(
                 keys =
                     buildList {
-                        add(cacheKey(item))
-                        add(qKey)
-                        if (looksLikeVideoId(query)) add("id:$query")
+                        add("${cacheKey(item)}$suffix")
+                        add("$qKey$suffix")
+                        if (looksLikeVideoId(query)) add("id:$query$suffix")
                     },
                 maxCachedAgeMs = maxCachedAgeMs,
+                wantCompactMetered = metered,
             )
         }
 
     private fun freshestCachedLocked(
         keys: List<String>,
         maxCachedAgeMs: Long,
+        wantCompactMetered: Boolean? = null,
     ): ResolvedStream? {
         val now = clockMs()
         val maxAge = maxCachedAgeMs.coerceAtLeast(0L)
@@ -247,6 +260,8 @@ class StreamResolver internal constructor(
                 val cached = cache[key] ?: return@mapNotNull null
                 if (!isFreshAt(cached, now)) {
                     cache.remove(key)
+                    null
+                } else if (wantCompactMetered != null && cached.isCompactMetered != wantCompactMetered) {
                     null
                 } else {
                     cached.takeIf { cacheAgeMs(it, now) <= maxAge }
@@ -297,10 +312,11 @@ class StreamResolver internal constructor(
         qKey: String,
         resolved: ResolvedStream,
     ) {
+        val suffix = if (resolved.isCompactMetered) ":m" else ""
         mutex.withLock {
-            cache[qKey] = resolved
+            cache["$qKey$suffix"] = resolved
             if (resolved.videoId.isNotBlank()) {
-                cache["id:${resolved.videoId}"] = resolved
+                cache["id:${resolved.videoId}$suffix"] = resolved
             }
             pruneLocked()
         }
@@ -359,6 +375,7 @@ class StreamResolver internal constructor(
             resolvedAtEpochMs = clockMs(),
             artworkUri = identity.artworkUri?.takeIf { it.isNotBlank() } ?: YouTubeExtractor.videoThumbnailUrl(videoId),
             clientName = clientProfileKey.ifBlank { clientName },
+            isCompactMetered = isCompactMetered,
         )
 
     private fun ResolvedStream.toStreamResultStub() =
@@ -369,6 +386,7 @@ class StreamResolver internal constructor(
             userAgent = userAgent,
             clientName = clientName ?: "VISIONOS",
             clientProfileKey = clientName.orEmpty(),
+            isCompactMetered = isCompactMetered,
         )
 
     companion object {

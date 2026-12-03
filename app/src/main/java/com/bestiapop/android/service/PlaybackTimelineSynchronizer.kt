@@ -386,7 +386,7 @@ internal class PlaybackTimelineSynchronizer(
         }
     }
 
-    private fun scheduleRemainingWindowAppend() {
+    fun scheduleRemainingWindowAppend() {
         queueAppendJob?.cancel()
         val generation = getPlaybackGeneration()
         queueAppendJob =

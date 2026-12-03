@@ -5,12 +5,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bestiapop.android.data.model.Album
 import com.bestiapop.android.data.model.PlayableItem
 import com.bestiapop.android.data.model.Playlist
@@ -251,9 +251,6 @@ fun SongActionDialogsHost(
     playlistSongIds: (Song) -> List<Long> = { listOf(it.id) },
     onSelectPlaylist: ((Playlist, Song) -> Unit)? = null,
 ) {
-    val currentItem by viewModel.currentItem.collectAsState()
-    val isPlaying by viewModel.isPlaying.collectAsState()
-
     editingSong?.let { song ->
         EditSongMetadataDialog(
             song = song,
@@ -266,6 +263,8 @@ fun SongActionDialogsHost(
     }
 
     editingLyricsSong?.let { song ->
+        val currentItem by viewModel.currentItem.collectAsStateWithLifecycle()
+        val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
         var lyricsSong by remember(song.id) { mutableStateOf(song) }
         LaunchedEffect(song.id) {
             viewModel.songById(song.id)?.let { lyricsSong = it }

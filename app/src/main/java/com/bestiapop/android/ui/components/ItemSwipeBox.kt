@@ -21,8 +21,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.bestiapop.android.data.preferences.SubmenuGestureSettings
 import com.bestiapop.android.data.preferences.SubmenuSwipeAction
 import com.bestiapop.android.ui.theme.ListDensity
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -137,11 +138,21 @@ fun ItemSwipeBox(
     val thresholdPx = with(density) { threshold.toPx() }
     val maxDragPx = with(density) { maxDrag.toPx() }
 
-    var dragOffsetX by remember { mutableFloatStateOf(0f) }
-    val animOffset = remember { Animatable(0f) }
-    var isAnimating by remember { mutableStateOf(false) }
+    val offsetX = remember { Animatable(0f) }
+    var animJob by remember { mutableStateOf<Job?>(null) }
 
-    val effectiveOffset = if (isAnimating) animOffset.value else dragOffsetX
+    val swipeDirection by remember(canSwipeLeft, canSwipeRight) {
+        derivedStateOf {
+            when {
+                canSwipeLeft && offsetX.value < -1f -> -1
+                canSwipeRight && offsetX.value > 1f -> 1
+                else -> 0
+            }
+        }
+    }
+    val hasOffset by remember {
+        derivedStateOf { offsetX.value != 0f }
+    }
 
     Box(
         modifier =
@@ -150,6 +161,8 @@ fun ItemSwipeBox(
                 .pointerInput(canSwipeLeft, canSwipeRight, thresholdPx, maxDragPx) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        animJob?.cancel()
+                        animJob = null
                         var overSlopTotal = 0f
                         var hasTickedThreshold = false
 
@@ -166,33 +179,34 @@ fun ItemSwipeBox(
                         val isRightValid = drag != null && overSlopTotal > 0f && canSwipeRight
 
                         if (isLeftValid || isRightValid) {
-                            dragOffsetX = overSlopTotal
+                            var localDrag = overSlopTotal.coerceIn(-maxDragPx, maxDragPx)
+                            coroutineScope.launch { offsetX.snapTo(localDrag) }
 
-                            val success =
-                                horizontalDrag(drag.id) { change ->
-                                    val amount = change.positionChange().x
-                                    val candidate = dragOffsetX + amount
-                                    val bounded =
-                                        when {
-                                            candidate < 0f && !canSwipeLeft -> 0f
-                                            candidate > 0f && !canSwipeRight -> 0f
-                                            else -> candidate
-                                        }
-                                    dragOffsetX = bounded.coerceIn(-maxDragPx, maxDragPx)
-                                    change.consume()
-
-                                    val reached =
-                                        (canSwipeLeft && dragOffsetX <= -thresholdPx) ||
-                                            (canSwipeRight && dragOffsetX >= thresholdPx)
-                                    if (reached && !hasTickedThreshold) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        hasTickedThreshold = true
-                                    } else if (!reached && hasTickedThreshold) {
-                                        hasTickedThreshold = false
+                            horizontalDrag(drag.id) { change ->
+                                val amount = change.positionChange().x
+                                val candidate = localDrag + amount
+                                val bounded =
+                                    when {
+                                        candidate < 0f && !canSwipeLeft -> 0f
+                                        candidate > 0f && !canSwipeRight -> 0f
+                                        else -> candidate
                                     }
-                                }
+                                localDrag = bounded.coerceIn(-maxDragPx, maxDragPx)
+                                coroutineScope.launch { offsetX.snapTo(localDrag) }
+                                change.consume()
 
-                            val finalOffset = dragOffsetX
+                                val reached =
+                                    (canSwipeLeft && localDrag <= -thresholdPx) ||
+                                        (canSwipeRight && localDrag >= thresholdPx)
+                                if (reached && !hasTickedThreshold) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    hasTickedThreshold = true
+                                } else if (!reached && hasTickedThreshold) {
+                                    hasTickedThreshold = false
+                                }
+                            }
+
+                            val finalOffset = localDrag
                             val triggered =
                                 (canSwipeLeft && finalOffset <= -thresholdPx) ||
                                     (canSwipeRight && finalOffset >= thresholdPx)
@@ -205,27 +219,25 @@ fun ItemSwipeBox(
                                 }
                             }
 
-                            coroutineScope.launch {
-                                animOffset.snapTo(finalOffset)
-                                isAnimating = true
-                                animOffset.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec =
-                                        spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium,
-                                        ),
-                                )
-                                dragOffsetX = 0f
-                                isAnimating = false
-                            }
+                            animJob?.cancel()
+                            animJob =
+                                coroutineScope.launch {
+                                    offsetX.snapTo(finalOffset)
+                                    offsetX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec =
+                                            spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium,
+                                            ),
+                                    )
+                                }
                         }
                     }
                 },
     ) {
         // Background indicator revealed under the sliding item
-        if (effectiveOffset < -1f && canSwipeLeft) {
-            val progress = (-effectiveOffset / thresholdPx).coerceIn(0f, 1f)
+        if (swipeDirection < 0) {
             Box(
                 modifier =
                     Modifier
@@ -239,6 +251,7 @@ fun ItemSwipeBox(
                         Modifier
                             .padding(end = 16.dp)
                             .graphicsLayer {
+                                val progress = (-offsetX.value / thresholdPx).coerceIn(0f, 1f)
                                 alpha = progress
                                 scaleX = 0.75f + (0.25f * progress)
                                 scaleY = 0.75f + (0.25f * progress)
@@ -263,8 +276,7 @@ fun ItemSwipeBox(
                     }
                 }
             }
-        } else if (effectiveOffset > 1f && canSwipeRight) {
-            val progress = (effectiveOffset / thresholdPx).coerceIn(0f, 1f)
+        } else if (swipeDirection > 0) {
             Box(
                 modifier =
                     Modifier
@@ -278,6 +290,7 @@ fun ItemSwipeBox(
                         Modifier
                             .padding(start = 16.dp)
                             .graphicsLayer {
+                                val progress = (offsetX.value / thresholdPx).coerceIn(0f, 1f)
                                 alpha = progress
                                 scaleX = 0.75f + (0.25f * progress)
                                 scaleY = 0.75f + (0.25f * progress)
@@ -309,9 +322,9 @@ fun ItemSwipeBox(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .offset { IntOffset(effectiveOffset.roundToInt(), 0) }
+                    .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                     .then(
-                        if (effectiveOffset != 0f) {
+                        if (hasOffset) {
                             Modifier
                                 .clip(shape)
                                 .background(contentBackgroundColor)

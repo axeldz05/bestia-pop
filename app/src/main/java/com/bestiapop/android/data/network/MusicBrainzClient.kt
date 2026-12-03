@@ -3,6 +3,7 @@ package com.bestiapop.android.data.network
 import com.bestiapop.android.BuildConfig
 import com.bestiapop.android.data.model.OnlineCatalogTrack
 import com.bestiapop.android.data.model.TrackIdentity
+import com.bestiapop.android.data.model.TrackMeta
 import com.bestiapop.android.data.model.youtubeSearchQuery
 import com.bestiapop.android.data.util.encodeAlbumTrack
 import com.bestiapop.android.domain.util.IdentifyRanking
@@ -92,9 +93,30 @@ object MusicBrainzClient {
     }
 
     suspend fun searchRecordings(
+        expected: TrackMeta,
+        limit: Int = 25,
+    ): List<OnlineCatalogTrack> {
+        val title = expected.title.trim()
+        val artist =
+            expected.artist
+                .trim()
+                .takeUnless { IdentifyRanking.isPlaceholderArtist(it) }
+                .orEmpty()
+        val text = title.ifEmpty { artist }
+        if (text.isEmpty()) return emptyList()
+        return searchRecordings(
+            query = text,
+            durationMs = expected.durationMs.takeIf { it > 0L },
+            limit = limit,
+            artist = artist,
+        )
+    }
+
+    suspend fun searchRecordings(
         query: String,
         durationMs: Long? = null,
         limit: Int = 25,
+        artist: String = "",
     ): List<OnlineCatalogTrack> =
         withContext(Dispatchers.IO) {
             val cleaned = query.trim()
@@ -102,14 +124,21 @@ object MusicBrainzClient {
             if (nowMs() < skipUntilMs) return@withContext emptyList()
             val pageLimit = limit.coerceIn(1, 100)
             val withDur = durationMs?.takeIf { it > 0L }
-            val first = searchOnce(luceneRecordingQuery(cleaned, withDur), pageLimit)
+            val cleanArtist = artist.trim()
+            val first = searchOnce(luceneRecordingQuery(cleaned, withDur, cleanArtist), pageLimit)
             if (first.failed) {
                 noteFailure()
                 return@withContext emptyList()
             }
             noteSuccess()
-            if (first.tracks.isNotEmpty() || withDur == null) return@withContext first.tracks
-            val second = searchOnce(luceneRecordingQuery(cleaned, durationMs = null), pageLimit)
+            if (first.tracks.isNotEmpty() || (withDur == null && cleanArtist.isEmpty())) return@withContext first.tracks
+            val fallbackLucene =
+                if (withDur != null) {
+                    luceneRecordingQuery(cleaned, durationMs = null, artist = cleanArtist)
+                } else {
+                    luceneRecordingQuery(cleaned, durationMs = null)
+                }
+            val second = searchOnce(fallbackLucene, pageLimit)
             if (second.failed) {
                 noteFailure()
                 return@withContext emptyList()
@@ -184,12 +213,19 @@ object MusicBrainzClient {
 internal fun luceneRecordingQuery(
     text: String,
     durationMs: Long?,
+    artist: String = "",
 ): String {
     val rec = "recording:\"${escapeLucene(text)}\""
-    if (durationMs == null || durationMs <= 0L) return rec
+    val withArtist =
+        if (artist.isNotBlank()) {
+            "$rec AND artist:\"${escapeLucene(artist)}\""
+        } else {
+            rec
+        }
+    if (durationMs == null || durationMs <= 0L) return withArtist
     val lo = (durationMs - 2_000L).coerceAtLeast(0L)
     val hi = durationMs + 2_000L
-    return "$rec AND dur:[$lo TO $hi]"
+    return "$withArtist AND dur:[$lo TO $hi]"
 }
 
 internal fun parseMusicBrainzRecordingSearch(

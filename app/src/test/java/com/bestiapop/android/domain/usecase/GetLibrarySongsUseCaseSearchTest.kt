@@ -260,4 +260,16 @@ class GetLibrarySongsUseCaseSearchTest {
         val results = useCase.filterSongsWithRelevance(songs, "80 y 90")
         assertEquals(listOf(1L), results.map { it.id })
     }
+
+    @Test
+    fun filterSongs_mixedTextAndDecade_excludesZeroYearAndOutOfDecadeSongs() {
+        val songs =
+            listOf(
+                song(1, "Radio Ga Ga", "Queen", genre = "Rock", year = 1984),
+                song(2, "Modern Track", "Queen", genre = "Rock", year = 2020),
+                song(3, "Untagged Track", "Queen", genre = "Rock", year = 0),
+            )
+        val results = useCase.filterSongsWithRelevance(songs, "queen rock 80s")
+        assertEquals(listOf(1L), results.map { it.id })
+    }
 }

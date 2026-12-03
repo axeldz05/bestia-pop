@@ -378,4 +378,29 @@ class IdentifyReviewCoordinatorTest {
             assertEquals("Pink Floyd", capturedHint)
             assertFalse(coordinator.identifyReview.value.isApplying)
         }
+
+    @Test
+    fun identifySongForReview_existingPendingSong_reordersWithoutDroppingIntermediateItems() =
+        runTest(dispatcher) {
+            val coordinator = createCoordinator()
+            val items =
+                (1L..3L).map { id ->
+                    com.bestiapop.android.ui.state.IdentifyReviewItem(
+                        song = Song(id = id, uriString = "file://$id.mp3", title = "Song $id", artist = "Band"),
+                        proposal =
+                            com.bestiapop.android.data.model.IdentifyProposal(
+                                songId = id,
+                                queryArtist = "Band",
+                                queryTitle = "Song $id",
+                            ),
+                    )
+                }
+            coordinator.presentIdentifyQueue(items, showReview = true)
+            coordinator.identifySongForReview(items[2].song)
+
+            val remainingIds =
+                coordinator.identifyReview.value.remaining
+                    .map { it.song.id }
+            assertEquals(listOf(3L, 1L, 2L), remainingIds)
+        }
 }

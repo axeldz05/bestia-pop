@@ -136,6 +136,11 @@ fun LibrarySongList(
     val onOpenSongMenu: (Song) -> Unit = remember { { menuSong = it } }
 
     val context = LocalContext.current
+    val connectivityObserver =
+        remember(context) {
+            com.bestiapop.android.data.network
+                .ConnectivityObserver(context)
+        }
     val density = LocalDensity.current
     val sizePx =
         remember(density) {
@@ -171,10 +176,7 @@ fun LibrarySongList(
                     val idleStart = (windowEnd + 1).coerceAtMost(visible.size)
                     val idleEnd = (firstVisible + 200).coerceAtMost(visible.size - 1)
                     if (idleStart <= idleEnd) {
-                        val skipRemote =
-                            com.bestiapop.android.data.network
-                                .ConnectivityObserver(context)
-                                .isMetered()
+                        val skipRemote = connectivityObserver.isMetered()
                         val idleUris = visible.uniqueArtworkUrisInRange(idleStart..idleEnd)
                         for (uri in idleUris) {
                             if (listState.isScrollInProgress) break

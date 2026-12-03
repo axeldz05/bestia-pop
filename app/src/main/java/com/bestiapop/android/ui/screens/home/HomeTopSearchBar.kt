@@ -89,7 +89,7 @@ fun HomeTopSearchBar(
             value = internalText,
             onValueChange = { newText ->
                 internalText = newText
-                if (newText.isEmpty()) {
+                if (newText.isBlank()) {
                     lastReportedQuery = ""
                     onActiveChanged(false)
                     onQueryChange?.invoke("")
@@ -136,7 +136,6 @@ fun HomeTopSearchBar(
                         val trimmed = internalText.trim()
                         lastReportedQuery = trimmed
                         onQueryChange?.invoke(trimmed)
-                        onQueryDebounced(trimmed)
                         onSearchSubmit(trimmed)
                         focusManager.clearFocus(force = true)
                         keyboardController?.hide()

@@ -108,10 +108,9 @@ fun VolumeBoostSettingsScreen(viewModel: MusicPlayerViewModel) {
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text =
-                "Permite subir el volumen por encima del 100% del sistema. Puede distorsionar temas ya " +
-                    "masterizados a alto volumen. Nota: Deshabilita la decodificación por hardware de " +
-                    "ultra-bajo consumo (Audio Offload) del sistema, lo que puede incrementar el consumo " +
-                    "de batería durante la reproducción en segundo plano.",
+                "Permite subir el volumen por encima del 100% del sistema mediante procesamiento DSP " +
+                    "por software. Solo se aplica cuando el volumen multimedia del dispositivo está al 100% " +
+                    "y puede distorsionar temas ya masterizados a alto volumen.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

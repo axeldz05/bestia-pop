@@ -45,17 +45,16 @@ class MainActivity : ComponentActivity() {
                 context: Context?,
                 intent: Intent?,
             ) {
-                val streamType = intent?.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC)
+                val streamType =
+                    intent?.getIntExtra(
+                        com.bestiapop.android.ui.state.AudioVolumeCoordinator.EXTRA_VOLUME_STREAM_TYPE,
+                        AudioManager.STREAM_MUSIC,
+                    )
                 if (streamType == AudioManager.STREAM_MUSIC) {
                     viewModel.refreshDeviceVolume()
                 }
             }
         }
-
-    companion object {
-        private const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
-        private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
-    }
 
     private val unknownSourcesLauncher =
         registerForActivityResult(
@@ -163,7 +162,7 @@ class MainActivity : ComponentActivity() {
             ContextCompat.registerReceiver(
                 this,
                 volumeChangeReceiver,
-                IntentFilter(ACTION_VOLUME_CHANGED),
+                IntentFilter(com.bestiapop.android.ui.state.AudioVolumeCoordinator.ACTION_VOLUME_CHANGED),
                 ContextCompat.RECEIVER_NOT_EXPORTED,
             )
             volumeReceiverRegistered = true

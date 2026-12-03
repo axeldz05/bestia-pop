@@ -23,6 +23,8 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
         private const val SOFT_SATURATION_THRESHOLD = 30_000f
         private const val SOFT_SATURATION_CAPACITY = 32_767f - SOFT_SATURATION_THRESHOLD
         private const val DENORMAL_THRESHOLD = 1e-15f
+        private const val MAX_SUPPORTED_CHANNELS = 8
+        private const val NYQUIST_CUTOFF_RATIO = 0.48f
         const val MAX_SUPPORTED_BANDS = 12
     }
 
@@ -66,12 +68,11 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
     private var compiledBank: CompiledBiquadBank? = null
 
     private var currentSampleRate: Int = 44_100
+    private var currentChannelCount: Int = 2
 
     private val stateLock = Any()
-    private val stateL1 = FloatArray(MAX_SUPPORTED_BANDS)
-    private val stateL2 = FloatArray(MAX_SUPPORTED_BANDS)
-    private val stateR1 = FloatArray(MAX_SUPPORTED_BANDS)
-    private val stateR2 = FloatArray(MAX_SUPPORTED_BANDS)
+    private val channelState1 = Array(MAX_SUPPORTED_CHANNELS) { FloatArray(MAX_SUPPORTED_BANDS) }
+    private val channelState2 = Array(MAX_SUPPORTED_CHANNELS) { FloatArray(MAX_SUPPORTED_BANDS) }
 
     // Stored band frequencies and gains to recompute when sample rate changes
     private var cachedFrequencies: List<Int> = emptyList()
@@ -83,8 +84,11 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
         }
         synchronized(stateLock) {
             val newSampleRate = inputAudioFormat.sampleRate
-            if (newSampleRate != currentSampleRate) {
+            val newChannels = inputAudioFormat.channelCount
+            if (newSampleRate != currentSampleRate || newChannels != currentChannelCount) {
                 currentSampleRate = newSampleRate
+                currentChannelCount = newChannels
+                clearFilterStatesLocked()
                 recomputeCoefficientsLocked(cachedFrequencies, cachedGainsDb)
             }
         }
@@ -100,8 +104,12 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
         synchronized(stateLock) {
             val freqSnapshot = frequencies.toList()
             val gainSnapshot = gainsDb.toList()
+            val geometryChanged = cachedFrequencies != freqSnapshot
             cachedFrequencies = freqSnapshot
             cachedGainsDb = gainSnapshot
+            if (geometryChanged) {
+                clearFilterStatesLocked()
+            }
             recomputeCoefficientsLocked(freqSnapshot, gainSnapshot)
         }
     }
@@ -128,10 +136,10 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
         val tempIndices = IntArray(count)
 
         if (count < MAX_SUPPORTED_BANDS) {
-            stateL1.fill(0f, count, MAX_SUPPORTED_BANDS)
-            stateL2.fill(0f, count, MAX_SUPPORTED_BANDS)
-            stateR1.fill(0f, count, MAX_SUPPORTED_BANDS)
-            stateR2.fill(0f, count, MAX_SUPPORTED_BANDS)
+            for (ch in 0 until MAX_SUPPORTED_CHANNELS) {
+                channelState1[ch].fill(0f, count, MAX_SUPPORTED_BANDS)
+                channelState2[ch].fill(0f, count, MAX_SUPPORTED_BANDS)
+            }
         }
 
         for (i in 0 until count) {
@@ -139,10 +147,10 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
             val gain = gainsDb[i]
             val coeff = calculatePeakingBiquad(gain, freq, rate, q)
             if (coeff.isPassThrough) {
-                stateL1[i] = 0f
-                stateL2[i] = 0f
-                stateR1[i] = 0f
-                stateR2[i] = 0f
+                for (ch in 0 until MAX_SUPPORTED_CHANNELS) {
+                    channelState1[ch][i] = 0f
+                    channelState2[ch][i] = 0f
+                }
             } else {
                 tempB0[activeCount] = coeff.b0
                 tempB1[activeCount] = coeff.b1
@@ -201,14 +209,18 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
     ): Float {
         if (activeCount == 0) return 0f
 
+        val maxValidFreq = sampleRate * NYQUIST_CUTOFF_RATIO
         val testFreqs = ArrayList<Float>(frequencies.size * 2 + 2)
         testFreqs.add(20f)
         for (i in frequencies.indices) {
             val f = frequencies[i].toFloat()
+            if (f >= maxValidFreq) continue
             testFreqs.add(f)
             if (i < frequencies.size - 1) {
                 val nextF = frequencies[i + 1].toFloat()
-                testFreqs.add(sqrt(f * nextF))
+                if (nextF < maxValidFreq) {
+                    testFreqs.add(sqrt(f * nextF))
+                }
             }
         }
         testFreqs.add(sampleRate * 0.45f)
@@ -246,7 +258,7 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
         sampleRate: Float,
         q: Float,
     ): BiquadCoefficients {
-        if (kotlin.math.abs(gainDb) < 0.05f) {
+        if (kotlin.math.abs(gainDb) < 0.05f || frequencyHz >= sampleRate * NYQUIST_CUTOFF_RATIO) {
             return BiquadCoefficients(1f, 0f, 0f, 0f, 0f, isPassThrough = true)
         }
 
@@ -335,15 +347,21 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
     ) {
         when (channels) {
             1 -> {
+                val state1 = channelState1[0]
+                val state2 = channelState2[0]
                 var i = position
                 while (i + 2 <= limit) {
-                    val sample = filterChannelSampleLocked(inputBuffer.getShort(i).toFloat(), bank, stateL1, stateL2)
+                    val sample = filterChannelSampleLocked(inputBuffer.getShort(i).toFloat(), bank, state1, state2)
                     output.putShort(softSaturate(sample))
                     i += 2
                 }
             }
 
             2 -> {
+                val stateL1 = channelState1[0]
+                val stateL2 = channelState2[0]
+                val stateR1 = channelState1[1]
+                val stateR2 = channelState2[1]
                 var i = position
                 while (i + 4 <= limit) {
                     val outL = filterChannelSampleLocked(inputBuffer.getShort(i).toFloat(), bank, stateL1, stateL2)
@@ -355,18 +373,19 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
             }
 
             else -> {
-                // Multi-channel (> 2): process stereo pair L and R, pass through remaining channels
+                // Multi-channel (> 2): filter every channel up to MAX_SUPPORTED_CHANNELS; apply autoPreampGain beyond.
                 var i = position
                 var channel = 0
                 while (i + 2 <= limit) {
-                    val rawSample = inputBuffer.getShort(i)
-                    val outSample =
-                        when (channel % channels) {
-                            0 -> softSaturate(filterChannelSampleLocked(rawSample.toFloat(), bank, stateL1, stateL2))
-                            1 -> softSaturate(filterChannelSampleLocked(rawSample.toFloat(), bank, stateR1, stateR2))
-                            else -> rawSample
+                    val rawSample = inputBuffer.getShort(i).toFloat()
+                    val chIdx = channel % channels
+                    val filtered =
+                        if (chIdx < MAX_SUPPORTED_CHANNELS) {
+                            filterChannelSampleLocked(rawSample, bank, channelState1[chIdx], channelState2[chIdx])
+                        } else {
+                            rawSample * bank.autoPreampGain
                         }
-                    output.putShort(outSample)
+                    output.putShort(softSaturate(filtered))
                     i += 2
                     channel++
                 }
@@ -391,19 +410,15 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
         var i = position
         var channel = 0
         while (i + sampleBytes <= limit) {
-            val statePair =
-                when {
-                    channels == 1 || channel % channels == 0 -> stateL1 to stateL2
-                    channel % channels == 1 -> stateR1 to stateR2
-                    else -> null
+            val chIdx = if (channels <= 1) 0 else channel % channels
+            val raw = PcmSampleHelper.readNormalizedSample(inputBuffer, i, encoding)
+            val processed =
+                if (chIdx < MAX_SUPPORTED_CHANNELS) {
+                    filterChannelSampleLocked(raw, bank, channelState1[chIdx], channelState2[chIdx])
+                } else {
+                    raw * bank.autoPreampGain
                 }
-            if (statePair != null) {
-                val raw = PcmSampleHelper.readNormalizedSample(inputBuffer, i, encoding)
-                val processed = filterChannelSampleLocked(raw, bank, statePair.first, statePair.second)
-                PcmSampleHelper.writeNormalizedSample(output, encoding, softSaturateNormalized(processed))
-            } else {
-                PcmSampleHelper.copyRawSample(inputBuffer, i, output, encoding)
-            }
+            PcmSampleHelper.writeNormalizedSample(output, encoding, softSaturateNormalized(processed))
             if (channels > 1) {
                 channel++
             }
@@ -454,10 +469,10 @@ class EqualizerAudioProcessor : BaseAudioProcessor() {
     }
 
     private fun clearFilterStatesLocked() {
-        stateL1.fill(0f)
-        stateL2.fill(0f)
-        stateR1.fill(0f)
-        stateR2.fill(0f)
+        for (ch in 0 until MAX_SUPPORTED_CHANNELS) {
+            channelState1[ch].fill(0f)
+            channelState2[ch].fill(0f)
+        }
     }
 
     internal fun softSaturateNormalized(value: Float): Float {

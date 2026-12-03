@@ -36,6 +36,7 @@ data class YouTubeStreamResult(
     val userAgent: String,
     val clientName: String = "VISIONOS",
     val clientProfileKey: String = clientName,
+    val isCompactMetered: Boolean = false,
 ) : TrackMeta by identity {
     companion object {
         /** L2: flat stream construction (identity is Level 1). */
@@ -1213,6 +1214,21 @@ object YouTubeExtractor {
         val track: OnlineCatalogTrack,
     )
 
+    private fun joinRunsText(obj: JSONObject?): String? {
+        if (obj == null) return null
+        val runs = obj.optJSONArray("runs")
+        if (runs != null && runs.length() > 0) {
+            val sb = StringBuilder()
+            for (i in 0 until runs.length()) {
+                val part = runs.optJSONObject(i)?.optString("text").orEmpty()
+                if (part.isNotEmpty()) sb.append(part)
+            }
+            val joined = sb.toString().trim()
+            if (joined.isNotEmpty()) return joined
+        }
+        return obj.optString("simpleText").trim().takeIf { it.isNotEmpty() }
+    }
+
     private fun parseVideoItem(itemObj: JSONObject): ParsedHit? {
         val video =
             itemObj.optJSONObject("compactVideoRenderer")
@@ -1222,24 +1238,12 @@ object YouTubeExtractor {
         if (videoId.isEmpty()) return null
 
         val rawTitle =
-            video
-                .optJSONObject("title")
-                ?.optJSONArray("runs")
-                ?.optJSONObject(0)
-                ?.optString("text")
-                ?: video.optJSONObject("title")?.optString("simpleText", "YouTube Video")
+            joinRunsText(video.optJSONObject("title"))
+                ?: video.optJSONObject("title")?.optString("simpleText")?.takeIf { it.isNotBlank() }
                 ?: "YouTube Video"
         val rawAuthor =
-            video
-                .optJSONObject("ownerText")
-                ?.optJSONArray("runs")
-                ?.optJSONObject(0)
-                ?.optString("text")
-                ?: video
-                    .optJSONObject("longBylineText")
-                    ?.optJSONArray("runs")
-                    ?.optJSONObject(0)
-                    ?.optString("text")
+            joinRunsText(video.optJSONObject("ownerText"))
+                ?: joinRunsText(video.optJSONObject("longBylineText"))
                 ?: "YouTube Artist"
         val (title, artist) = formatTitleAndArtist(rawTitle, rawAuthor)
         val thumbnails = video.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
@@ -1594,7 +1598,7 @@ object YouTubeExtractor {
                         .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
                         .build()
 
-                client.newCall(request).execute().use { resp ->
+                client.newCall(request).useCancellable { resp ->
                     if (resp.isSuccessful) {
                         val body = resp.body
                         if (body != null) {
@@ -1617,6 +1621,8 @@ object YouTubeExtractor {
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -1636,7 +1642,7 @@ object YouTubeExtractor {
                             ).header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
                             .build()
 
-                    client.newCall(request).execute().use { resp ->
+                    client.newCall(request).useCancellable { resp ->
                         if (resp.isSuccessful) {
                             val html = resp.body?.string() ?: ""
                             val m = YT_INITIAL_DATA_PATTERN.matcher(html)
@@ -1647,6 +1653,8 @@ object YouTubeExtractor {
                             }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     e.printStackTrace()
                 }
@@ -1837,10 +1845,9 @@ object YouTubeExtractor {
                     .substringBefore("&")
                     .trim()
             if (cleanId.isEmpty()) return@withContext emptyList()
-            val results = mutableListOf<CatalogTrackCandidate>()
-            val seenVideoIds = mutableSetOf<String>()
 
             // 1. Try HTML scraping of playlist page
+            var initialData: JSONObject? = null
             try {
                 val url = endpoint(endpoints.webBaseUrl, "playlist?list=$cleanId")
                 val request =
@@ -1859,16 +1866,46 @@ object YouTubeExtractor {
                         val m = YT_INITIAL_DATA_PATTERN.matcher(html)
                         if (m.find()) {
                             val jsonStr = m.group(1) ?: ""
-                            val data = JSONObject(jsonStr)
-                            extractPlaylistTracksFromJson(data, playlistTitle, results, seenVideoIds)
+                            if (jsonStr.isNotBlank()) {
+                                initialData = JSONObject(jsonStr)
+                            }
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 e.printStackTrace()
             }
 
-            // 2. Fallback to InnerTube browse endpoint if HTML scraping returned no tracks
+            parsePlaylistTrackCandidates(
+                initialData = initialData,
+                playlistId = cleanId,
+                playlistTitle = playlistTitle,
+            )
+        }
+
+    suspend fun parsePlaylistTrackCandidates(
+        initialData: JSONObject?,
+        playlistId: String,
+        playlistTitle: String,
+    ): List<CatalogTrackCandidate> =
+        withContext(Dispatchers.IO) {
+            val cleanId =
+                playlistId
+                    .removePrefix("VL")
+                    .substringAfter("list=")
+                    .substringBefore("&")
+                    .trim()
+            if (cleanId.isEmpty()) return@withContext emptyList()
+            val results = mutableListOf<CatalogTrackCandidate>()
+            val seenVideoIds = mutableSetOf<String>()
+
+            if (initialData != null) {
+                extractPlaylistTracksFromJson(initialData, playlistTitle, results, seenVideoIds)
+            }
+
+            // 2. Fallback to InnerTube browse endpoint if initial data returned no tracks
             if (results.isEmpty()) {
                 try {
                     val clientCtx =
@@ -1899,6 +1936,8 @@ object YouTubeExtractor {
                             extractPlaylistTracksFromJson(data, playlistTitle, results, seenVideoIds)
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     e.printStackTrace()
                 }
@@ -1920,20 +1959,12 @@ object YouTubeExtractor {
                     val videoId = pvr.optString("videoId")
                     if (videoId.isNotBlank() && seenVideoIds.add(videoId)) {
                         val rawTitle =
-                            pvr
-                                .optJSONObject("title")
-                                ?.optJSONArray("runs")
-                                ?.optJSONObject(0)
-                                ?.optString("text")
-                                ?: pvr.optJSONObject("title")?.optString("simpleText")
+                            joinRunsText(pvr.optJSONObject("title"))
                                 ?: "YouTube Video"
                         val rawAuthor =
-                            pvr
-                                .optJSONObject("shortBylineText")
-                                ?.optJSONArray("runs")
-                                ?.optJSONObject(0)
-                                ?.optString("text")
-                                ?: "YouTube Artist"
+                            joinRunsText(pvr.optJSONObject("shortBylineText"))
+                                ?: joinRunsText(pvr.optJSONObject("longBylineText"))
+                                ?: ""
                         val (title, artist) = formatTitleAndArtist(rawTitle, rawAuthor)
                         val lengthStr =
                             pvr
@@ -1989,7 +2020,7 @@ object YouTubeExtractor {
                                     ?.optJSONObject(0)
                                     ?.optJSONObject("text")
                                     ?.optString("content")
-                                    ?: "YouTube Artist"
+                                    .orEmpty()
                             val (title, artist) = formatTitleAndArtist(rawTitle, rawAuthor)
                             val sources =
                                 lvm
@@ -2112,17 +2143,17 @@ object YouTubeExtractor {
                 }
 
             val candidateProfiles =
-                AUDIO_CLIENTS
-                    .filter {
+                if (excludedClients.isNotEmpty()) {
+                    AUDIO_CLIENTS.filter {
                         it.name !in excludedClients &&
                             it.profileKey !in excludedClients &&
                             !isClientProfileOnCooldown(it)
-                    }.ifEmpty {
-                        AUDIO_CLIENTS
-                            .filter {
-                                it.name !in excludedClients && it.profileKey !in excludedClients
-                            }.ifEmpty { AUDIO_CLIENTS }
                     }
+                } else {
+                    AUDIO_CLIENTS
+                        .filter { !isClientProfileOnCooldown(it) }
+                        .ifEmpty { AUDIO_CLIENTS }
+                }
 
             var lastErrorReason = ""
             var lastTestedVideoId = explicitVideoId.orEmpty()
@@ -2489,6 +2520,7 @@ object YouTubeExtractor {
                         userAgent = clientProfile.userAgent.removeSuffix(" gzip").trim(),
                         clientName = clientProfile.name,
                         clientProfileKey = clientProfile.profileKey,
+                        isCompactMetered = compactMeteredStreaming,
                     )
                 return Pair(streamResult, null)
             }
@@ -2548,7 +2580,7 @@ object YouTubeExtractor {
                 if (url.isEmpty()) continue
                 val mime = fmt.optString("mimeType")
                 val isAudioOnly = mime.contains("audio/")
-                val isMuxedMp4 = !isAdaptive && mime.contains("video/mp4")
+                val isMuxedMp4 = !isAdaptive && !preferCompactStreaming && mime.contains("video/mp4")
                 if (!isAudioOnly && !isMuxedMp4) continue
 
                 val trackTier = audioTrackOriginTier(fmt, url)

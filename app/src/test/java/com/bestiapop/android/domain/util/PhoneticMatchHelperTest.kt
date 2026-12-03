@@ -120,4 +120,14 @@ class PhoneticMatchHelperTest {
         org.junit.Assert.assertEquals(6, PhoneticMatchHelper.levenshtein("", "bestia"))
         org.junit.Assert.assertEquals(6, PhoneticMatchHelper.levenshtein("bestia", ""))
     }
+
+    @Test
+    fun fold_shortUReplacements_areWordBounded() {
+        PhoneticMatchHelper.clearCaches()
+        val fantasy = PhoneticMatchHelper.fold("fantasy")
+        val france = PhoneticMatchHelper.fold("france")
+        assertTrue(fantasy.contains("fan"))
+        assertTrue(france.contains("ran"))
+        assertTrue(PhoneticMatchHelper.fold("gans") == "guns")
+    }
 }

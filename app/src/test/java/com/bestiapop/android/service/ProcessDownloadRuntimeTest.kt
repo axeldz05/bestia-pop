@@ -589,6 +589,7 @@ class ProcessDownloadRuntimeTest {
     fun meteredBlock_abortsBeforeAcquiringExecutionLease() =
         runBlocking {
             val leaseAcquired = AtomicInteger(0)
+            val deferredScheduled = AtomicInteger(0)
             val fixture =
                 fixture(
                     isMetered = true,
@@ -596,6 +597,9 @@ class ProcessDownloadRuntimeTest {
                     acquireExecutionLease = {
                         leaseAcquired.incrementAndGet()
                         AutoCloseable {}
+                    },
+                    scheduleDeferredAutosave = {
+                        deferredScheduled.incrementAndGet()
                     },
                     download = { _, _, _ -> error("must not download on blocked metered network") },
                 )
@@ -606,12 +610,16 @@ class ProcessDownloadRuntimeTest {
                         .submit(request("m1").copy(source = ActiveDownloadSource.SAVE_WHILE_LISTENING))
                         .await()
                 assertTrue(res.isFailure)
+                assertTrue(res.exceptionOrNull() is MeteredDownloadDeferredException)
                 assertEquals(0, leaseAcquired.get())
-                assertEquals(
-                    DownloadMessages.blockedOnMetered,
+                assertEquals(1, deferredScheduled.get())
+                val row =
                     fixture.coordinator.downloads.value
                         .single()
-                        .errorMessage,
+                assertTrue(row.interrupted)
+                assertEquals(
+                    DownloadMessages.blockedOnMetered,
+                    row.errorMessage,
                 )
             } finally {
                 fixture.close()
@@ -714,6 +722,7 @@ class ProcessDownloadRuntimeTest {
         acquireExecutionLease: suspend (ActiveDownloadSource) -> AutoCloseable = {
             AutoCloseable {}
         },
+        scheduleDeferredAutosave: () -> Unit = {},
         download: suspend (
             OnlineCatalogTrack,
             com.bestiapop.android.data.model.DownloadConflictPolicy?,
@@ -740,6 +749,7 @@ class ProcessDownloadRuntimeTest {
                         isMetered = { isMetered },
                         downloadOnMeteredNetwork = { allowMetered },
                         acquireExecutionLease = acquireExecutionLease,
+                        scheduleDeferredAutosave = scheduleDeferredAutosave,
                     ),
             )
         return Fixture(scope, coordinator, runtime, persistence)

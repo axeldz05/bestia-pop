@@ -16,6 +16,10 @@ class MusicBrainzClientTest {
             "recording:\"Black Hole\" AND dur:[212204 TO 216204]",
             luceneRecordingQuery("Black Hole", durationMs = 214_204L),
         )
+        assertEquals(
+            "recording:\"Black Hole\" AND artist:\"namitape\" AND dur:[212204 TO 216204]",
+            luceneRecordingQuery("Black Hole", durationMs = 214_204L, artist = "namitape"),
+        )
     }
 
     @Test

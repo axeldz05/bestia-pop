@@ -237,6 +237,7 @@ class IdentifyReviewStore private constructor(
 
     @Volatile
     private var cachedPendingIds: Set<Long>? = null
+    private val storeMutex = Mutex()
 
     @Volatile
     private var legacyMigrated = false
@@ -282,43 +283,46 @@ class IdentifyReviewStore private constructor(
         return queueFlow.first()
     }
 
-    suspend fun pendingSongIds(): Set<Long> {
-        cachedPendingIds?.let { return it }
-        val roomDao = dao
-        if (roomDao != null) {
-            ensureLegacyMigrated()
-            val ids = roomDao.getPendingSongIds().toSet()
+    suspend fun pendingSongIds(): Set<Long> =
+        storeMutex.withLock {
+            cachedPendingIds?.let { return@withLock it }
+            val roomDao = dao
+            if (roomDao != null) {
+                ensureLegacyMigrated()
+                val ids = roomDao.getPendingSongIds().toSet()
+                cachedPendingIds = ids
+                return@withLock ids
+            }
+            val ids = load().proposals.map { it.songId }.toSet()
             cachedPendingIds = ids
-            return ids
+            ids
         }
-        val ids = load().proposals.map { it.songId }.toSet()
-        cachedPendingIds = ids
-        return ids
-    }
 
     suspend fun save(queue: PersistedIdentifyReviewQueue) {
-        val roomDb = database
-        val roomDao = dao
-        if (roomDb != null && roomDao != null) {
-            ensureLegacyMigrated()
-            val entities = queue.proposals.mapIndexed { idx, proposal -> proposal.toReviewEntity(idx) }
-            roomDb.withTransaction {
-                roomDao.clearItems()
-                if (entities.isNotEmpty()) {
-                    roomDao.upsertItems(entities)
-                    roomDao.upsertMeta(queue.applyFields.toReviewMetaEntity(queue.phase))
-                } else {
-                    roomDao.clearMeta()
+        storeMutex.withLock {
+            val roomDb = database
+            val roomDao = dao
+            if (roomDb != null && roomDao != null) {
+                ensureLegacyMigrated()
+                val entities = queue.proposals.mapIndexed { idx, proposal -> proposal.toReviewEntity(idx) }
+                roomDb.withTransaction {
+                    roomDao.clearItems()
+                    if (entities.isNotEmpty()) {
+                        roomDao.upsertItems(entities)
+                        roomDao.upsertMeta(queue.applyFields.toReviewMetaEntity(queue.phase))
+                    } else {
+                        roomDao.clearMeta()
+                    }
                 }
+                cachedPendingIds = queue.proposals.map { it.songId }.toSet()
+                return@withLock
+            }
+            val json = if (queue.proposals.isEmpty()) "" else IdentifyReviewCodec.encode(queue)
+            legacyDataStore!!.edit { prefs ->
+                prefs[Keys.QUEUE_JSON] = json
             }
             cachedPendingIds = queue.proposals.map { it.songId }.toSet()
-            return
         }
-        val json = if (queue.proposals.isEmpty()) "" else IdentifyReviewCodec.encode(queue)
-        legacyDataStore!!.edit { prefs ->
-            prefs[Keys.QUEUE_JSON] = json
-        }
-        cachedPendingIds = queue.proposals.map { it.songId }.toSet()
     }
 
     /** Append proposals whose songIds are not already queued. */
@@ -327,79 +331,85 @@ class IdentifyReviewStore private constructor(
         applyFields: IdentifyApplyFields? = null,
     ) {
         if (proposals.isEmpty() && applyFields == null) return
-        val roomDb = database
-        val roomDao = dao
-        if (roomDb != null && roomDao != null) {
-            ensureLegacyMigrated()
-            val newIds =
-                roomDb.withTransaction {
-                    val existingIds = roomDao.getPendingSongIds().toSet()
-                    val incoming = proposals.filter { it.songId !in existingIds }
-                    if (incoming.isEmpty() && applyFields == null) return@withTransaction existingIds
-                    if (existingIds.isEmpty() && applyFields != null) {
-                        val currentPhase = roomDao.getMeta()?.phase ?: "Item"
-                        roomDao.upsertMeta(applyFields.toReviewMetaEntity(currentPhase))
+        storeMutex.withLock {
+            val roomDb = database
+            val roomDao = dao
+            if (roomDb != null && roomDao != null) {
+                ensureLegacyMigrated()
+                val newIds =
+                    roomDb.withTransaction {
+                        val existingIds = roomDao.getPendingSongIds().toSet()
+                        val incoming = proposals.filter { it.songId !in existingIds }
+                        if (incoming.isEmpty() && applyFields == null) return@withTransaction existingIds
+                        if (existingIds.isEmpty() && applyFields != null) {
+                            val currentPhase = roomDao.getMeta()?.phase ?: "Item"
+                            roomDao.upsertMeta(applyFields.toReviewMetaEntity(currentPhase))
+                        }
+                        if (incoming.isNotEmpty()) {
+                            val basePos = (roomDao.getMaxPosition() ?: -1) + 1
+                            val entities =
+                                incoming.mapIndexed { offset, proposal ->
+                                    proposal.toReviewEntity(basePos + offset)
+                                }
+                            roomDao.upsertItems(entities)
+                        }
+                        existingIds + incoming.map { it.songId }
                     }
-                    if (incoming.isNotEmpty()) {
-                        val basePos = (roomDao.getMaxPosition() ?: -1) + 1
-                        val entities =
-                            incoming.mapIndexed { offset, proposal ->
-                                proposal.toReviewEntity(basePos + offset)
-                            }
-                        roomDao.upsertItems(entities)
+                cachedPendingIds = newIds
+                return@withLock
+            }
+            legacyDataStore!!.edit { prefs ->
+                val current = IdentifyReviewCodec.decode(prefs[Keys.QUEUE_JSON].orEmpty())
+                val existingIds = current.proposals.map { it.songId }.toSet()
+                val incoming = proposals.filter { it.songId !in existingIds }
+                if (incoming.isEmpty() && applyFields == null) return@edit
+                val targetFields =
+                    if (current.proposals.isEmpty() && applyFields != null) {
+                        applyFields
+                    } else {
+                        current.applyFields
                     }
-                    existingIds + incoming.map { it.songId }
-                }
-            cachedPendingIds = newIds
-            return
-        }
-        legacyDataStore!!.edit { prefs ->
-            val current = IdentifyReviewCodec.decode(prefs[Keys.QUEUE_JSON].orEmpty())
-            val existingIds = current.proposals.map { it.songId }.toSet()
-            val incoming = proposals.filter { it.songId !in existingIds }
-            if (incoming.isEmpty() && applyFields == null) return@edit
-            val targetFields =
-                if (current.proposals.isEmpty() && applyFields != null) {
-                    applyFields
-                } else {
-                    current.applyFields
-                }
-            val merged =
-                current.copy(
-                    proposals = current.proposals + incoming,
-                    applyFields = targetFields,
-                )
-            writeQueue(prefs, merged)
+                val merged =
+                    current.copy(
+                        proposals = current.proposals + incoming,
+                        applyFields = targetFields,
+                    )
+                writeQueue(prefs, merged)
+            }
+            cachedPendingIds = null
         }
     }
 
     suspend fun removeSongIds(ids: Set<Long>) {
         if (ids.isEmpty()) return
-        val roomDb = database
-        val roomDao = dao
-        if (roomDb != null && roomDao != null) {
-            ensureLegacyMigrated()
-            val remainingIds =
-                roomDb.withTransaction {
-                    for (chunk in ids.chunked(IDENTITY_SONG_ID_CHUNK)) {
-                        roomDao.deleteBySongIds(chunk)
+        storeMutex.withLock {
+            val roomDb = database
+            val roomDao = dao
+            if (roomDb != null && roomDao != null) {
+                ensureLegacyMigrated()
+                val remainingIds =
+                    roomDb.withTransaction {
+                        for (chunk in ids.chunked(IDENTITY_SONG_ID_CHUNK)) {
+                            roomDao.deleteBySongIds(chunk)
+                        }
+                        val left = roomDao.getPendingSongIds().toSet()
+                        if (left.isEmpty()) {
+                            roomDao.clearMeta()
+                        }
+                        left
                     }
-                    val left = roomDao.getPendingSongIds().toSet()
-                    if (left.isEmpty()) {
-                        roomDao.clearMeta()
-                    }
-                    left
-                }
-            cachedPendingIds = remainingIds
-            return
-        }
-        legacyDataStore!!.edit { prefs ->
-            val current = IdentifyReviewCodec.decode(prefs[Keys.QUEUE_JSON].orEmpty())
-            val merged =
-                current.copy(
-                    proposals = current.proposals.filter { it.songId !in ids },
-                )
-            writeQueue(prefs, merged)
+                cachedPendingIds = remainingIds
+                return@withLock
+            }
+            legacyDataStore!!.edit { prefs ->
+                val current = IdentifyReviewCodec.decode(prefs[Keys.QUEUE_JSON].orEmpty())
+                val merged =
+                    current.copy(
+                        proposals = current.proposals.filter { it.songId !in ids },
+                    )
+                writeQueue(prefs, merged)
+            }
+            cachedPendingIds = null
         }
     }
 
@@ -414,69 +424,71 @@ class IdentifyReviewStore private constructor(
         phase: String,
         applyFields: IdentifyApplyFields,
     ) {
-        val roomDb = database
-        val roomDao = dao
-        if (roomDb != null && roomDao != null) {
-            ensureLegacyMigrated()
-            val updatedIds =
-                roomDb.withTransaction {
-                    val existingEntities = roomDao.getItems()
-                    val existingById = existingEntities.associateBy { it.songId }
-                    val remainingIds = remaining.map { it.songId }.toSet()
-                    val extras =
-                        existingEntities.filter { entity ->
-                            entity.songId !in remainingIds &&
-                                entity.songId !in knownSongIds &&
-                                entity.songId !in droppedIds
+        storeMutex.withLock {
+            val roomDb = database
+            val roomDao = dao
+            if (roomDb != null && roomDao != null) {
+                ensureLegacyMigrated()
+                val updatedIds =
+                    roomDb.withTransaction {
+                        val existingEntities = roomDao.getItems()
+                        val existingById = existingEntities.associateBy { it.songId }
+                        val remainingIds = remaining.map { it.songId }.toSet()
+                        val extras =
+                            existingEntities.filter { entity ->
+                                entity.songId !in remainingIds &&
+                                    entity.songId !in knownSongIds &&
+                                    entity.songId !in droppedIds
+                            }
+                        val mergedOrdered =
+                            remaining.mapIndexed { idx, proposal -> proposal.toReviewEntity(idx) } +
+                                extras.mapIndexed { offset, entity -> entity.copy(position = remaining.size + offset) }
+                        val finalIds = mergedOrdered.map { it.songId }.toSet()
+                        val toDelete = existingById.keys - finalIds
+                        if (toDelete.isNotEmpty()) {
+                            for (chunk in toDelete.chunked(IDENTITY_SONG_ID_CHUNK)) {
+                                roomDao.deleteBySongIds(chunk)
+                            }
                         }
-                    val mergedOrdered =
-                        remaining.mapIndexed { idx, proposal -> proposal.toReviewEntity(idx) } +
-                            extras.mapIndexed { offset, entity -> entity.copy(position = remaining.size + offset) }
-                    val finalIds = mergedOrdered.map { it.songId }.toSet()
-                    val toDelete = existingById.keys - finalIds
-                    if (toDelete.isNotEmpty()) {
-                        for (chunk in toDelete.chunked(IDENTITY_SONG_ID_CHUNK)) {
-                            roomDao.deleteBySongIds(chunk)
+                        val toUpsert =
+                            mergedOrdered.filter { entity ->
+                                existingById[entity.songId] != entity
+                            }
+                        if (toUpsert.isNotEmpty()) {
+                            roomDao.upsertItems(toUpsert)
                         }
+                        if (mergedOrdered.isEmpty()) {
+                            if (roomDao.getMeta() != null) {
+                                roomDao.clearMeta()
+                            }
+                        } else {
+                            val nextMeta = applyFields.toReviewMetaEntity(phase)
+                            if (roomDao.getMeta() != nextMeta) {
+                                roomDao.upsertMeta(nextMeta)
+                            }
+                        }
+                        finalIds
                     }
-                    val toUpsert =
-                        mergedOrdered.filter { entity ->
-                            existingById[entity.songId] != entity
-                        }
-                    if (toUpsert.isNotEmpty()) {
-                        roomDao.upsertItems(toUpsert)
+                cachedPendingIds = updatedIds
+                return@withLock
+            }
+            legacyDataStore!!.edit { prefs ->
+                val current = IdentifyReviewCodec.decode(prefs[Keys.QUEUE_JSON].orEmpty())
+                val remainingIds = remaining.map { it.songId }.toSet()
+                val extras =
+                    current.proposals.filter { proposal ->
+                        proposal.songId !in remainingIds &&
+                            proposal.songId !in knownSongIds &&
+                            proposal.songId !in droppedIds
                     }
-                    if (mergedOrdered.isEmpty()) {
-                        if (roomDao.getMeta() != null) {
-                            roomDao.clearMeta()
-                        }
-                    } else {
-                        val nextMeta = applyFields.toReviewMetaEntity(phase)
-                        if (roomDao.getMeta() != nextMeta) {
-                            roomDao.upsertMeta(nextMeta)
-                        }
-                    }
-                    finalIds
-                }
-            cachedPendingIds = updatedIds
-            return
-        }
-        legacyDataStore!!.edit { prefs ->
-            val current = IdentifyReviewCodec.decode(prefs[Keys.QUEUE_JSON].orEmpty())
-            val remainingIds = remaining.map { it.songId }.toSet()
-            val extras =
-                current.proposals.filter { proposal ->
-                    proposal.songId !in remainingIds &&
-                        proposal.songId !in knownSongIds &&
-                        proposal.songId !in droppedIds
-                }
-            val merged =
-                PersistedIdentifyReviewQueue(
-                    proposals = remaining + extras,
-                    phase = phase,
-                    applyFields = applyFields,
-                )
-            writeQueue(prefs, merged)
+                val merged =
+                    PersistedIdentifyReviewQueue(
+                        proposals = remaining + extras,
+                        phase = phase,
+                        applyFields = applyFields,
+                    )
+                writeQueue(prefs, merged)
+            }
         }
     }
 

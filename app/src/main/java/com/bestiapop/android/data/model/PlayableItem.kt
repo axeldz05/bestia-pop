@@ -166,6 +166,7 @@ data class ResolvedStream(
     val resolvedAtEpochMs: Long,
     val artworkUri: String? = null,
     val clientName: String? = null,
+    val isCompactMetered: Boolean = false,
 )
 
 private inline fun <T, R> List<T>.mapFast(transform: (T) -> R): List<R> {

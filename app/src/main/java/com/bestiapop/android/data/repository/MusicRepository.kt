@@ -24,6 +24,7 @@ import com.bestiapop.android.data.model.PlaylistPendingTrack
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.SongPathRef
 import com.bestiapop.android.data.model.TrackMeta
+import com.bestiapop.android.data.model.interleaveOrderedPlaylistItems
 import com.bestiapop.android.data.model.isRemote
 import com.bestiapop.android.data.model.toPlayableItem
 import com.bestiapop.android.data.model.toPlayableItems
@@ -142,6 +143,7 @@ class MusicRepository private constructor(
             identityCache = identityCache,
             onSongSaved = { fileTagSyncOperator.maybeWriteTags(it) },
             saveAlbumCoverImage = { albumMetadataOperator.saveAlbumCoverImage(it) },
+            ensureTransferAllowed = dependencies.ensureTransferAllowed,
         )
 
     private val albumMetadataOperator =
@@ -246,6 +248,7 @@ class MusicRepository private constructor(
                     name = entity.name,
                     description = entity.description,
                     coverUri = entity.coverUri,
+                    explicitCoverUri = entity.explicitCoverUri,
                     songCount = entity.songCount,
                     createdAt = entity.createdAt,
                 )
@@ -392,6 +395,8 @@ class MusicRepository private constructor(
         songIds: List<Long>,
     ) = playlistRepositoryOperator.reorderPlaylistSongs(playlistId, songIds)
 
+    override suspend fun getMaxPositionInPlaylist(playlistId: Long): Int = playlistRepositoryOperator.getMaxPositionInPlaylist(playlistId)
+
     override suspend fun getPlaylistIdsForSong(songId: Long): List<Long> = playlistRepositoryOperator.getPlaylistIdsForSong(songId)
 
     override suspend fun getCoPlaylistSongIds(songId: Long): Set<Long> = playlistRepositoryOperator.getCoPlaylistSongIds(songId)
@@ -405,23 +410,13 @@ class MusicRepository private constructor(
     override suspend fun getPlaylistPlayables(playlistId: Long): List<PlayableItem> {
         val songs = getPlaylistSongsOrdered(playlistId)
         val pending = getPlaylistPendingTracks(playlistId)
-        if (pending.isEmpty()) return songs.toPlayableItems()
-        if (songs.isEmpty()) return pending.map { it.toPlayableItem() }
-
-        val pendingQueue = ArrayDeque(pending.sortedBy { it.position })
-        val localQueue = ArrayDeque(songs)
-        val result = ArrayList<PlayableItem>(songs.size + pending.size)
-        var pos = 0
-        while (pendingQueue.isNotEmpty() || localQueue.isNotEmpty()) {
-            val nextPending = pendingQueue.firstOrNull()
-            if (nextPending != null && (localQueue.isEmpty() || nextPending.position <= pos)) {
-                result.add(pendingQueue.removeFirst().toPlayableItem())
-            } else if (localQueue.isNotEmpty()) {
-                result.add(localQueue.removeFirst().toPlayableItem())
-            }
-            pos++
-        }
-        return result
+        return interleaveOrderedPlaylistItems(
+            locals = songs,
+            pending = pending,
+            pendingPosition = { it.position },
+            onPending = { _, item -> item.toPlayableItem() },
+            onLocal = { _, _, song -> song.toPlayableItem() },
+        )
     }
 
     override suspend fun addPlaylistPendingTracks(tracks: List<PlaylistPendingTrack>) =

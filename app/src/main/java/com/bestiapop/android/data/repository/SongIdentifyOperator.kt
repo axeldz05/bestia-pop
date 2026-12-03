@@ -22,12 +22,14 @@ import com.bestiapop.android.domain.util.IdentifyCatalogQuery
 import com.bestiapop.android.domain.util.IdentifyRanking
 import com.bestiapop.android.domain.util.KnownAlbumTrack
 import com.bestiapop.android.domain.util.KnownAlbumTracks
+import com.bestiapop.android.domain.util.SingleFlightGroup
 import com.bestiapop.android.domain.util.TrackMatchKeys
 import com.bestiapop.android.domain.util.albumGroupKey
 import com.bestiapop.android.domain.util.albumIdentityKey
 import com.bestiapop.android.domain.util.albumNamesMatch
 import com.bestiapop.android.domain.util.artistsCompatible
 import com.bestiapop.android.domain.util.assignUniqueKnownAlbumMatches
+import com.bestiapop.android.domain.util.boundedLruMap
 import com.bestiapop.android.domain.util.identifySearchTexts
 import com.bestiapop.android.domain.util.isTrackNumberLabel
 import com.bestiapop.android.domain.util.knownAlbumQueryOf
@@ -43,7 +45,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
+
+private const val CATALOG_ALBUM_CACHE_MAX = 150
+private const val CATALOG_ALBUM_CACHE_TTL_MS = 15 * 60_000L
 
 /**
  * Encapsulates the online identification pipeline, candidate ranking,
@@ -56,7 +60,13 @@ internal class SongIdentifyOperator(
     private val identityCache: RepositoryIdentityCache,
     private val onSongMetadataPersisted: suspend (List<Song>) -> Unit,
 ) {
-    private val catalogAlbumTracksCache = ConcurrentHashMap<String, List<KnownAlbumTrack>>()
+    private data class TimedKnownAlbumTracks(
+        val tracks: List<KnownAlbumTrack>,
+        val cachedAtMs: Long = System.currentTimeMillis(),
+    )
+
+    private val catalogAlbumTracksCache = boundedLruMap<String, TimedKnownAlbumTracks>(CATALOG_ALBUM_CACHE_MAX)
+    private val catalogAlbumSingleFlight = SingleFlightGroup<String, List<KnownAlbumTrack>>()
 
     suspend fun proposeSongIdentity(
         song: Song,
@@ -347,8 +357,8 @@ internal class SongIdentifyOperator(
                         durationMs = updated.durationMs,
                     )
                 }
+                syncSongsRelations(database, musicDao, resolved)
             }
-            syncSongsRelations(database, musicDao, resolved)
             identityCache.remember(resolved)
             onSongMetadataPersisted(resolved)
             resolved.mapTo(LinkedHashSet(resolved.size)) { it.id }
@@ -380,8 +390,18 @@ internal class SongIdentifyOperator(
             val library = identityCache.getKnownAlbums().firstOrNull { it.key == key }
             val catalog =
                 if (fetchCatalog) {
-                    catalogAlbumTracksCache.getOrPut(key) {
-                        fetchCatalogAlbumTracks(artist, album)
+                    val now = System.currentTimeMillis()
+                    val cached = catalogAlbumTracksCache[key]
+                    if (cached != null && now - cached.cachedAtMs < CATALOG_ALBUM_CACHE_TTL_MS) {
+                        cached.tracks
+                    } else {
+                        catalogAlbumSingleFlight.run(key) {
+                            val fetched = fetchCatalogAlbumTracks(artist, album)
+                            if (fetched.isNotEmpty()) {
+                                catalogAlbumTracksCache[key] = TimedKnownAlbumTracks(fetched)
+                            }
+                            fetched
+                        }
                     }
                 } else {
                     emptyList()
@@ -605,11 +625,16 @@ internal class SongIdentifyOperator(
                 album = album,
                 artistIsPlaceholder = artistPlaceholder,
             )
-        if (primary.isNotEmpty()) {
+        if (primary.isNotEmpty() || queryTitle.isNotBlank()) {
             tracks.addAll(
                 metadataSource.searchMusicBrainzRecordings(
-                    query = primary,
-                    durationMs = durationMs,
+                    expected =
+                        TrackIdentity(
+                            title = queryTitle.ifBlank { primary },
+                            artist = if (artistPlaceholder) "" else queryArtist,
+                            album = album,
+                            durationMs = durationMs,
+                        ),
                 ),
             )
         }

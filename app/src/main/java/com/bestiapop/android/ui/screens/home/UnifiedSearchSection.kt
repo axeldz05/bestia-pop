@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -149,10 +148,10 @@ fun UnifiedSearchSection(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                     ) {
-                        itemsIndexed(
-                            artists,
-                            key = { index, artist -> "search-artist-${artist.name}-$index" },
-                        ) { _, artist ->
+                        items(
+                            items = artists,
+                            key = { artist -> "search-artist-${artist.name}" },
+                        ) { artist ->
                             SearchArtistMiniCard(
                                 artist = artist,
                                 onClick = { onSelectArtist(artist) },
@@ -363,10 +362,10 @@ fun UnifiedSearchSection(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                         ) {
-                            itemsIndexed(
-                                catalogPlaylists,
-                                key = { index, playlist -> "stream-playlist-${playlist.id}-$index" },
-                            ) { _, playlist ->
+                            items(
+                                items = catalogPlaylists,
+                                key = { playlist -> "stream-playlist-${playlist.id}" },
+                            ) { playlist ->
                                 SearchPlaylistMiniCard(
                                     playlist = playlist,
                                     onClick = { onSelectCatalogPlaylist(playlist) },
@@ -388,10 +387,10 @@ fun UnifiedSearchSection(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                         ) {
-                            itemsIndexed(
-                                deduplicatedCatalogAlbums,
-                                key = { index, album -> "album-${album.id}-$index" },
-                            ) { _, album ->
+                            items(
+                                items = deduplicatedCatalogAlbums,
+                                key = { album -> "album-${album.id}" },
+                            ) { album ->
                                 SearchAlbumMiniCard(
                                     album = album,
                                     onClick = { onSelectCatalogAlbum(album) },
@@ -401,10 +400,10 @@ fun UnifiedSearchSection(
                     }
                 }
 
-                itemsIndexed(
+                items(
                     items = deduplicatedCatalogTracks,
-                    key = { index, track -> "stream-search-${track.id}-$index" },
-                ) { _, track ->
+                    key = { track -> "stream-search-${track.id}" },
+                ) { track ->
                     val activeDownload = downloadIndex[track]
                     DiscoverTrackListItem(
                         track = track,

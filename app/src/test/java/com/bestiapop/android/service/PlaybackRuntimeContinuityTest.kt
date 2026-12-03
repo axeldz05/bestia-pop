@@ -2944,6 +2944,62 @@ class PlaybackRuntimeContinuityTest {
             }
         }
 
+    @Test
+    fun addPlayableBatch_onEmptyQueue_initializesCurrentItemImmediately() =
+        runBlocking {
+            val fixture = fixture(attachController = true)
+            try {
+                val track = PlayableItem.Local(song(10L, "First Enqueued"))
+                fixture.runtime.addPlayableBatch(listOf(track))
+                assertEquals(
+                    track.title,
+                    fixture.runtime.currentItem.value
+                        ?.title,
+                )
+                assertEquals(1, fixture.runtime.queue.value.size)
+            } finally {
+                fixture.close()
+            }
+        }
+
+    @Test
+    fun libraryUpdates_whenOnlyArtworkChanges_preservesPausedAlbumQueueOrder() =
+        runBlocking {
+            val libraryFlow =
+                MutableStateFlow(
+                    listOf(
+                        song(1L, "Track 1").copy(album = "Album", trackNumber = 1),
+                        song(2L, "Track 2").copy(album = "Album", trackNumber = 2),
+                    ),
+                )
+            val fixture = fixture(attachController = true, libraryUpdates = libraryFlow)
+            try {
+                val songs = libraryFlow.value
+                // Enqueue in manual reversed order while paused
+                fixture.runtime.playPlayableCollection(
+                    listOf(PlayableItem.Local(songs[1]), PlayableItem.Local(songs[0])),
+                    startIndex = 0,
+                )
+                fixture.runtime.togglePlayPause()
+                assertEquals(
+                    listOf("Track 2", "Track 1"),
+                    fixture.runtime.queue.value
+                        .map { it.title },
+                )
+
+                // Updating artwork alone must not override user's paused queue order
+                libraryFlow.value =
+                    songs.map { it.copy(artworkUri = "file:///covers/album.jpg") }
+                assertEquals(
+                    listOf("Track 2", "Track 1"),
+                    fixture.runtime.queue.value
+                        .map { it.title },
+                )
+            } finally {
+                fixture.close()
+            }
+        }
+
     private fun fixture(
         streamAccess: PlaybackRuntimeStreamAccess = FakeStreamAccess(),
         persistence: PlaybackRuntimePersistence = FakePersistence(),

@@ -176,6 +176,10 @@ private class DownloadAlreadyRunningException(
     val ownerId: String,
 ) : IllegalStateException(DownloadMessages.alreadyQueued)
 
+internal class MeteredDownloadDeferredException(
+    message: String,
+) : IllegalStateException(message)
+
 private class MeteredDownloadBlockedException(
     message: String,
 ) : IllegalStateException(message)
@@ -216,11 +220,13 @@ internal class ProcessDownloadRuntime(
             conflictPolicy: DownloadConflictPolicy?,
             onProgress: (DownloadPhase) -> Unit,
         ) -> Result<Song>,
+        val isOnline: () -> Boolean = { true },
         val isMetered: () -> Boolean,
         val downloadOnMeteredNetwork: suspend () -> Boolean,
         val acquireExecutionLease: suspend (ActiveDownloadSource) -> AutoCloseable = {
             AutoCloseable {}
         },
+        val scheduleDeferredAutosave: () -> Unit = {},
     )
 
     val downloads: StateFlow<List<ActiveDownload>> = processDownloads.downloads
@@ -559,13 +565,17 @@ internal class ProcessDownloadRuntime(
                                 processDownloads.flushDurably()
                                 if (!request.reconcileCommittedAsSuccess) {
                                     ensureDownloadNetworkAllowed()?.let { blockedMessage ->
+                                        if (request.source.lane == DownloadLane.AUTOSAVE && dependencies.isOnline()) {
+                                            dependencies.scheduleDeferredAutosave()
+                                            throw MeteredDownloadDeferredException(blockedMessage)
+                                        }
                                         throw MeteredDownloadBlockedException(blockedMessage)
                                     }
                                 }
-                                executionLease = dependencies.acquireExecutionLease(request.source)
                                 if (request.conflictPolicy == null) {
                                     awaitConflictDialogFree(request.batchId)
                                 }
+                                executionLease = dependencies.acquireExecutionLease(request.source)
                             },
                         ) {
                             if (!request.reconcileCommittedAsSuccess) {
@@ -573,10 +583,22 @@ internal class ProcessDownloadRuntime(
                             } else {
                                 null
                             }?.let { blockedMessage ->
-                                processDownloads.update(request.downloadId) { row ->
-                                    row.asError(blockedMessage)
+                                val keepInterrupted =
+                                    request.source.lane == DownloadLane.AUTOSAVE ||
+                                        existing?.interrupted == true
+                                if (request.source.lane == DownloadLane.AUTOSAVE && dependencies.isOnline()) {
+                                    dependencies.scheduleDeferredAutosave()
                                 }
-                                return@execute Result.failure(IllegalStateException(blockedMessage))
+                                processDownloads.update(request.downloadId) { row ->
+                                    row.asError(blockedMessage, interrupted = keepInterrupted)
+                                }
+                                return@execute Result.failure(
+                                    if (request.source.lane == DownloadLane.AUTOSAVE && dependencies.isOnline()) {
+                                        MeteredDownloadDeferredException(blockedMessage)
+                                    } else {
+                                        IllegalStateException(blockedMessage)
+                                    },
+                                )
                             }
                             runTrackedDownloadLocked(
                                 context = context,
@@ -621,8 +643,11 @@ internal class ProcessDownloadRuntime(
             }
             throw cancelled
         } catch (error: Throwable) {
+            val preserveInterrupted =
+                error is MeteredDownloadDeferredException ||
+                    (existing?.interrupted == true && (error is MeteredDownloadBlockedException || !dependencies.isOnline()))
             processDownloads.update(request.downloadId) {
-                it.asError(mapDownloadError(error))
+                it.asError(mapDownloadError(error), interrupted = preserveInterrupted)
             }
             Result.failure(error)
         } finally {
@@ -749,6 +774,8 @@ internal class ProcessDownloadRuntime(
 
         result.exceptionOrNull()?.let { error ->
             if (error is DuplicateSongException) return@let
+            val wasInterrupted = downloads.value.firstOrNull { it.id == request.downloadId }?.interrupted == true
+            val preserveInterrupted = wasInterrupted && !dependencies.isOnline()
             CrashReporter.recordNonFatal(
                 error,
                 mapOf(
@@ -760,7 +787,7 @@ internal class ProcessDownloadRuntime(
                 ),
             )
             processDownloads.update(request.downloadId) {
-                it.asError(mapDownloadError(error))
+                it.asError(mapDownloadError(error), interrupted = preserveInterrupted)
             }
         }
         return result
@@ -873,6 +900,7 @@ internal class ProcessDownloadRuntime(
     }
 
     private suspend fun ensureDownloadNetworkAllowed(): String? {
+        if (!dependencies.isOnline()) return com.bestiapop.android.data.model.OfflineMessages.connectionDisabled
         if (!dependencies.isMetered()) return null
         return if (dependencies.downloadOnMeteredNetwork()) {
             null
@@ -883,6 +911,10 @@ internal class ProcessDownloadRuntime(
 
     private fun mapDownloadError(error: Throwable): String =
         when {
+            error is MeteredDownloadDeferredException -> {
+                error.message ?: DownloadMessages.blockedOnMetered
+            }
+
             error is MeteredDownloadBlockedException -> {
                 error.message ?: DownloadMessages.blockedOnMetered
             }
@@ -915,6 +947,7 @@ internal class ProcessDownloadRuntime(
             acquireExecutionLease: suspend (ActiveDownloadSource) -> AutoCloseable = {
                 AutoCloseable {}
             },
+            scheduleDeferredAutosave: () -> Unit = {},
         ): ProcessDownloadRuntime {
             val useCase = DownloadAudioTrackUseCase(repository)
             val connectivity = ConnectivityObserver(context)
@@ -929,11 +962,13 @@ internal class ProcessDownloadRuntime(
                         download = { track, policy, onProgress ->
                             useCase.execute(track, onProgress, policy)
                         },
+                        isOnline = connectivity::isCurrentlyOnline,
                         isMetered = connectivity::isMetered,
                         downloadOnMeteredNetwork = {
                             preferences.settingsFlow.first().downloadOnMeteredNetwork
                         },
                         acquireExecutionLease = acquireExecutionLease,
+                        scheduleDeferredAutosave = scheduleDeferredAutosave,
                     ),
             )
         }

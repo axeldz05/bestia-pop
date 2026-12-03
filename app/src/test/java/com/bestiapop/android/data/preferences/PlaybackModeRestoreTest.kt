@@ -70,19 +70,35 @@ class PlaybackModeRestoreTest {
     }
 
     @Test
-    fun liveSession_keepsControllerRepeat_andShuffleFromPrefs() {
+    fun liveSession_keepsControllerRepeat_andLiveShuffle() {
         val resolved =
             PlaybackModeRestore.resolve(
                 rememberShuffle = false,
                 rememberRepeat = false,
-                lastShuffle = true,
+                lastShuffle = false,
                 lastRepeat = RepeatMode.OFF,
                 hasLiveSession = true,
                 liveRepeat = RepeatMode.ALL,
+                liveShuffle = true,
             )
         assertTrue(resolved.shuffle)
         assertEquals(RepeatMode.ALL, resolved.repeat)
         assertFalse(resolved.applyRepeatToPlayer)
+    }
+
+    @Test
+    fun liveSession_whenControllerShuffleOff_respectsLiveShuffleOff() {
+        val resolved =
+            PlaybackModeRestore.resolve(
+                rememberShuffle = true,
+                rememberRepeat = true,
+                lastShuffle = true,
+                lastRepeat = RepeatMode.OFF,
+                hasLiveSession = true,
+                liveRepeat = RepeatMode.OFF,
+                liveShuffle = false,
+            )
+        assertFalse(resolved.shuffle)
     }
 
     @Test

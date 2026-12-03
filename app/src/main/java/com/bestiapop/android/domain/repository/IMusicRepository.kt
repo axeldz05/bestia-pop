@@ -331,6 +331,8 @@ interface IMusicRepository {
         songIds: List<Long>,
     ) {}
 
+    suspend fun getMaxPositionInPlaylist(playlistId: Long): Int = -1
+
     /**
      * Level 1: Links local items as song cross-refs and persists remote items as pending tracks
      * inside an existing playlist [playlistId].

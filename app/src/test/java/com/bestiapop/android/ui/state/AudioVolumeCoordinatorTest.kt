@@ -347,4 +347,32 @@ class AudioVolumeCoordinatorTest {
             assertEquals(1f / maxVol.toFloat(), coordinator.volumeLevel.value, 0.01f)
             assertFalse(coordinator.isVolumeBoostActive())
         }
+
+    @Test
+    fun setVolumeBoostDisabled_clearsPersistedBoostAmountInPreferences() =
+        runTest {
+            val context: Context = ApplicationProvider.getApplicationContext()
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxVol, 0)
+
+            val storage = TemporaryPreferencesDataStore(context, "audio-volume-test-15")
+            val preferences = PlaybackPreferencesRepository(storage.dataStore)
+            preferences.setVolumeBoostEnabled(true)
+            preferences.setVolumeBoostAmount(0.7f)
+
+            val coordinator =
+                AudioVolumeCoordinator(
+                    audioManager = audioManager,
+                    playbackPreferences = preferences,
+                    scope = CoroutineScope(Dispatchers.Unconfined),
+                    isBoostPrefEnabled = { true },
+                    getPlaybackSettings = { PlaybackSettings(volumeBoostEnabled = true, volumeBoostAmount = 0.7f) },
+                )
+
+            coordinator.setVolumeBoostEnabled(false)
+            val saved = preferences.settingsFlow.first { !it.volumeBoostEnabled }
+            assertFalse(saved.volumeBoostEnabled)
+            assertEquals(0f, saved.volumeBoostAmount, 0.001f)
+        }
 }

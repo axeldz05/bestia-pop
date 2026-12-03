@@ -1043,6 +1043,9 @@ class MusicPlayerViewModel(
                 catalogInspectionCoordinator.launchCycleYouTubeMatch(query, current, wasPreviewing, apply)
             },
             isOnline = { connectivityObserver.isCurrentlyOnline() },
+            isMeteredDownloadBlocked = {
+                connectivityObserver.isMetered() && !downloadSettings.value.downloadOnMeteredNetwork
+            },
             onInspectPlaylistUrl = ::inspectImportLink,
         )
 
@@ -1262,6 +1265,7 @@ class MusicPlayerViewModel(
     fun openEqualizer() = uiNavigationCoordinator.openEqualizer()
 
     private var equalizerDebounceJob: Job? = null
+    private var pendingEqualizerSettings: EqualizerSettings? = null
 
     private fun persistEqualizerSettings(
         settings: EqualizerSettings,
@@ -1270,13 +1274,17 @@ class MusicPlayerViewModel(
         playbackPreferences.setEqualizerSettingsLive(settings)
         equalizerDebounceJob?.cancel()
         if (debounceMs <= 0L) {
+            pendingEqualizerSettings = null
             equalizerDebounceJob = null
             persistPlayback { setEqualizerSettings(settings) }
         } else {
+            pendingEqualizerSettings = settings
+            val app = getApplication<BestiaPopApplication>()
             equalizerDebounceJob =
                 viewModelScope.launch {
                     delay(debounceMs)
-                    playbackPreferences.setEqualizerSettings(settings)
+                    pendingEqualizerSettings = null
+                    app.launchProcessWork { playbackPreferences.setEqualizerSettings(settings) }
                 }
         }
     }
@@ -1433,9 +1441,22 @@ class MusicPlayerViewModel(
     }
 
     fun loadRuleIntoEqualizer(rule: DynamicEqualizerRule) {
-        updateActiveEqualizerCurve(activeRule = null) { _, _, _ ->
-            Triple(rule.bandCount, rule.bandGainsDb, rule.presetName)
-        }
+        val current = currentEqualizerSettings
+        val active =
+            if (current.dynamicEnabled) {
+                resolveActiveRule(playbackRuntime.currentItem.value, current.dynamicRules)
+            } else {
+                null
+            }
+        val disableConflictingDynamic = active != null && active.id != rule.id
+        setEqualizerSettings(
+            current.copy(
+                bandCount = rule.bandCount,
+                bandGainsDb = rule.bandGainsDb,
+                presetName = rule.presetName,
+                dynamicEnabled = if (disableConflictingDynamic) false else current.dynamicEnabled,
+            ),
+        )
     }
 
     fun returnFromTransientSettings(): Boolean = uiNavigationCoordinator.returnFromTransientSettings()
@@ -1584,7 +1605,10 @@ class MusicPlayerViewModel(
                         .toSet()
                 }.distinctUntilChanged()
                 .collectLatest { genres ->
-                    if (genres.isNotEmpty()) {
+                    val allowBackgroundNet =
+                        connectivityObserver.isCurrentlyOnline() &&
+                            (!connectivityObserver.isMetered() || downloadSettings.value.downloadOnMeteredNetwork)
+                    if (genres.isNotEmpty() && allowBackgroundNet) {
                         genreTaxonomyRepository.resolveUnknownGenres(genres.toList())
                     }
                 }
@@ -1626,7 +1650,12 @@ class MusicPlayerViewModel(
                 repository.migrateLegacyYouTubeMusicSongs()
                 libraryPreferences.setLegacyYouTubeMusicMigrated()
             }
-            playlistCoordinator.enrichAllPlaylistsPendingArtworks()
+            val allowBackgroundNet =
+                connectivityObserver.isCurrentlyOnline() &&
+                    (!connectivityObserver.isMetered() || downloadSettings.value.downloadOnMeteredNetwork)
+            if (allowBackgroundNet) {
+                playlistCoordinator.enrichAllPlaylistsPendingArtworks()
+            }
         }
 
         viewModelScope.launch {
@@ -1732,6 +1761,10 @@ class MusicPlayerViewModel(
                     uniqueByNorm
                 }.distinctUntilChanged()
                 .collect { artistByNorm ->
+                    if (!connectivityObserver.isCurrentlyOnline()) return@collect
+                    if (connectivityObserver.isMetered() && !downloadSettings.value.downloadOnMeteredNetwork) {
+                        return@collect
+                    }
                     val currentMap = artistPhotos.value
                     val unattempted =
                         artistByNorm.entries.filter { (norm, name) ->
@@ -1742,11 +1775,11 @@ class MusicPlayerViewModel(
                     if (unattempted.isEmpty()) return@collect
                     val semaphore = Semaphore(4)
                     for (chunk in unattempted.chunked(8)) {
+                        if (!connectivityObserver.isCurrentlyOnline()) break
                         val results =
                             coroutineScope {
                                 chunk
                                     .map { (norm, name) ->
-                                        artistPhotoAttempted.add(norm)
                                         async {
                                             semaphore.withPermit {
                                                 val lookup = MetadataFetcher.fetchArtistPhotoLookup(name)
@@ -1760,8 +1793,10 @@ class MusicPlayerViewModel(
                         for ((norm, name, lookup) in results) {
                             val photoUrl = lookup.url
                             if (!photoUrl.isNullOrEmpty()) {
+                                artistPhotoAttempted.add(norm)
                                 fetched.add(Triple(norm, name, photoUrl))
                             } else if (lookup.confirmedByServer) {
+                                artistPhotoAttempted.add(norm)
                                 confirmedMisses.add(norm)
                             }
                         }
@@ -2921,6 +2956,8 @@ class MusicPlayerViewModel(
         songId: Long,
     ) = playlistCoordinator.removeSongFromPlaylist(playlistId, songId)
 
+    val pendingReorderPlaylistIds: StateFlow<Set<Long>> = playlistCoordinator.pendingReorderPlaylistIds
+
     fun reorderPlaylistSongs(
         playlistId: Long,
         songIds: List<Long>,
@@ -3597,6 +3634,12 @@ class MusicPlayerViewModel(
 
     override fun onCleared() {
         equalizerDebounceJob?.cancel()
+        pendingEqualizerSettings?.let { pending ->
+            pendingEqualizerSettings = null
+            getApplication<BestiaPopApplication>().launchProcessWork {
+                playbackPreferences.setEqualizerSettings(pending)
+            }
+        }
         playbackRuntime.detachUi()
         super.onCleared()
     }

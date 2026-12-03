@@ -152,8 +152,13 @@ internal class PlaybackStreamRecoveryCoordinator(
                     RecoveryAction.ResolveRemotePending(index)
                 } else {
                     if (shouldPenalizeClientForError(error)) {
-                        queued.resolved.clientName?.let { clientName ->
-                            YouTubeExtractor.reportClientHttpFailure(clientName, 403)
+                        val httpCode =
+                            (error?.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)
+                                ?.responseCode
+                        if (httpCode == null || httpCode == 403 || httpCode == 410) {
+                            queued.resolved.clientName?.let { clientName ->
+                                YouTubeExtractor.reportClientHttpFailure(clientName, httpCode ?: 403)
+                            }
                         }
                     }
                     val graceMs =
@@ -255,16 +260,7 @@ internal class PlaybackStreamRecoveryCoordinator(
 
     private fun shouldPenalizeClientForError(error: PlaybackException?): Boolean {
         if (error == null) return false
-        return when (error.errorCode) {
-            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
-            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
-            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
-            PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
-            PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
-            -> true
-
-            else -> false
-        }
+        return error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
     }
 
     fun applyResolvedRemote(

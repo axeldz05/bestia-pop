@@ -12,6 +12,7 @@ fun calculateCrossfadeVolume(
     positionMs: Long,
     durationMs: Long,
     crossfadeDurationSeconds: Int,
+    applyFadeIn: Boolean = true,
 ): Float {
     if (positionMs < 0L) return 1f
     if (durationMs in 1L..1499L) return 1f
@@ -20,8 +21,8 @@ fun calculateCrossfadeVolume(
 
     if (durationMs <= 0L) {
         // Duration not yet known (resolving stream / header parsing):
-        // Allow fade-in to proceed normally. Fade-out will activate once duration is known.
-        return if (positionMs < fadeMs) {
+        // Allow fade-in to proceed when requested. Fade-out will activate once duration is known.
+        return if (applyFadeIn && positionMs < fadeMs) {
             (positionMs.toFloat() / fadeMs).coerceIn(0f, 1f)
         } else {
             1f
@@ -30,7 +31,7 @@ fun calculateCrossfadeVolume(
 
     val effectiveFadeMs = minOf(fadeMs, durationMs / 3).coerceAtLeast(500L)
     return when {
-        positionMs < effectiveFadeMs -> {
+        applyFadeIn && positionMs < effectiveFadeMs -> {
             (positionMs.toFloat() / effectiveFadeMs).coerceIn(0f, 1f)
         }
 

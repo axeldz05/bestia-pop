@@ -56,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -78,6 +79,7 @@ import com.bestiapop.android.data.model.PlaylistMessages
 import com.bestiapop.android.data.model.PlaylistPendingTrack
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.TrackMeta
+import com.bestiapop.android.data.model.interleaveOrderedPlaylistItems
 import com.bestiapop.android.data.model.isRemote
 import com.bestiapop.android.data.model.toPlayableItem
 import com.bestiapop.android.data.preferences.SubmenuSwipeAction
@@ -271,17 +273,19 @@ fun PlaylistsScreen(
                             onSwipeRight = { viewModel.closePlaylistDetail() },
                             canSwipeBack = true,
                         ) {
-                            PlaylistDetailScreen(
-                                playlist = playlist,
-                                songs = songsInPlaylist,
-                                pendingTracks = pendingTracks,
-                                onBack = { viewModel.closePlaylistDetail() },
-                                viewModel = viewModel,
-                                onAddSongsRequest = { onAddSongsRequest(it) },
-                                onDeletePlaylist = { playlistToDelete = playlist },
-                                onDownloadPending = { viewModel.downloadPlaylistPendingTracks(playlistId) },
-                                dialogs = songDialogs,
-                            )
+                            key(playlist.id) {
+                                PlaylistDetailScreen(
+                                    playlist = playlist,
+                                    songs = songsInPlaylist,
+                                    pendingTracks = pendingTracks,
+                                    onBack = { viewModel.closePlaylistDetail() },
+                                    viewModel = viewModel,
+                                    onAddSongsRequest = { onAddSongsRequest(it) },
+                                    onDeletePlaylist = { playlistToDelete = playlist },
+                                    onDownloadPending = { viewModel.downloadPlaylistPendingTracks(playlistId) },
+                                    dialogs = songDialogs,
+                                )
+                            }
                         }
                     } ?: Box(
                         modifier = Modifier.fillMaxSize(),
@@ -322,7 +326,7 @@ fun PlaylistsScreen(
                     title = PlaylistMessages.editPlaylist,
                     initialName = target.name,
                     initialDescription = target.description ?: "",
-                    initialCoverUri = target.coverUri,
+                    initialCoverUri = target.explicitCoverUri,
                     confirmText = "Guardar",
                     onDismiss = { playlistToEdit = null },
                     onSave = { newName, newDesc, newCoverUri ->
@@ -430,13 +434,15 @@ private fun PlaylistDetailScreen(
 ) {
     var showEditDialog by remember { mutableStateOf(false) }
     var isReorderMode by remember { mutableStateOf(false) }
+    val pendingReorders by viewModel.pendingReorderPlaylistIds.collectAsStateWithLifecycle()
+    val isReorderPending = playlist.id in pendingReorders
     var localSongs by remember {
-        mutableStateOf(songs.mapIndexed { idx, s -> DisplayPlaylistTrack("${s.id}_$idx", s) })
+        mutableStateOf(buildDisplayPlaylistTracks(songs))
     }
 
-    LaunchedEffect(songs) {
-        if (localSongs.map { it.song } != songs) {
-            localSongs = songs.mapIndexed { idx, s -> DisplayPlaylistTrack("${s.id}_$idx", s) }
+    LaunchedEffect(songs, isReorderPending) {
+        if (!isReorderPending && localSongs.map { it.song } != songs) {
+            localSongs = buildDisplayPlaylistTracks(songs)
         }
     }
 
@@ -458,24 +464,14 @@ private fun PlaylistDetailScreen(
         remember(localSongs, pendingTracks, isReorderMode) {
             if (isReorderMode || pendingTracks.isEmpty()) {
                 localSongs.mapIndexed { idx, it -> DisplayPlaylistItem.Local(idx, idx, it) }
-            } else if (localSongs.isEmpty()) {
-                pendingTracks.sortedBy { it.position }.map { DisplayPlaylistItem.Pending(it.position, it) }
             } else {
-                val pendingQueue = ArrayDeque(pendingTracks.sortedBy { it.position })
-                val localQueue = ArrayDeque(localSongs.mapIndexed { idx, it -> idx to it })
-                val result = ArrayList<DisplayPlaylistItem>(localSongs.size + pendingTracks.size)
-                var pos = 0
-                while (pendingQueue.isNotEmpty() || localQueue.isNotEmpty()) {
-                    val nextPending = pendingQueue.firstOrNull()
-                    if (nextPending != null && (localQueue.isEmpty() || nextPending.position <= pos)) {
-                        result.add(DisplayPlaylistItem.Pending(pos, pendingQueue.removeFirst()))
-                    } else if (localQueue.isNotEmpty()) {
-                        val (localIdx, item) = localQueue.removeFirst()
-                        result.add(DisplayPlaylistItem.Local(pos, localIdx, item))
-                    }
-                    pos++
-                }
-                result
+                interleaveOrderedPlaylistItems(
+                    locals = localSongs,
+                    pending = pendingTracks,
+                    pendingPosition = { it.position },
+                    onPending = { pos, pending -> DisplayPlaylistItem.Pending(pos, pending) },
+                    onLocal = { pos, localIdx, item -> DisplayPlaylistItem.Local(pos, localIdx, item) },
+                )
             }
         }
 
@@ -744,7 +740,7 @@ private fun PlaylistDetailScreen(
                     title = "Editar Playlist",
                     initialName = playlist.name,
                     initialDescription = playlist.description ?: "",
-                    initialCoverUri = playlist.coverUri,
+                    initialCoverUri = playlist.explicitCoverUri,
                     confirmText = "Guardar",
                     onDismiss = { showEditDialog = false },
                     onSave = { newName, newDesc, newCoverUri ->
@@ -754,6 +750,15 @@ private fun PlaylistDetailScreen(
                 )
             }
         }
+    }
+}
+
+private fun buildDisplayPlaylistTracks(songs: List<Song>): List<DisplayPlaylistTrack> {
+    val counts = HashMap<Long, Int>(songs.size)
+    return songs.map { song ->
+        val occurrence = counts.getOrDefault(song.id, 0)
+        counts[song.id] = occurrence + 1
+        DisplayPlaylistTrack("${song.id}_$occurrence", song)
     }
 }
 

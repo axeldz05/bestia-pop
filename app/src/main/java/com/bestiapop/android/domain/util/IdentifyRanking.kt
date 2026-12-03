@@ -688,7 +688,16 @@ object IdentifyRanking {
         if (tracks.isEmpty() || limit <= 0) return emptyList()
 
         val preferred = tracks.filter { !isYouTubeProvider(it.provider) }
-        val pool = preferred.ifEmpty { tracks }
+        val pool =
+            if (preferred.isEmpty()) {
+                tracks
+            } else {
+                val bestPreferred =
+                    preferred.maxOfOrNull<OnlineCatalogTrack, Float> { t ->
+                        if (t.title.isBlank() || TrackMatchKeys.normalize(t.artist).isEmpty()) 0f else score(query, t).first
+                    } ?: 0f
+                if (bestPreferred < MEDIUM_SCORE && tracks.size > preferred.size) tracks else preferred
+            }
 
         val bestByKey = LinkedHashMap<String, IdentifyCandidate>()
         for (track in pool) {

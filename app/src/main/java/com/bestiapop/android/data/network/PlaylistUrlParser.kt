@@ -42,42 +42,51 @@ object PlaylistUrlParser {
             return ParsedLinkTarget.DirectAudio(trimmed)
         }
 
-        // 2. Spotify
-        val spotifyPlaylistMatch = SPOTIFY_PLAYLIST_PATTERN.matcher(trimmed)
-        if (spotifyPlaylistMatch.find()) {
-            val id = spotifyPlaylistMatch.group(1).orEmpty()
-            if (id.isNotBlank()) {
-                return ParsedLinkTarget.Playlist(PlaylistPlatform.SPOTIFY, id)
+        // 2. Spotify (URI scheme or verified HTTPS host)
+        val host = parsedHttp?.host?.lowercase(Locale.ROOT).orEmpty()
+        val isSpotifySource =
+            trimmed.startsWith("spotify:", ignoreCase = true) ||
+                (parsedHttp?.isHttps == true && host == "open.spotify.com")
+        if (isSpotifySource) {
+            val spotifyPlaylistMatch = SPOTIFY_PLAYLIST_PATTERN.matcher(trimmed)
+            if (spotifyPlaylistMatch.find()) {
+                val id = spotifyPlaylistMatch.group(1).orEmpty()
+                if (id.isNotBlank()) {
+                    return ParsedLinkTarget.Playlist(PlaylistPlatform.SPOTIFY, id)
+                }
+            }
+
+            val spotifyTrackMatch = SPOTIFY_TRACK_PATTERN.matcher(trimmed)
+            if (spotifyTrackMatch.find()) {
+                val id = spotifyTrackMatch.group(1).orEmpty()
+                if (id.isNotBlank()) {
+                    return ParsedLinkTarget.Track(PlaylistPlatform.SPOTIFY, id)
+                }
             }
         }
 
-        val spotifyTrackMatch = SPOTIFY_TRACK_PATTERN.matcher(trimmed)
-        if (spotifyTrackMatch.find()) {
-            val id = spotifyTrackMatch.group(1).orEmpty()
-            if (id.isNotBlank()) {
-                return ParsedLinkTarget.Track(PlaylistPlatform.SPOTIFY, id)
+        // 3. Deezer (verified HTTPS host)
+        val isDeezerSource =
+            parsedHttp?.isHttps == true && (host == "deezer.com" || host.endsWith(".deezer.com"))
+        if (isDeezerSource) {
+            val deezerPlaylistMatch = DEEZER_PLAYLIST_PATTERN.matcher(trimmed)
+            if (deezerPlaylistMatch.find()) {
+                val id = deezerPlaylistMatch.group(1).orEmpty()
+                if (id.isNotBlank()) {
+                    return ParsedLinkTarget.Playlist(PlaylistPlatform.DEEZER, id)
+                }
             }
-        }
 
-        // 3. Deezer
-        val deezerPlaylistMatch = DEEZER_PLAYLIST_PATTERN.matcher(trimmed)
-        if (deezerPlaylistMatch.find()) {
-            val id = deezerPlaylistMatch.group(1).orEmpty()
-            if (id.isNotBlank()) {
-                return ParsedLinkTarget.Playlist(PlaylistPlatform.DEEZER, id)
-            }
-        }
-
-        val deezerTrackMatch = DEEZER_TRACK_PATTERN.matcher(trimmed)
-        if (deezerTrackMatch.find()) {
-            val id = deezerTrackMatch.group(1).orEmpty()
-            if (id.isNotBlank()) {
-                return ParsedLinkTarget.Track(PlaylistPlatform.DEEZER, id)
+            val deezerTrackMatch = DEEZER_TRACK_PATTERN.matcher(trimmed)
+            if (deezerTrackMatch.find()) {
+                val id = deezerTrackMatch.group(1).orEmpty()
+                if (id.isNotBlank()) {
+                    return ParsedLinkTarget.Track(PlaylistPlatform.DEEZER, id)
+                }
             }
         }
 
         // 4. YouTube / YouTube Music Playlist (treat auto-generated RD* mixes on watch URLs as single tracks)
-        val host = parsedHttp?.host?.lowercase(Locale.ROOT).orEmpty()
         val isYoutubeHost = host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com")
         if (parsedHttp?.isHttps == true && isYoutubeHost) {
             val listMatch = YOUTUBE_PLAYLIST_PARAM_PATTERN.matcher(trimmed)

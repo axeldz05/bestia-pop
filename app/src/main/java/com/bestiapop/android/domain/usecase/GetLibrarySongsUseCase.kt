@@ -109,6 +109,11 @@ class GetLibrarySongsUseCase {
     private var lastCachedArtists: CachedArtists? = null
 
     @Volatile
+    private var lastCachedArtistsSecondary: CachedArtists? = null
+
+    private val haystackPruneLock = Any()
+
+    @Volatile
     private var lastCachedGenres: CachedGenres? = null
 
     private data class CachedSongHaystack(
@@ -163,9 +168,13 @@ class GetLibrarySongsUseCase {
                 }
             map[song.id] = h
         }
-        if (perSongHaystack.size > songs.size * 2 + 100) {
+        if (perSongHaystack.size > maxOf(songs.size * 2 + 100, 2000)) {
             val currentIds = songs.mapTo(HashSet()) { it.id }
-            perSongHaystack.keys.retainAll(currentIds)
+            synchronized(haystackPruneLock) {
+                if (perSongHaystack.size > maxOf(songs.size * 2 + 100, 2000)) {
+                    perSongHaystack.keys.retainAll(currentIds)
+                }
+            }
         }
         lastCachedHaystack = CachedHaystack(songs, songs.size, map)
         return map
@@ -342,16 +351,29 @@ class GetLibrarySongsUseCase {
         val foldedQuery = TrackMatchKeys.foldRomajiVowels(effectiveTextQuery)
         val meaningfulTokens = if (textTokens.size > 1) textTokens.filterNot { it in TrackMatchKeys.SEARCH_STOP_WORDS } else emptyList()
 
+        val rawNormalizedTokens =
+            if (parsed.hasYearConstraint) {
+                normalizedQuery.split(' ').filter { it.isNotEmpty() }
+            } else {
+                textTokens
+            }
+
         // 1. Ultra-fast primary haystack matching (direct substring check on pre-normalized haystack)
         val primaryMatches =
             songs.filter { song ->
                 val haystack = haystackById?.get(song.id) ?: searchHaystack(song)
-                if (TrackMatchKeys.matchesNormalizedHaystack(haystack, normalizedQuery, textTokens, foldedQuery, meaningfulTokens)) {
+                if (TrackMatchKeys.matchesNormalizedHaystack(
+                        haystack = haystack,
+                        normalizedQuery = normalizedQuery,
+                        queryTokens = rawNormalizedTokens,
+                        foldedQuery = if (parsed.hasYearConstraint) null else foldedQuery,
+                        meaningfulTokens = if (parsed.hasYearConstraint) null else meaningfulTokens,
+                    )
+                ) {
                     return@filter true
                 }
                 if (parsed.hasYearConstraint && parsed.textTokens.isEmpty()) {
-                    return@filter parsed.matchesYear(song.year) ||
-                        TrackMatchKeys.matchesNormalizedHaystack(haystack, normalizedQuery, textTokens, foldedQuery, meaningfulTokens)
+                    return@filter parsed.matchesYear(song.year)
                 }
                 val matchesText =
                     TrackMatchKeys.matchesNormalizedHaystack(
@@ -362,7 +384,7 @@ class GetLibrarySongsUseCase {
                         meaningfulTokens,
                     )
                 if (!matchesText) return@filter false
-                if (parsed.hasYearConstraint && song.year > 0) {
+                if (parsed.hasYearConstraint) {
                     return@filter parsed.matchesYear(song.year)
                 }
                 true
@@ -797,14 +819,15 @@ class GetLibrarySongsUseCase {
         sortOption: SortOption = SortOption.TITLE,
         sortDirection: SortDirection = SortDirection.ASC,
     ): List<Artist> {
-        val cached = lastCachedArtists
-        if (cached != null &&
-            cached.songsRef === songs &&
-            cached.songsSize == songs.size &&
-            cached.photosRef == artistPhotoMap &&
-            cached.sortOption == sortOption &&
-            cached.sortDirection == sortDirection
-        ) {
+        val cached =
+            listOfNotNull(lastCachedArtists, lastCachedArtistsSecondary).firstOrNull { entry ->
+                entry.songsRef === songs &&
+                    entry.songsSize == songs.size &&
+                    entry.photosRef == artistPhotoMap &&
+                    entry.sortOption == sortOption &&
+                    entry.sortDirection == sortDirection
+            }
+        if (cached != null) {
             return cached.artists
         }
         val ascending = sortDirection == SortDirection.ASC
@@ -874,6 +897,7 @@ class GetLibrarySongsUseCase {
                     artists.sortedAggregates(ascending, useLong = true, longKey = { it.dateAdded }) { it.name }
                 }
             }
+        lastCachedArtistsSecondary = lastCachedArtists
         lastCachedArtists =
             CachedArtists(
                 songsRef = songs,
@@ -1118,9 +1142,8 @@ class GetLibrarySongsUseCase {
             }
             val chosenArtworkUri =
                 when {
-                    isLocalArtworkUri(override?.artworkUri) -> override?.artworkUri
-                    isLocalArtworkUri(firstArt) -> firstArt
                     override?.artworkUri?.isNotBlank() == true -> override.artworkUri
+                    isLocalArtworkUri(firstArt) -> firstArt
                     else -> firstArt
                 }
             albums.add(

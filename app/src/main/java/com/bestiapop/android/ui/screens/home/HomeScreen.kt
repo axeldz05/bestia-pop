@@ -348,6 +348,7 @@ fun HomeScreen(
         isSearchActive,
         catalogSearch.tracks,
         localResult.songs,
+        libraryLookupVersion,
     ) {
         if (!isSearchActive || catalogSearch.tracks.isEmpty()) {
             value = emptyList()
@@ -366,6 +367,7 @@ fun HomeScreen(
         isSearchActive,
         catalogSearch.albums,
         albums,
+        libraryLookupVersion,
     ) {
         if (!isSearchActive || catalogSearch.albums.isEmpty()) {
             value = emptyList()
@@ -400,8 +402,8 @@ fun HomeScreen(
             )
         }
 
-    // Refresh feeds if empty
-    LaunchedEffect(Unit) {
+    // Refresh feeds when online if empty
+    LaunchedEffect(isOfflineMode) {
         if (!isOfflineMode) {
             if (discoverFeed.recommendedTracks.isEmpty() && discoverFeed.recommendedAlbums.isEmpty()) {
                 viewModel.refreshDiscoverFeed()

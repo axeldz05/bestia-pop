@@ -9,6 +9,9 @@ import kotlin.math.max
  */
 object PhoneticMatchHelper {
     private val CONNECTOR_REGEX = Regex("""\s+(?:an|and|y|und|\&)\s+""")
+    private val SHORT_U_GANS_REGEX = Regex("""\bgans\b""")
+    private val SHORT_U_FAN_REGEX = Regex("""\bfan\b""")
+    private val SHORT_U_RAN_REGEX = Regex("""\bran\b""")
 
     private const val MAX_FOLD_CACHE_SIZE = 2048
 
@@ -87,10 +90,10 @@ object PhoneticMatchHelper {
         s = s.replace("ay", "ei")
         s = s.replace("ai", "ei")
 
-        // 4. English short 'u' acoustic transcription to Spanish 'a' (e.g. "guns" -> "gans", "run" -> "ran")
-        s = s.replace("gans", "guns")
-        s = s.replace("fan", "fun")
-        s = s.replace("ran", "run")
+        // 4. English short 'u' acoustic transcription to Spanish 'a' (word-bounded to avoid corrupting substrings)
+        s = SHORT_U_GANS_REGEX.replace(s, "guns")
+        s = SHORT_U_FAN_REGEX.replace(s, "fun")
+        s = SHORT_U_RAN_REGEX.replace(s, "run")
 
         // 5. Deduplicate repeated letters
         val deduplicated = StringBuilder(s.length)

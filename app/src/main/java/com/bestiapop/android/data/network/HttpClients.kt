@@ -1,14 +1,19 @@
 package com.bestiapop.android.data.network
 
 import android.content.Context
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Cache
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import okhttp3.brotli.BrotliInterceptor
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * One connection pool, dispatcher and DNS cache for the whole app. Every module derives from these
@@ -101,3 +106,18 @@ object HttpClients {
         }
     }
 }
+
+/**
+ * OkHttp's blocking execute is not coroutine-aware. Keep cancellation wired to [Call.cancel]
+ * for the entire response-body read so cancelling a coroutine closes the socket immediately.
+ */
+internal suspend fun <T> Call.useCancellable(block: (Response) -> T): T =
+    suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        try {
+            val value = execute().use(block)
+            continuation.resume(value)
+        } catch (error: Throwable) {
+            continuation.resumeWithException(error)
+        }
+    }

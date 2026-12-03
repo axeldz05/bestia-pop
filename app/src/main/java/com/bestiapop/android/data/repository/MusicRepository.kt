@@ -125,9 +125,7 @@ class MusicRepository private constructor(
             metadataSource = metadataSource,
             identityCache = identityCache,
             onSongMetadataPersisted = { songs ->
-                for (song in songs) {
-                    fileTagSyncOperator.maybeWriteTags(song)
-                }
+                fileTagSyncOperator.enqueueAutoTagWrite(songs)
             },
         )
 
@@ -861,6 +859,12 @@ class MusicRepository private constructor(
         albumKey: String,
         artworkUri: String?,
     ) = albumMetadataOperator.setAlbumArtwork(albumKey, artworkUri)
+
+    override suspend fun setAlbumArtwork(
+        albumKey: String,
+        artworkUri: String?,
+        artistHint: String?,
+    ) = albumMetadataOperator.setAlbumArtwork(albumKey, artworkUri, artistHint)
 
     override suspend fun updateAlbumMetadataPropagateToSongs(override: AlbumOverride) =
         albumMetadataOperator.updateAlbumMetadataPropagateToSongs(override)

@@ -10,10 +10,18 @@ import com.bestiapop.android.data.util.TagSyncSummary
 import com.bestiapop.android.data.util.TagWriteResult
 import com.bestiapop.android.domain.repository.LibraryScanProgress
 import com.bestiapop.android.domain.util.IdentifyRanking
+import com.bestiapop.android.domain.util.artistsCompatible
 import com.bestiapop.android.domain.util.libraryAlbumKeysInBucket
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -24,6 +32,10 @@ internal class FileTagSyncOperator(
     private val tagWritePreferences: LibraryTagWritePreferencesRepository,
 ) {
     val postponedTagWrites = ConcurrentHashMap<Long, Song>()
+    private val autoWriteScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val autoWriteMutex = Mutex()
+    private val pendingAutoWriteSongs = LinkedHashMap<Long, Song>()
+    private var autoWriteDrainJob: Job? = null
     private val fileLocks =
         object : LinkedHashMap<String, Any>(64, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Any>?): Boolean = size > MAX_FILE_LOCKS
@@ -73,6 +85,75 @@ internal class FileTagSyncOperator(
                 .flatMap { musicDao.getSongsForAlbum(it) }
                 .distinctBy { it.id }
         songs.forEach { writeTagsToFile(it) }
+    }
+
+    /**
+     * Non-blocking coalesced auto-write queue so batch identification and album artwork
+     * application do not stall on full-file copies + fsync per track.
+     */
+    fun enqueueAutoTagWrite(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        autoWriteScope.launch {
+            if (!tagWritePreferences.settingsFlow.first().autoWriteTagsEnabled) return@launch
+            enqueueSongsLocked(songs)
+        }
+    }
+
+    fun enqueueAutoTagWriteForAlbum(
+        album: String,
+        artistHint: String? = null,
+    ) {
+        if (album.isBlank()) return
+        autoWriteScope.launch {
+            if (!tagWritePreferences.settingsFlow.first().autoWriteTagsEnabled) return@launch
+            val songs =
+                libraryAlbumKeysInBucket(
+                    musicDao.getIdentitySongs(),
+                    album,
+                    IdentifyRanking::isGenericAlbum,
+                ).ifEmpty { listOf(album) }
+                    .flatMap { musicDao.getSongsForAlbum(it) }
+                    .distinctBy { it.id }
+                    .let { list ->
+                        val hint = artistHint?.trim().orEmpty()
+                        if (hint.isNotEmpty() && !IdentifyRanking.isPlaceholderArtist(hint)) {
+                            list.filter { artistsCompatible(it.artist, hint) }
+                        } else {
+                            list
+                        }
+                    }
+            enqueueSongsLocked(songs)
+        }
+    }
+
+    private suspend fun enqueueSongsLocked(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        autoWriteMutex.withLock {
+            for (song in songs) {
+                pendingAutoWriteSongs[song.id] = song
+            }
+            if (autoWriteDrainJob?.isActive != true) {
+                autoWriteDrainJob =
+                    autoWriteScope.launch {
+                        drainAutoWriteQueue()
+                    }
+            }
+        }
+    }
+
+    private suspend fun drainAutoWriteQueue() {
+        while (true) {
+            val next =
+                autoWriteMutex.withLock {
+                    val iter = pendingAutoWriteSongs.entries.iterator()
+                    if (!iter.hasNext()) return@withLock null
+                    val entry = iter.next()
+                    iter.remove()
+                    entry.value
+                } ?: break
+            writeTagsToFile(next)
+            yield()
+        }
     }
 
     suspend fun flushPostponedTagWrites(activeSongId: Long? = null) =

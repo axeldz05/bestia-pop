@@ -5,10 +5,10 @@ import com.bestiapop.android.data.model.IdentifyApplyRequest
 import com.bestiapop.android.data.model.IdentifyCandidate
 import com.bestiapop.android.data.model.IdentifyProposal
 import com.bestiapop.android.data.model.OfflineMessages
+import com.bestiapop.android.data.model.OnlineCatalogTrack
 import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.preferences.IdentifyReviewStore
 import com.bestiapop.android.data.preferences.PersistedIdentifyReviewQueue
-import com.bestiapop.android.data.repository.MusicRepository
 import com.bestiapop.android.data.util.looksLikeStoragePath
 import com.bestiapop.android.domain.repository.IMusicRepository
 import com.bestiapop.android.domain.util.IdentifyAlbumGroup
@@ -47,6 +47,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,6 +59,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -77,6 +79,7 @@ class IdentifyReviewCoordinator internal constructor(
     private val uiAttached: () -> Boolean,
     private val isOnline: () -> Boolean = { true },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val _identifyReview = MutableStateFlow(IdentifyReviewState())
     val identifyReview: StateFlow<IdentifyReviewState> = _identifyReview.asStateFlow()
@@ -85,7 +88,9 @@ class IdentifyReviewCoordinator internal constructor(
     val identifySetup: StateFlow<IdentifySetupState?> = _identifySetup.asStateFlow()
 
     private val identifyMutex = Mutex()
-    private val identifyDroppedIds = mutableSetOf<Long>()
+    private val identifyDroppedIds: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+    private var itemSearchJob: Job? = null
+    private val albumSearchJobs = ConcurrentHashMap<String, Job>()
 
     init {
         scope.launch {
@@ -270,6 +275,39 @@ class IdentifyReviewCoordinator internal constructor(
         toast("Identificación cancelada")
     }
 
+    fun cancelIdentifySearch() {
+        val hadActiveSearch = itemSearchJob?.isActive == true
+        cancelItemSearch()
+        if (hadActiveSearch) {
+            toast("Búsqueda cancelada")
+        }
+    }
+
+    private fun cancelItemSearch() {
+        itemSearchJob?.cancel()
+        itemSearchJob = null
+        _identifyReview.update { current ->
+            if (!current.isSearching && !current.isLoadingMore) {
+                current
+            } else {
+                current.copy(isSearching = false, isLoadingMore = false)
+            }
+        }
+    }
+
+    private fun cancelAllAlbumSearches() {
+        val jobs = albumSearchJobs.values.toList()
+        albumSearchJobs.clear()
+        jobs.forEach { it.cancel() }
+        _identifyReview.update { current ->
+            if (current.searchingAlbumGroupKeys.isEmpty()) {
+                current
+            } else {
+                current.copy(searchingAlbumGroupKeys = emptySet())
+            }
+        }
+    }
+
     private suspend fun applyPersistedIdentifyQueue(snap: PersistedIdentifyReviewQueue) {
         val current = _identifyReview.value
         val echo =
@@ -294,11 +332,12 @@ class IdentifyReviewCoordinator internal constructor(
                         songIds = echo.songIds,
                         applyFields = snap.applyFields,
                     )
+                val snapshotDropped = identifyDroppedIds.toSet()
                 identifyMutex.withLock {
                     _identifyReview.value =
                         _identifyReview.value.mergeIncomingReviewItems(
                             extraItems,
-                            identifyDroppedIds,
+                            snapshotDropped,
                         )
                 }
             }
@@ -306,19 +345,26 @@ class IdentifyReviewCoordinator internal constructor(
             is IdentifyPersistEcho.Hydrate -> {
                 val queued = songsForIdentifyEcho(echo.songIds)
                 val library = rawSongs.value.ifEmpty { queued }
-                val hydrated =
-                    identifyReviewFromPersisted(
-                        snap.proposals,
-                        snap.phase,
-                        library,
-                        snap.applyFields,
-                    )
-                val items =
-                    hydrated.items.map { item ->
-                        IdentifyReviewItem(songForIdentifyReview(item.song, item.proposal), item.proposal)
+                val (hydrated, items) =
+                    withContext(defaultDispatcher) {
+                        val state =
+                            identifyReviewFromPersisted(
+                                snap.proposals,
+                                snap.phase,
+                                library,
+                                snap.applyFields,
+                            )
+                        val mapped =
+                            state.items.map { item ->
+                                IdentifyReviewItem(songForIdentifyReview(item.song, item.proposal), item.proposal)
+                            }
+                        state to mapped
                     }
                 identifyMutex.withLock {
                     publishHydratedIdentifyQueue(snap, hydrated.copy(items = items))
+                }
+                if (snap.proposals.isEmpty() && !processIdentifyRuntime.running.value) {
+                    identifyDroppedIds.clear()
                 }
             }
         }
@@ -333,13 +379,15 @@ class IdentifyReviewCoordinator internal constructor(
         if (songIds.isEmpty() || proposals.isEmpty()) return emptyList()
         val queued = songsForIdentifyEcho(songIds)
         val library = rawSongs.value.ifEmpty { queued }
-        return identifyReviewFromPersisted(
-            proposals,
-            phaseName,
-            library,
-            applyFields,
-        ).items.map { item ->
-            IdentifyReviewItem(songForIdentifyReview(item.song, item.proposal), item.proposal)
+        return withContext(defaultDispatcher) {
+            identifyReviewFromPersisted(
+                proposals,
+                phaseName,
+                library,
+                applyFields,
+            ).items.map { item ->
+                IdentifyReviewItem(songForIdentifyReview(item.song, item.proposal), item.proposal)
+            }
         }
     }
 
@@ -408,8 +456,11 @@ class IdentifyReviewCoordinator internal constructor(
             }
     }
 
-    private fun reviewPhaseFor(items: List<IdentifyReviewItem>): IdentifyReviewPhase =
-        if (items.clusterAlbumGroups(_identifyReview.value.applyFields).isNotEmpty()) {
+    private fun reviewPhaseFor(
+        items: List<IdentifyReviewItem>,
+        applyFields: IdentifyApplyFields = _identifyReview.value.applyFields,
+    ): IdentifyReviewPhase =
+        if (items.clusterAlbumGroups(applyFields).isNotEmpty()) {
             IdentifyReviewPhase.Overview
         } else {
             IdentifyReviewPhase.Item
@@ -432,8 +483,11 @@ class IdentifyReviewCoordinator internal constructor(
             rawSongs.value.ifEmpty {
                 withContext(ioDispatcher) { repository.getAllSongsSync() }
             }
-        val attached = attachKnownAlbumMatches(items, library)
-        val phase = reviewPhaseFor(attached)
+        val (attached, phase) =
+            withContext(defaultDispatcher) {
+                val enriched = attachKnownAlbumMatches(items, library)
+                enriched to reviewPhaseFor(enriched, applyFields)
+            }
         val first = attached.first()
         val showSearch = phase == IdentifyReviewPhase.Item && first.proposal.candidates.isEmpty()
         _identifyReview.value =
@@ -727,6 +781,7 @@ class IdentifyReviewCoordinator internal constructor(
     }
 
     fun startIdentifyItemReview(groupKey: String? = null) {
+        cancelItemSearch()
         val state = _identifyReview.value
         val remaining = state.remaining
         if (remaining.isEmpty()) return
@@ -756,6 +811,7 @@ class IdentifyReviewCoordinator internal constructor(
     }
 
     fun returnIdentifyReviewOverview() {
+        cancelItemSearch()
         val state = _identifyReview.value
         val remaining = state.remaining
         if (remaining.isEmpty()) {
@@ -763,30 +819,43 @@ class IdentifyReviewCoordinator internal constructor(
             clearCatalogPreview()
             return
         }
-        val phase = reviewPhaseFor(remaining)
-        val first = remaining.first()
-        val base =
-            state.copy(
-                items = remaining,
-                currentIndex = 0,
-                phase = phase,
-                openedFromOverview = false,
-                selectedCandidateIndex = 0,
-                isSearching = false,
-            )
-        _identifyReview.value =
-            if (phase == IdentifyReviewPhase.Item) {
-                base.withItemSearchChrome(first)
-            } else {
-                base.copy(
-                    searchQueryDraft = "",
-                    showSearchField = false,
-                    showSearchFilters = false,
-                    searchFilterArtist = "",
-                    searchFilterAlbum = "",
-                    searchFilterYear = "",
-                )
+        scope.launch {
+            val phase =
+                withContext(defaultDispatcher) {
+                    reviewPhaseFor(remaining, state.applyFields)
+                }
+            val latest = _identifyReview.value
+            val latestRemaining = latest.remaining
+            if (latestRemaining.isEmpty()) {
+                _identifyReview.value = IdentifyReviewState()
+                clearCatalogPreview()
+                return@launch
             }
+            val first = latestRemaining.first()
+            val base =
+                latest.copy(
+                    items = latestRemaining,
+                    currentIndex = 0,
+                    phase = phase,
+                    openedFromOverview = false,
+                    selectedCandidateIndex = 0,
+                    isSearching = false,
+                    isLoadingMore = false,
+                )
+            _identifyReview.value =
+                if (phase == IdentifyReviewPhase.Item) {
+                    base.withItemSearchChrome(first)
+                } else {
+                    base.copy(
+                        searchQueryDraft = "",
+                        showSearchField = false,
+                        showSearchFilters = false,
+                        searchFilterArtist = "",
+                        searchFilterAlbum = "",
+                        searchFilterYear = "",
+                    )
+                }
+        }
     }
 
     fun searchAlbumCandidates(
@@ -796,24 +865,45 @@ class IdentifyReviewCoordinator internal constructor(
         val clean = query.trim()
         if (clean.isEmpty()) return
         if (!checkOnline()) return
-        scope.launch {
-            try {
-                val hits =
-                    withContext(ioDispatcher) {
-                        repository.searchAlbums(clean)
-                    }
+        albumSearchJobs.remove(groupKey)?.cancel()
+        lateinit var job: Job
+        job =
+            scope.launch {
                 _identifyReview.update { current ->
-                    current.copy(
-                        albumGroupCandidates = current.albumGroupCandidates + (groupKey to hits),
-                        albumGroupSelectedIndices = current.albumGroupSelectedIndices + (groupKey to 0),
-                    )
+                    current.copy(searchingAlbumGroupKeys = current.searchingAlbumGroupKeys + groupKey)
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Ignore search network errors
+                try {
+                    val hits =
+                        withContext(ioDispatcher) {
+                            repository.searchAlbums(clean)
+                        }
+                    _identifyReview.update { current ->
+                        current.copy(
+                            albumGroupCandidates = current.albumGroupCandidates + (groupKey to hits),
+                            albumGroupSelectedIndices = current.albumGroupSelectedIndices + (groupKey to 0),
+                        )
+                    }
+                    if (hits.isEmpty()) {
+                        toast("Sin álbumes encontrados para \"$clean\"")
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    toast("No se pudo buscar el álbum")
+                } finally {
+                    if (albumSearchJobs[groupKey] === job) {
+                        albumSearchJobs.remove(groupKey)
+                    }
+                    _identifyReview.update { current ->
+                        if (groupKey !in current.searchingAlbumGroupKeys) {
+                            current
+                        } else {
+                            current.copy(searchingAlbumGroupKeys = current.searchingAlbumGroupKeys - groupKey)
+                        }
+                    }
+                }
             }
-        }
+        albumSearchJobs[groupKey] = job
     }
 
     fun selectAlbumCandidate(
@@ -829,109 +919,167 @@ class IdentifyReviewCoordinator internal constructor(
 
     fun applyIdentifyAlbumGroup(key: String) {
         scope.launch {
-            val state = _identifyReview.value
-            if (state.isApplying || !state.applyFields.hasAny) return@launch
-            val group = state.albumGroups.find { it.key == key } ?: return@launch
-            val effectiveArtwork = group.artworkUri
-            val albumName = group.album.ifBlank { group.currentAlbum }
-
-            // Set album artwork in repository if artwork field is enabled
-            if (effectiveArtwork != null && state.applyFields.artwork) {
-                withContext(ioDispatcher) {
-                    repository.setAlbumArtwork(albumName, effectiveArtwork)
-                    if (group.currentAlbum.isNotBlank() && group.currentAlbum != albumName) {
-                        repository.setAlbumArtwork(group.currentAlbum, effectiveArtwork)
-                    }
-                }
-            }
-
-            val artworkOnlyIds = group.artworkOnlySongIds.toSet()
-            val otherGapsIds = group.otherGapsSongIds.toSet()
-
-            val fanOut =
+            val acquired =
                 identifyMutex.withLock {
-                    val currentState = _identifyReview.value
-                    val remaining = currentState.remaining
-                    val groupIds = group.songIds.toSet()
-                    val targets = remaining.filter { it.song.id in groupIds }
-                    if (targets.isEmpty()) return@withLock null
+                    val state = _identifyReview.value
+                    if (state.isApplying || !state.applyFields.hasAny) return@withLock null
+                    val group =
+                        withContext(defaultDispatcher) {
+                            state.albumGroups.find { it.key == key }
+                        } ?: return@withLock null
+                    _identifyReview.value = state.copy(isApplying = true)
+                    state to group
+                } ?: return@launch
 
-                    val toDrop = targets.filter { it.song.id in artworkOnlyIds }
-                    val dropIds = toDrop.map { it.song.id }.toSet()
-                    identifyDroppedIds += dropIds
+            val (state, group) = acquired
+            try {
+                val effectiveArtwork = group.artworkUri
+                val albumName = group.album.ifBlank { group.currentAlbum }
+                val artworkOnlyIds = group.artworkOnlySongIds.toSet()
+                val otherGapsIds = group.otherGapsSongIds.toSet()
 
-                    if (dropIds.isNotEmpty()) {
-                        withContext(ioDispatcher) {
-                            identifyReviewStore.removeSongIds(dropIds)
+                if (effectiveArtwork != null && state.applyFields.artwork) {
+                    withContext(ioDispatcher) {
+                        repository.setAlbumArtwork(albumName, effectiveArtwork, artistHint = group.artist)
+                        if (group.currentAlbum.isNotBlank() && group.currentAlbum != albumName) {
+                            repository.setAlbumArtwork(
+                                group.currentAlbum,
+                                effectiveArtwork,
+                                artistHint = group.currentArtist,
+                            )
                         }
                     }
+                }
 
-                    val updatedRemaining =
-                        remaining.mapNotNull { item ->
-                            when (item.song.id) {
-                                in dropIds -> {
-                                    null
+                val remainingSnapshot = _identifyReview.value.remaining
+                val groupIds = group.songIds.toSet()
+                val targets = remainingSnapshot.filter { it.song.id in groupIds }
+                val toDrop = targets.filter { it.song.id in artworkOnlyIds }
+                val shouldApplyMetadata =
+                    toDrop.isNotEmpty() &&
+                        group.selectedCandidate != null &&
+                        (state.applyFields.album || state.applyFields.artist || state.applyFields.year)
+
+                if (shouldApplyMetadata) {
+                    val requests =
+                        toDrop.map { item ->
+                            val cand =
+                                IdentifyCandidate(
+                                    track =
+                                        OnlineCatalogTrack(
+                                            id = group.selectedCandidate?.id ?: "group:${group.key}",
+                                            title = item.song.title,
+                                            artist = group.artist,
+                                            album = albumName,
+                                            artworkUri = effectiveArtwork ?: item.song.artworkUri,
+                                            durationMs = item.song.durationMs,
+                                            provider = "Catalog",
+                                            year = group.year,
+                                        ),
+                                    score = 1f,
+                                )
+                            IdentifyApplyRequest(
+                                songId = item.song.id,
+                                candidate = cand,
+                                fields = state.applyFields.copy(title = false, trackNumber = false),
+                            )
+                        }
+                    withContext(ioDispatcher) {
+                        repository.applySongIdentities(requests)
+                    }
+                }
+
+                val fanOut =
+                    identifyMutex.withLock {
+                        val currentState = _identifyReview.value
+                        val remaining = currentState.remaining
+                        val currentTargets = remaining.filter { it.song.id in groupIds }
+                        if (currentTargets.isEmpty()) return@withLock null
+
+                        val dropIds =
+                            currentTargets
+                                .filter { it.song.id in artworkOnlyIds }
+                                .map { it.song.id }
+                                .toSet()
+                        identifyDroppedIds += dropIds
+
+                        if (dropIds.isNotEmpty()) {
+                            withContext(ioDispatcher) {
+                                identifyReviewStore.removeSongIds(dropIds)
+                            }
+                        }
+
+                        val updatedRemaining =
+                            remaining.mapNotNull { item ->
+                                when (item.song.id) {
+                                    in dropIds -> {
+                                        null
+                                    }
+
+                                    in otherGapsIds -> {
+                                        val updatedSong =
+                                            if (effectiveArtwork != null) {
+                                                item.song.copy(artworkUri = effectiveArtwork)
+                                            } else {
+                                                item.song
+                                            }
+                                        item.copy(song = updatedSong)
+                                    }
+
+                                    else -> {
+                                        item
+                                    }
+                                }
+                            }
+
+                        publishIdentifyLeftover(
+                            leftover = updatedRemaining,
+                            sessionApplied = currentState.sessionApplied + dropIds.size,
+                            sessionSkipped = currentState.sessionSkipped,
+                            persist = true,
+                        )
+
+                        val toastMessage =
+                            when {
+                                otherGapsIds.isEmpty() -> {
+                                    if (dropIds.size == 1) {
+                                        "1 canción completada para el álbum"
+                                    } else {
+                                        "${dropIds.size} canciones completadas para el álbum"
+                                    }
                                 }
 
-                                in otherGapsIds -> {
-                                    val updatedSong =
-                                        if (effectiveArtwork != null) {
-                                            item.song.copy(artworkUri = effectiveArtwork)
-                                        } else {
-                                            item.song
-                                        }
-                                    item.copy(song = updatedSong)
+                                dropIds.isEmpty() -> {
+                                    if (otherGapsIds.size == 1) {
+                                        "Portada guardada. 1 canción con otros datos pendientes"
+                                    } else {
+                                        "Portada guardada. ${otherGapsIds.size} canciones con otros datos pendientes"
+                                    }
                                 }
 
                                 else -> {
-                                    item
+                                    "${dropIds.size} completadas, ${otherGapsIds.size} con otros datos pendientes"
                                 }
                             }
+                        toast(toastMessage)
+
+                        if (updatedRemaining.isEmpty()) {
+                            null
+                        } else {
+                            Triple(group.artist, albumName, currentState.sessionSkipped)
                         }
-
-                    publishIdentifyLeftover(
-                        leftover = updatedRemaining,
-                        sessionApplied = currentState.sessionApplied + dropIds.size,
-                        sessionSkipped = currentState.sessionSkipped,
-                        persist = true,
-                    )
-
-                    val toastMessage =
-                        when {
-                            otherGapsIds.isEmpty() -> {
-                                if (dropIds.size == 1) {
-                                    "1 canción completada para el álbum"
-                                } else {
-                                    "${dropIds.size} canciones completadas para el álbum"
-                                }
-                            }
-
-                            dropIds.isEmpty() -> {
-                                if (otherGapsIds.size == 1) {
-                                    "Portada guardada. 1 canción con otros datos pendientes"
-                                } else {
-                                    "Portada guardada. ${otherGapsIds.size} canciones con otros datos pendientes"
-                                }
-                            }
-
-                            else -> {
-                                "${dropIds.size} completadas, ${otherGapsIds.size} con otros datos pendientes"
-                            }
-                        }
-                    toast(toastMessage)
-
-                    if (updatedRemaining.isEmpty()) {
-                        null
-                    } else {
-                        Triple(group.artist, albumName, currentState.sessionSkipped)
                     }
-                }
 
-            if (fanOut != null) {
-                launchKnownAlbumFanOut(
-                    albums = listOf(fanOut.first to fanOut.second),
-                    sessionSkipped = fanOut.third,
-                ) { extras, _ -> knownAlbumFanOutLabel(fanOut.second, extras) }
+                if (fanOut != null) {
+                    launchKnownAlbumFanOut(
+                        albums = listOf(fanOut.first to fanOut.second),
+                        sessionSkipped = fanOut.third,
+                    ) { extras, _ -> knownAlbumFanOutLabel(fanOut.second, extras) }
+                }
+            } finally {
+                _identifyReview.update { current ->
+                    if (current.isApplying) current.copy(isApplying = false) else current
+                }
             }
         }
     }
@@ -1153,37 +1301,51 @@ class IdentifyReviewCoordinator internal constructor(
             toast("Escribí una búsqueda o un filtro")
             return
         }
-        scope.launch {
-            _identifyReview.value = _identifyReview.value.copy(isSearching = true, isLoadingMore = false)
-            val proposal =
-                withContext(ioDispatcher) {
-                    repository.proposeSongIdentity(
-                        song = item.song,
-                        customQuery = query.ifBlank { null },
-                        force = true,
-                        filters = filters,
-                    )
+        cancelItemSearch()
+        lateinit var job: Job
+        job =
+            scope.launch {
+                _identifyReview.update { it.copy(isSearching = true, isLoadingMore = false) }
+                try {
+                    val proposal =
+                        withContext(ioDispatcher) {
+                            repository.proposeSongIdentity(
+                                song = item.song,
+                                customQuery = query.ifBlank { null },
+                                force = true,
+                                filters = filters,
+                            )
+                        }
+                    val latest = _identifyReview.value
+                    if (latest.current?.song?.id != item.song.id) return@launch
+                    val items = latest.items.toMutableList()
+                    items[latest.currentIndex] = item.copy(proposal = proposal)
+                    _identifyReview.value =
+                        latest.copy(
+                            items = items,
+                            selectedCandidateIndex = 0,
+                            isSearching = false,
+                            showSearchField = latest.showSearchField || proposal.candidates.isEmpty(),
+                            visibleCandidateCount = minOf(IdentifyRanking.TOP_N, proposal.candidates.size),
+                        )
+                    if (proposal.candidates.isEmpty()) {
+                        val label = query.ifBlank { "esos filtros" }
+                        toast("Sin resultados para \"$label\"")
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    toast("No se pudo completar la búsqueda")
+                } finally {
+                    if (itemSearchJob === job) {
+                        itemSearchJob = null
+                        _identifyReview.update { current ->
+                            if (current.isSearching) current.copy(isSearching = false) else current
+                        }
+                    }
                 }
-            val latest = _identifyReview.value
-            if (latest.current?.song?.id != item.song.id) {
-                _identifyReview.value = latest.copy(isSearching = false)
-                return@launch
             }
-            val items = latest.items.toMutableList()
-            items[latest.currentIndex] = item.copy(proposal = proposal)
-            _identifyReview.value =
-                latest.copy(
-                    items = items,
-                    selectedCandidateIndex = 0,
-                    isSearching = false,
-                    showSearchField = latest.showSearchField || proposal.candidates.isEmpty(),
-                    visibleCandidateCount = minOf(IdentifyRanking.TOP_N, proposal.candidates.size),
-                )
-            if (proposal.candidates.isEmpty()) {
-                val label = query.ifBlank { "esos filtros" }
-                toast("Sin resultados para \"$label\"")
-            }
-        }
+        itemSearchJob = job
     }
 
     fun loadMoreIdentifyCandidates() {
@@ -1208,45 +1370,60 @@ class IdentifyReviewCoordinator internal constructor(
         }
         val query = state.searchQueryDraft.trim()
         val filters = state.searchFilters.normalized()
-        scope.launch {
-            _identifyReview.value = _identifyReview.value.copy(isLoadingMore = true)
-            val proposal =
-                withContext(ioDispatcher) {
-                    repository.proposeSongIdentity(
-                        song = item.song,
-                        customQuery = query.ifBlank { null },
-                        force = true,
-                        filters = filters,
-                        catalogIndex = item.proposal.nextCatalogIndex,
-                        existingCandidates = all,
-                    )
+        cancelItemSearch()
+        lateinit var job: Job
+        job =
+            scope.launch {
+                _identifyReview.update { it.copy(isLoadingMore = true) }
+                try {
+                    val proposal =
+                        withContext(ioDispatcher) {
+                            repository.proposeSongIdentity(
+                                song = item.song,
+                                customQuery = query.ifBlank { null },
+                                force = true,
+                                filters = filters,
+                                catalogIndex = item.proposal.nextCatalogIndex,
+                                existingCandidates = all,
+                            )
+                        }
+                    val latest = _identifyReview.value
+                    if (latest.current?.song?.id != item.song.id) return@launch
+                    val items = latest.items.toMutableList()
+                    items[latest.currentIndex] = item.copy(proposal = proposal)
+                    val grew = proposal.candidates.size > all.size
+                    _identifyReview.value =
+                        latest.copy(
+                            items = items,
+                            isLoadingMore = false,
+                            visibleCandidateCount =
+                                if (grew) {
+                                    (visible + IdentifyRanking.PAGE_SIZE).coerceAtMost(proposal.candidates.size)
+                                } else {
+                                    proposal.candidates.size
+                                },
+                        )
+                    if (!grew) {
+                        toast("No hay más candidatos")
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    toast("No se pudieron cargar más candidatos")
+                } finally {
+                    if (itemSearchJob === job) {
+                        itemSearchJob = null
+                        _identifyReview.update { current ->
+                            if (current.isLoadingMore) current.copy(isLoadingMore = false) else current
+                        }
+                    }
                 }
-            val latest = _identifyReview.value
-            if (latest.current?.song?.id != item.song.id) {
-                _identifyReview.value = latest.copy(isLoadingMore = false)
-                return@launch
             }
-            val items = latest.items.toMutableList()
-            items[latest.currentIndex] = item.copy(proposal = proposal)
-            val grew = proposal.candidates.size > all.size
-            _identifyReview.value =
-                latest.copy(
-                    items = items,
-                    isLoadingMore = false,
-                    visibleCandidateCount =
-                        if (grew) {
-                            (visible + IdentifyRanking.PAGE_SIZE).coerceAtMost(proposal.candidates.size)
-                        } else {
-                            proposal.candidates.size
-                        },
-                )
-            if (!grew) {
-                toast("No hay más candidatos")
-            }
-        }
+        itemSearchJob = job
     }
 
     fun applySelectedIdentifyCandidate() {
+        cancelItemSearch()
         val state = _identifyReview.value
         if (state.isApplying || !state.applyFields.hasAny) return
         val item = state.current ?: return
@@ -1298,10 +1475,13 @@ class IdentifyReviewCoordinator internal constructor(
     }
 
     fun skipIdentifyReviewItem() {
+        cancelItemSearch()
         advanceIdentifyReview(applied = false)
     }
 
     fun dismissIdentifyReview() {
+        cancelItemSearch()
+        cancelAllAlbumSearches()
         val state = _identifyReview.value
         if (!state.isOpen) return
         _identifyReview.value = state.copy(isVisible = false)
@@ -1309,6 +1489,8 @@ class IdentifyReviewCoordinator internal constructor(
     }
 
     fun skipAllIdentifyReview() {
+        cancelItemSearch()
+        cancelAllAlbumSearches()
         val remainingIds =
             _identifyReview.value.remaining
                 .map { it.song.id }
@@ -1325,6 +1507,7 @@ class IdentifyReviewCoordinator internal constructor(
     }
 
     fun applyRemainingIdentifySuggestions() {
+        cancelItemSearch()
         scope.launch {
             val pending =
                 identifyMutex.withLock {

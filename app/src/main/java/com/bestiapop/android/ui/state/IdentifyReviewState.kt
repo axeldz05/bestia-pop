@@ -74,6 +74,7 @@ data class IdentifyReviewState(
     val isApplying: Boolean = false,
     val albumGroupCandidates: Map<String, List<CatalogAlbum>> = emptyMap(),
     val albumGroupSelectedIndices: Map<String, Int> = emptyMap(),
+    val searchingAlbumGroupKeys: Set<String> = emptySet(),
 ) {
     val current: IdentifyReviewItem?
         get() = items.getOrNull(currentIndex)

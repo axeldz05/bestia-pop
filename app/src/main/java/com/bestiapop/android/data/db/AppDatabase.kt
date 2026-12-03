@@ -25,14 +25,18 @@ import com.bestiapop.android.data.model.SongPlayStat
         SongGenreCrossRef::class,
         AlbumArtistCrossRef::class,
         AlbumGenreCrossRef::class,
+        IdentifyReviewItemEntity::class,
+        IdentifyReviewMetaEntity::class,
     ],
-    version = 18,
+    version = 19,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun musicDao(): MusicDao
 
     abstract fun pendingListenDao(): PendingListenDao
+
+    abstract fun identifyReviewDao(): IdentifyReviewDao
 
     companion object {
         @Volatile
@@ -399,8 +403,48 @@ abstract class AppDatabase : RoomDatabase() {
                 }
             }
 
+        private val MIGRATION_18_19 =
+            object : Migration(18, 19) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `identify_review_items` (
+                            `songId` INTEGER NOT NULL,
+                            `position` INTEGER NOT NULL,
+                            `queryArtist` TEXT NOT NULL,
+                            `queryTitle` TEXT NOT NULL,
+                            `sourceHints` TEXT,
+                            `confidence` TEXT NOT NULL,
+                            `usedListenBrainz` INTEGER NOT NULL,
+                            `fillGapsOnly` INTEGER NOT NULL,
+                            `candidatesJson` TEXT NOT NULL,
+                            PRIMARY KEY(`songId`)
+                        )
+                        """.trimIndent(),
+                    )
+                    db.execSQL(
+                        "CREATE INDEX IF NOT EXISTS `index_identify_review_items_position` ON `identify_review_items` (`position`)",
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `identify_review_meta` (
+                            `id` INTEGER NOT NULL,
+                            `phase` TEXT NOT NULL,
+                            `applyArtwork` INTEGER NOT NULL,
+                            `applyTitle` INTEGER NOT NULL,
+                            `applyArtist` INTEGER NOT NULL,
+                            `applyAlbum` INTEGER NOT NULL,
+                            `applyYear` INTEGER NOT NULL,
+                            `applyTrackNumber` INTEGER NOT NULL,
+                            PRIMARY KEY(`id`)
+                        )
+                        """.trimIndent(),
+                    )
+                }
+            }
+
         /** Kept in sync with the `@Database` version so a downgrade can be detected and reported. */
-        const val VERSION = 18
+        const val VERSION = 19
 
         fun getDatabase(context: Context): AppDatabase =
             instance ?: synchronized(this) {
@@ -428,6 +472,7 @@ abstract class AppDatabase : RoomDatabase() {
                             MIGRATION_15_16,
                             MIGRATION_16_17,
                             MIGRATION_17_18,
+                            MIGRATION_18_19,
                         )
                         // Sideloading an older APK is plausible here (GitHub Releases), and Room would refuse
                         // to open a newer schema, so the app has to stay usable. The wipe is not silent:

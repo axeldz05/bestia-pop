@@ -198,6 +198,12 @@ interface MusicDao {
         artworkUri: String?,
     )
 
+    @Query("UPDATE songs SET artworkUri = :artworkUri WHERE id IN (:songIds)")
+    suspend fun setArtworkForSongIds(
+        songIds: List<Long>,
+        artworkUri: String?,
+    )
+
     @Query("UPDATE songs SET durationMs = :durationMs WHERE id = :songId")
     suspend fun updateSongDuration(
         songId: Long,
@@ -495,6 +501,9 @@ interface MusicDao {
     @Query("SELECT * FROM artists ORDER BY name COLLATE NOCASE ASC")
     suspend fun getAllArtists(): List<ArtistEntity>
 
+    @Query("SELECT * FROM artists WHERE normalizedName IN (:normalizedNames)")
+    suspend fun getArtistsByNormalizedNames(normalizedNames: List<String>): List<ArtistEntity>
+
     @Query("SELECT photoUri FROM artists WHERE normalizedName = :normalizedName LIMIT 1")
     suspend fun getArtistPhotoUri(normalizedName: String): String?
 
@@ -530,6 +539,9 @@ interface MusicDao {
 
     @Query("SELECT * FROM genres ORDER BY name COLLATE NOCASE ASC")
     suspend fun getAllGenres(): List<GenreEntity>
+
+    @Query("SELECT * FROM genres WHERE normalizedName IN (:normalizedNames)")
+    suspend fun getGenresByNormalizedNames(normalizedNames: List<String>): List<GenreEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSongArtistCrossRefs(refs: List<SongArtistCrossRef>)

@@ -8,14 +8,23 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
+private const val NOTIFY_MIN_INTERVAL_MS = 350L
+
 internal fun CoroutineScope.collectIdentifyNotifications(
     progress: StateFlow<LibraryJobProgress?>,
     helper: IdentifyNotificationHelper,
     publish: (Notification) -> Unit,
 ): Job =
     launch {
+        var lastPublishedAtMs = 0L
         progress.collect { current ->
-            helper.build(current, ongoing = true)?.let(publish)
+            val notification = helper.build(current, ongoing = true) ?: return@collect
+            val nowMs = System.nanoTime() / 1_000_000L
+            val isTerminal = current != null && current.total > 0 && current.done >= current.total
+            if (isTerminal || lastPublishedAtMs == 0L || (nowMs - lastPublishedAtMs) >= NOTIFY_MIN_INTERVAL_MS) {
+                lastPublishedAtMs = nowMs
+                publish(notification)
+            }
         }
     }
 

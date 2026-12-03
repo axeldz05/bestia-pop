@@ -40,6 +40,8 @@ import com.bestiapop.android.domain.util.studioAlbumKeysByArtist
 import com.bestiapop.android.domain.util.toIdentifyCandidate
 import com.bestiapop.android.domain.util.toKnownAlbumTrack
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
@@ -209,20 +211,21 @@ internal class SongIdentifyOperator(
             if (!isRefineSearch && confidence != IdentifyConfidence.HIGH) {
                 val searchTexts = identifySearchTexts(defaultSearch, baseName)
                 val extraQueries =
-                    searchTexts.filter { variant ->
-                        variant.isNotBlank() && !variant.equals(defaultSearch, ignoreCase = true)
-                    }
-                if (extraQueries.isNotEmpty()) {
-                    tracks =
-                        mergeIdentifyCatalogTracks(
-                            tracks,
-                            extraQueries.flatMap { metadataSource.searchOnlineCatalog(it) },
-                        )
+                    searchTexts
+                        .filter { variant ->
+                            variant.isNotBlank() && !variant.equals(defaultSearch, ignoreCase = true)
+                        }.distinctBy { it.lowercase() }
+                for (variant in extraQueries) {
+                    currentCoroutineContext().ensureActive()
+                    val hits = metadataSource.searchOnlineCatalog(variant)
+                    if (hits.isEmpty()) continue
+                    tracks = mergeIdentifyCatalogTracks(tracks, hits)
                     ranked = IdentifyRanking.rank(rankingQuery, tracks, limit = rankLimit)
                     if (existingCandidates.isNotEmpty()) {
                         ranked = IdentifyRanking.appendCandidates(existingCandidates, ranked)
                     }
                     confidence = IdentifyRanking.confidence(ranked, rankingQuery)
+                    if (confidence == IdentifyConfidence.HIGH) break
                 }
                 if (confidence != IdentifyConfidence.HIGH) {
                     val fallbackQuery = searchTexts.firstOrNull().orEmpty().ifBlank { defaultSearch }
@@ -231,23 +234,22 @@ internal class SongIdentifyOperator(
                         listOfNotNull(
                             fallbackQuery.takeIf { it.isNotBlank() },
                             extraFallback,
-                        ).distinct()
-                    if (fallbackQueries.isNotEmpty()) {
-                        tracks =
-                            mergeIdentifyCatalogTracks(
-                                tracks,
-                                fallbackQueries.flatMap { query ->
-                                    metadataSource.searchIdentifyFallbacks(
-                                        query = query,
-                                        durationMs = working.durationMs,
-                                    )
-                                },
+                        ).distinctBy { it.lowercase() }
+                    for (query in fallbackQueries) {
+                        currentCoroutineContext().ensureActive()
+                        val hits =
+                            metadataSource.searchIdentifyFallbacks(
+                                query = query,
+                                durationMs = working.durationMs,
                             )
+                        if (hits.isEmpty()) continue
+                        tracks = mergeIdentifyCatalogTracks(tracks, hits)
                         ranked = IdentifyRanking.rank(rankingQuery, tracks, limit = rankLimit)
                         if (existingCandidates.isNotEmpty()) {
                             ranked = IdentifyRanking.appendCandidates(existingCandidates, ranked)
                         }
                         confidence = IdentifyRanking.confidence(ranked, rankingQuery)
+                        if (confidence == IdentifyConfidence.HIGH) break
                     }
                 }
             }
@@ -312,7 +314,12 @@ internal class SongIdentifyOperator(
             if (requests.isEmpty()) return@withContext emptySet()
             val library = identityCache.getSongs()
             val byId = library.associateBy { it.id }
-            val studio = studioAlbumKeysByArtist(library, IdentifyRanking::isGenericAlbum)
+            val studio =
+                if (requests.any { it.fields.album }) {
+                    studioAlbumKeysByArtist(library, IdentifyRanking::isGenericAlbum)
+                } else {
+                    emptyMap()
+                }
             val bucketArtistsByAlbum = HashMap<String, List<String>>()
             val resolved =
                 requests.mapNotNull { request ->

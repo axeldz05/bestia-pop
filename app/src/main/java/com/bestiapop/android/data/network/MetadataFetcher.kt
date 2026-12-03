@@ -57,6 +57,7 @@ object MetadataFetcher {
     private val AUDIO_EXTENSIONS_REGEX = Regex("\\.(mp3|flac|m4a|wav|ogg|aac)$", RegexOption.IGNORE_CASE)
     private val NON_ALPHANUMERIC_REGEX = Regex("[^\\p{L}\\p{Nd}]+")
     private val PLAYLIST_NEXT_INDEX_REGEX = Regex("[?&]index=(\\d+)")
+    private const val EMPTY_SEARCH_CACHE_TTL_MS = 60_000L
 
     private val defaultClient =
         HttpClients.api
@@ -154,7 +155,7 @@ object MetadataFetcher {
                         .header("User-Agent", userAgent)
                         .build()
                 val (statusCode, bodyString, retryAfterSec) =
-                    client.newCall(request).execute().use { response ->
+                    client.newCall(request).useCancellable { response ->
                         val retrySec = response.header("Retry-After")?.toLongOrNull()
                         Triple(response.code, if (response.isSuccessful) response.body?.string() else null, retrySec)
                     }
@@ -384,6 +385,7 @@ object MetadataFetcher {
 
     private val deezerArtistCache = boundedLruMap<String, CachedArtistHit>(500)
     private val onlineCatalogCache = boundedLruMap<String, List<OnlineCatalogTrack>>(500)
+    private val emptyCatalogCache = boundedLruMap<String, Long>(250)
     private val albumSearchCache = boundedLruMap<String, List<CatalogAlbum>>(200)
     private val artistSearchCache = boundedLruMap<String, List<Artist>>(200)
     private val playlistSearchCache = boundedLruMap<String, List<CatalogPlaylist>>(200)
@@ -437,6 +439,7 @@ object MetadataFetcher {
     fun clearCaches() {
         deezerArtistCache.clear()
         onlineCatalogCache.clear()
+        emptyCatalogCache.clear()
         albumSearchCache.clear()
         artistSearchCache.clear()
         playlistSearchCache.clear()
@@ -624,6 +627,7 @@ object MetadataFetcher {
                     )
                 return@withContext parseCatalogGenres(json?.optJSONArray("data"))
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 e.printStackTrace()
                 emptyList()
             }
@@ -647,6 +651,7 @@ object MetadataFetcher {
                 val data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
                 parseDeezerAlbums(data)
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 e.printStackTrace()
                 emptyList()
             }
@@ -679,6 +684,7 @@ object MetadataFetcher {
                     getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data"),
                 )
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 e.printStackTrace()
                 emptyList()
             }
@@ -719,6 +725,12 @@ object MetadataFetcher {
             val pageIndex = index.coerceAtLeast(0)
             val cacheKey = "${cleanQ.lowercase()}|$pageLimit|$pageIndex"
             onlineCatalogCache[cacheKey]?.let { return@withContext it }
+            emptyCatalogCache[cacheKey]?.let { cachedAt ->
+                if (System.currentTimeMillis() - cachedAt < EMPTY_SEARCH_CACHE_TTL_MS) {
+                    return@withContext emptyList()
+                }
+                emptyCatalogCache.remove(cacheKey)
+            }
 
             // 1. Deezer Song Search API
             val deezerUrl =
@@ -726,26 +738,25 @@ object MetadataFetcher {
                     endpoints.deezerBaseUrl,
                     "search?q=${encodeQuery(cleanQ)}&limit=$pageLimit&index=$pageIndex",
                 )
-            val deezerTracks =
-                parseDeezerSearchTracks(
-                    getJson(deezerUrl, userAgent = "Mozilla/5.0")?.optJSONArray("data"),
-                )
+            val deezerJson = getJson(deezerUrl, userAgent = "Mozilla/5.0")
+            val deezerTracks = parseDeezerSearchTracks(deezerJson?.optJSONArray("data"))
             if (deezerTracks.isNotEmpty()) {
                 onlineCatalogCache[cacheKey] = deezerTracks
                 return@withContext deezerTracks
             }
 
             // 2. Fallback to iTunes Song Search API (no offset; skip on subsequent pages)
-            if (pageIndex > 0) return@withContext emptyList()
+            if (pageIndex > 0) {
+                if (deezerJson != null) emptyCatalogCache[cacheKey] = System.currentTimeMillis()
+                return@withContext emptyList()
+            }
             val itunesUrl =
                 endpoint(
                     endpoints.itunesBaseUrl,
                     "search?term=${encodeQuery(cleanQ)}&entity=song&limit=$pageLimit",
                 )
-            val itunesTracks =
-                parseItunesSongResults(
-                    getJson(itunesUrl, userAgent = "Mozilla/5.0")?.optJSONArray("results"),
-                )
+            val itunesJson = getJson(itunesUrl, userAgent = "Mozilla/5.0")
+            val itunesTracks = parseItunesSongResults(itunesJson?.optJSONArray("results"))
             if (itunesTracks.isNotEmpty()) {
                 onlineCatalogCache[cacheKey] = itunesTracks
                 return@withContext itunesTracks
@@ -755,6 +766,8 @@ object MetadataFetcher {
             val ytTracks = YouTubeExtractor.searchYouTube(cleanQ)
             if (ytTracks.isNotEmpty()) {
                 onlineCatalogCache[cacheKey] = ytTracks
+            } else if (deezerJson != null && itunesJson != null) {
+                emptyCatalogCache[cacheKey] = System.currentTimeMillis()
             }
             return@withContext ytTracks
         }
@@ -772,7 +785,7 @@ object MetadataFetcher {
             val cleanQ = query.trim()
             if (cleanQ.isEmpty()) return@withContext emptyList()
             val pageLimit = limit.coerceIn(1, 100)
-            val itunesTracks =
+            val fetchItunes: suspend () -> List<OnlineCatalogTrack> = {
                 buildList {
                     addAll(this@MetadataFetcher.searchItunesSongs(cleanQ, pageLimit, country = null))
                     if (IdentifyQueryVariants.hasHangul(cleanQ)) {
@@ -780,15 +793,12 @@ object MetadataFetcher {
                     } else {
                         addAll(this@MetadataFetcher.searchItunesSongs(cleanQ, pageLimit, country = "JP"))
                     }
-                    addAll(
-                        if (IdentifyQueryVariants.hasHan(cleanQ)) {
-                            this@MetadataFetcher.searchItunesSongs(cleanQ, pageLimit, country = "TW")
-                        } else {
-                            emptyList()
-                        },
-                    )
+                    if (IdentifyQueryVariants.hasHan(cleanQ)) {
+                        addAll(this@MetadataFetcher.searchItunesSongs(cleanQ, pageLimit, country = "TW"))
+                    }
                 }
-            val mbTracks =
+            }
+            val fetchMb: suspend () -> List<OnlineCatalogTrack> = {
                 try {
                     MusicBrainzClient.searchRecordings(
                         query = cleanQ,
@@ -796,14 +806,24 @@ object MetadataFetcher {
                         limit = pageLimit,
                     )
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     e.printStackTrace()
                     emptyList()
                 }
-            val youtubeTracks = YouTubeExtractor.searchYouTube(cleanQ)
-            return@withContext buildList {
-                addAll(itunesTracks)
-                addAll(mbTracks)
-                addAll(youtubeTracks)
+            }
+            if (endpoints.itunesBaseUrl.startsWith("https://")) {
+                coroutineScope {
+                    val itunesDeferred = async { fetchItunes() }
+                    val mbDeferred = async { fetchMb() }
+                    val ytDeferred = async { YouTubeExtractor.searchYouTube(cleanQ) }
+                    itunesDeferred.await() + mbDeferred.await() + ytDeferred.await()
+                }
+            } else {
+                buildList {
+                    addAll(fetchItunes())
+                    addAll(fetchMb())
+                    addAll(YouTubeExtractor.searchYouTube(cleanQ))
+                }
             }
         }
 
@@ -1023,7 +1043,7 @@ object MetadataFetcher {
                                 .header("User-Agent", "BestiaPop/1.0")
                                 .build()
 
-                        client.newCall(request).execute().use { response ->
+                        client.newCall(request).useCancellable { response ->
                             if (response.isSuccessful) {
                                 val body = response.body?.string() ?: ""
                                 val json = JSONObject(body)
@@ -1078,7 +1098,7 @@ object MetadataFetcher {
                             .header("User-Agent", "BestiaPop/1.0")
                             .build()
 
-                    client.newCall(searchReq).execute().use { response ->
+                    client.newCall(searchReq).useCancellable { response ->
                         if (response.isSuccessful) {
                             val body = response.body?.string() ?: ""
                             val array = JSONArray(body)
@@ -1166,6 +1186,7 @@ object MetadataFetcher {
                 val data = getJson(url, userAgent = "Mozilla/5.0")?.optJSONArray("data")
                 list.addAll(parseDeezerAlbums(data))
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 e.printStackTrace()
             }
 
@@ -1225,6 +1246,7 @@ object MetadataFetcher {
                     }
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 e.printStackTrace()
             }
             val result =
@@ -1532,6 +1554,7 @@ object MetadataFetcher {
                     }
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 e.printStackTrace()
             }
             if (list.isNotEmpty()) {

@@ -9,11 +9,13 @@ import com.bestiapop.android.domain.repository.IMusicRepository
 import com.bestiapop.android.service.ProcessIdentifyRuntime
 import com.bestiapop.android.testutil.FakeMusicRepository
 import com.bestiapop.android.testutil.MediumTest
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -41,6 +43,7 @@ class IdentifyReviewCoordinatorTest {
 
     private val repository: IMusicRepository = FakeMusicRepository()
     private lateinit var processIdentifyRuntime: ProcessIdentifyRuntime
+    private lateinit var testDatabase: com.bestiapop.android.data.db.AppDatabase
     private lateinit var identifyReviewStore: IdentifyReviewStore
     private val rawSongs = MutableStateFlow<List<Song>>(emptyList())
     private val toastMessages = mutableListOf<String>()
@@ -48,7 +51,14 @@ class IdentifyReviewCoordinatorTest {
     @Before
     fun setUp() {
         Dispatchers.setMain(dispatcher)
-        identifyReviewStore = IdentifyReviewStore(app)
+        testDatabase =
+            androidx.room.Room
+                .inMemoryDatabaseBuilder(app, com.bestiapop.android.data.db.AppDatabase::class.java)
+                .allowMainThreadQueries()
+                .setQueryExecutor { it.run() }
+                .setTransactionExecutor { it.run() }
+                .build()
+        identifyReviewStore = IdentifyReviewStore(testDatabase)
         processIdentifyRuntime =
             ProcessIdentifyRuntime(
                 scope = CoroutineScope(dispatcher),
@@ -79,6 +89,7 @@ class IdentifyReviewCoordinatorTest {
 
     @After
     fun tearDown() {
+        testDatabase.close()
         Dispatchers.resetMain()
     }
 
@@ -94,6 +105,7 @@ class IdentifyReviewCoordinatorTest {
             toast = { toastMessages += it },
             uiAttached = { true },
             ioDispatcher = dispatcher,
+            defaultDispatcher = dispatcher,
         )
 
     @Test
@@ -199,5 +211,171 @@ class IdentifyReviewCoordinatorTest {
 
             coordinator.selectAlbumCandidate(groupKey, 2)
             assertEquals(2, coordinator.identifyReview.value.albumGroupSelectedIndices[groupKey])
+        }
+
+    @Test
+    fun searchIdentifyCandidates_canBeCancelled_andSkipWorksImmediately() =
+        runTest(dispatcher) {
+            val gate = CompletableDeferred<Unit>()
+            val started = CompletableDeferred<Unit>()
+            val fakeRepo =
+                object : FakeMusicRepository() {
+                    override suspend fun proposeSongIdentity(
+                        song: Song,
+                        customQuery: String?,
+                        force: Boolean,
+                        listenBrainzToken: String?,
+                        filters: com.bestiapop.android.data.model.IdentifySearchFilters,
+                        catalogIndex: Int,
+                        existingCandidates: List<com.bestiapop.android.data.model.IdentifyCandidate>,
+                    ): com.bestiapop.android.data.model.IdentifyProposal {
+                        started.complete(Unit)
+                        gate.await()
+                        return com.bestiapop.android.data.model.IdentifyProposal(
+                            songId = song.id,
+                            queryArtist = song.artist,
+                            queryTitle = customQuery ?: song.title,
+                        )
+                    }
+                }
+            val coordinator = createCoordinator(customRepo = fakeRepo)
+            val s1 =
+                Song(
+                    id = 1L,
+                    uriString = "file://1.mp3",
+                    title = "Track 1",
+                    artist = "Unknown Artist",
+                    album = "Unknown Album",
+                )
+            val s2 =
+                Song(
+                    id = 2L,
+                    uriString = "file://2.mp3",
+                    title = "Track 2",
+                    artist = "Unknown Artist",
+                    album = "Unknown Album",
+                )
+            val items =
+                listOf(
+                    com.bestiapop.android.ui.state.IdentifyReviewItem(
+                        s1,
+                        com.bestiapop.android.data.model.IdentifyProposal(
+                            songId = 1L,
+                            queryArtist = "Unknown Artist",
+                            queryTitle = "Track 1",
+                        ),
+                    ),
+                    com.bestiapop.android.ui.state.IdentifyReviewItem(
+                        s2,
+                        com.bestiapop.android.data.model.IdentifyProposal(
+                            songId = 2L,
+                            queryArtist = "Unknown Artist",
+                            queryTitle = "Track 2",
+                        ),
+                    ),
+                )
+            coordinator.presentIdentifyQueue(items, showReview = true)
+            coordinator.setIdentifySearchDraft("Slow Query")
+
+            coordinator.searchIdentifyCandidates()
+            dispatcher.scheduler.runCurrent()
+            assertTrue(started.isCompleted)
+            assertTrue(coordinator.identifyReview.value.isSearching)
+
+            coordinator.cancelIdentifySearch()
+            assertFalse(coordinator.identifyReview.value.isSearching)
+
+            coordinator.searchIdentifyCandidates()
+            dispatcher.scheduler.runCurrent()
+            assertTrue(coordinator.identifyReview.value.isSearching)
+
+            coordinator.skipIdentifyReviewItem()
+            assertFalse(coordinator.identifyReview.value.isSearching)
+            assertEquals(
+                2L,
+                coordinator.identifyReview.value.current
+                    ?.song
+                    ?.id,
+            )
+            gate.complete(Unit)
+            advanceUntilIdle()
+        }
+
+    @Test
+    fun applyIdentifyAlbumGroup_passesArtistHintToSetAlbumArtwork() =
+        runTest(dispatcher) {
+            var capturedHint: String? = null
+            var capturedAlbum: String? = null
+            val fakeRepo =
+                object : FakeMusicRepository() {
+                    override suspend fun setAlbumArtwork(
+                        albumKey: String,
+                        artworkUri: String?,
+                        artistHint: String?,
+                    ) {
+                        capturedAlbum = albumKey
+                        capturedHint = artistHint
+                    }
+                }
+            val coordinator = createCoordinator(customRepo = fakeRepo)
+            val cand =
+                com.bestiapop.android.data.model.IdentifyCandidate(
+                    track =
+                        com.bestiapop.android.data.model.OnlineCatalogTrack(
+                            id = "c1",
+                            title = "Time",
+                            artist = "Pink Floyd",
+                            album = "Greatest Hits",
+                            artworkUri = "https://img.example/pf.jpg",
+                            provider = "Deezer",
+                        ),
+                    score = 0.78f,
+                )
+            val s1 =
+                Song(
+                    id = 10L,
+                    uriString = "file://10.mp3",
+                    title = "Time",
+                    artist = "Pink Floyd",
+                    album = "Greatest Hits",
+                    year = 1973,
+                    trackNumber = 4,
+                )
+            val s2 =
+                Song(
+                    id = 11L,
+                    uriString = "file://11.mp3",
+                    title = "Money",
+                    artist = "Pink Floyd",
+                    album = "Greatest Hits",
+                    year = 1973,
+                    trackNumber = 6,
+                )
+            val items =
+                listOf(s1, s2).map { song ->
+                    com.bestiapop.android.ui.state.IdentifyReviewItem(
+                        song,
+                        com.bestiapop.android.data.model.IdentifyProposal(
+                            songId = song.id,
+                            queryArtist = "Pink Floyd",
+                            queryTitle = song.title,
+                            candidates = listOf(cand),
+                            confidence = com.bestiapop.android.data.model.IdentifyConfidence.MEDIUM,
+                            suggested = cand,
+                        ),
+                    )
+                }
+            coordinator.presentIdentifyQueue(items, showReview = true)
+            val groupKey =
+                coordinator.identifyReview.value.albumGroups
+                    .single()
+                    .key
+
+            coordinator.applyIdentifyAlbumGroup(groupKey)
+            advanceUntilIdle()
+
+            assertEquals("Greatest Hits", capturedAlbum)
+            assertEquals("Pink Floyd", capturedHint)
+            assertFalse(coordinator.identifyReview.value.isApplying)
         }
 }

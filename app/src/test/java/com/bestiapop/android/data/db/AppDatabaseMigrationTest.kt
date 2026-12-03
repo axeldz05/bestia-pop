@@ -369,6 +369,38 @@ class AppDatabaseMigrationTest {
         }
 
     @Test
+    fun migration18To19_createsIdentifyReviewTables() =
+        runTest {
+            createLegacyDatabase(version = 18, schema = ::createVersion18Schema) { _ -> }
+
+            val database = AppDatabase.getDatabase(context)
+            val reviewDao = database.identifyReviewDao()
+
+            assertEquals(emptyList<IdentifyReviewItemEntity>(), reviewDao.getItems())
+            assertEquals(null, reviewDao.getMeta())
+
+            reviewDao.upsertItems(
+                listOf(
+                    IdentifyReviewItemEntity(
+                        songId = 7L,
+                        position = 0,
+                        queryArtist = "Muse",
+                        queryTitle = "Hysteria",
+                        sourceHints = null,
+                        confidence = "MEDIUM",
+                        usedListenBrainz = false,
+                        fillGapsOnly = false,
+                        candidatesJson = "[]",
+                    ),
+                ),
+            )
+            reviewDao.upsertMeta(IdentifyReviewMetaEntity(id = 0, phase = "Overview"))
+
+            assertEquals(listOf(7L), reviewDao.getPendingSongIds())
+            assertEquals("Overview", reviewDao.getMeta()?.phase)
+        }
+
+    @Test
     fun migration1To13_runsWholeChainAndKeepsLegacyLibraryDataUsable() =
         runTest {
             createLegacyDatabase(version = 1, schema = ::createVersion1Schema) { db ->
@@ -738,6 +770,36 @@ class AppDatabaseMigrationTest {
             )
             """.trimIndent(),
         )
+    }
+
+    private fun createVersion18Schema(db: SupportSQLiteDatabase) {
+        createVersion17Schema(db)
+        db.execSQL("DROP TABLE IF EXISTS `songs`")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `songs` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `uriString` TEXT NOT NULL,
+                `title` TEXT NOT NULL COLLATE NOCASE,
+                `artist` TEXT NOT NULL COLLATE NOCASE,
+                `album` TEXT NOT NULL COLLATE NOCASE,
+                `genre` TEXT NOT NULL,
+                `durationMs` INTEGER NOT NULL,
+                `year` INTEGER NOT NULL,
+                `trackNumber` INTEGER NOT NULL,
+                `artworkUri` TEXT,
+                `lyrics` TEXT,
+                `folderPath` TEXT NOT NULL,
+                `dateAdded` INTEGER NOT NULL,
+                `lastPlayedAt` INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_songs_uriString` ON `songs` (`uriString`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_title` ON `songs` (`title`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_album` ON `songs` (`album`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_artist_album` ON `songs` (`artist`, `album`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_songs_dateAdded` ON `songs` (`dateAdded`)")
     }
 
     private fun createSongsTableWithoutLastPlayed(db: SupportSQLiteDatabase) {

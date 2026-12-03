@@ -187,6 +187,48 @@ class IdentifyReviewStoreIntegrationTest {
             }
         }
 
+    @Test
+    fun roomBackedStore_persistsMergesAndDeletesPerRow() =
+        runTest {
+            val db =
+                androidx.room.Room
+                    .inMemoryDatabaseBuilder(
+                        ApplicationProvider.getApplicationContext(),
+                        com.bestiapop.android.data.db.AppDatabase::class.java,
+                    ).allowMainThreadQueries()
+                    .build()
+            try {
+                val store = IdentifyReviewStore(db)
+                store.appendProposals(listOf(proposal(songId = 10L), proposal(songId = 20L)))
+                assertEquals(setOf(10L, 20L), store.pendingSongIds())
+                assertEquals(
+                    listOf(10L, 20L),
+                    store.queueFlow
+                        .first()
+                        .proposals
+                        .map { it.songId },
+                )
+
+                store.mergeUiRemaining(
+                    remaining = listOf(proposal(songId = 20L)),
+                    knownSongIds = setOf(10L, 20L),
+                    droppedIds = setOf(10L),
+                    phase = IdentifyReviewPhase.Item.name,
+                    applyFields = com.bestiapop.android.data.model.IdentifyApplyFields.ALL,
+                )
+                assertEquals(setOf(20L), store.pendingSongIds())
+
+                store.appendProposals(listOf(proposal(songId = 30L)))
+                assertEquals(listOf(20L, 30L), store.load().proposals.map { it.songId })
+
+                store.removeSongIds(setOf(20L, 30L))
+                assertEquals(emptySet<Long>(), store.pendingSongIds())
+                assertEquals(0, store.load().proposals.size)
+            } finally {
+                db.close()
+            }
+        }
+
     private fun proposal(songId: Long): IdentifyProposal {
         val candidate =
             IdentifyCandidate(

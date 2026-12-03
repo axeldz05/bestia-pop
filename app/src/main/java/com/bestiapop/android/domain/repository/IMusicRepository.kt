@@ -243,6 +243,16 @@ interface IMusicRepository {
     )
 
     /**
+     * Artist-scoped overload for cover-only updates so homonymous albums by different
+     * artists do not overwrite each other's track artwork.
+     */
+    suspend fun setAlbumArtwork(
+        albumKey: String,
+        artworkUri: String?,
+        artistHint: String?,
+    ) = setAlbumArtwork(albumKey, artworkUri)
+
+    /**
      * Search online albums (Deezer / iTunes) by query.
      */
     suspend fun searchAlbums(query: String): List<CatalogAlbum> = emptyList()

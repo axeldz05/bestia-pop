@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -22,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -75,6 +77,7 @@ fun IdentifyReviewOverview(
         remember(
             state.items,
             state.currentIndex,
+            state.applyFields,
             state.albumGroupCandidates,
             state.albumGroupSelectedIndices,
         ) { state.albumGroups }
@@ -99,6 +102,7 @@ fun IdentifyReviewOverview(
                     titles = titles,
                     canApply = state.applyFields.hasAny && !state.isApplying,
                     applying = state.isApplying,
+                    searching = group.key in state.searchingAlbumGroupKeys,
                     actions =
                         IdentifyAlbumGroupActions(
                             onApplyAll = { actions.onApplyGroup(group.key) },
@@ -152,6 +156,7 @@ fun IdentifyAlbumGroupCard(
     applying: Boolean,
     actions: IdentifyAlbumGroupActions,
     modifier: Modifier = Modifier,
+    searching: Boolean = false,
 ) {
     var expandedTitles by remember(group.key) { mutableStateOf(false) }
     var expandedSearch by remember(group.key) { mutableStateOf(false) }
@@ -317,9 +322,17 @@ fun IdentifyAlbumGroupCard(
                 )
                 IconButton(
                     onClick = { actions.onSearchCandidates(searchQuery) },
+                    enabled = !searching,
                     modifier = Modifier.align(Alignment.CenterVertically),
                 ) {
-                    Icon(Icons.Default.Search, contentDescription = "Buscar candidatos")
+                    if (searching) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(Icons.Default.Search, contentDescription = "Buscar candidatos")
+                    }
                 }
             }
         }

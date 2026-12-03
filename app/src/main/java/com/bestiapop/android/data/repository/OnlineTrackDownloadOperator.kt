@@ -22,6 +22,7 @@ import com.bestiapop.android.data.network.GoogleVideoRange
 import com.bestiapop.android.data.network.PlaylistUrlParser
 import com.bestiapop.android.data.network.YouTubeExtractor
 import com.bestiapop.android.data.network.YouTubeStreamResult
+import com.bestiapop.android.data.network.useCancellable
 import com.bestiapop.android.data.stream.BestiaPopMediaCache
 import com.bestiapop.android.data.stream.StreamResolver
 import com.bestiapop.android.data.util.AudioPersistRef

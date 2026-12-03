@@ -2823,6 +2823,8 @@ class MusicPlayerViewModel(
 
     fun cancelIdentify() = identifyCoordinator.cancelIdentify()
 
+    fun cancelIdentifySearch() = identifyCoordinator.cancelIdentifySearch()
+
     fun showIdentifyReview() = identifyCoordinator.showIdentifyReview()
 
     fun startIdentifyItemReview(groupKey: String? = null) = identifyCoordinator.startIdentifyItemReview(groupKey)

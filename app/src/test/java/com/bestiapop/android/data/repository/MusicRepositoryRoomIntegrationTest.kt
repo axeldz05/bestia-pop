@@ -1315,6 +1315,27 @@ class MusicRepositoryRoomIntegrationTest {
             repo.removePlaylistPendingTrack(playlistId, "Cafe Tacvba", "Cancion Unica")
             assertTrue(repo.getPlaylistPendingTracks(playlistId).isEmpty())
         }
+
+    @Test
+    fun setAlbumArtwork_withArtistHint_onlyUpdatesMatchingArtistAlbum() =
+        runTest {
+            val repo = repository()
+            val idA =
+                database.musicDao.insertSong(
+                    song("gh_a.mp3", "Song A", artist = "Queen", album = "Greatest Hits"),
+                )
+            val idB =
+                database.musicDao.insertSong(
+                    song("gh_b.mp3", "Song B", artist = "Foo Fighters", album = "Greatest Hits"),
+                )
+
+            repo.setAlbumArtwork("Greatest Hits", "file:///queen.jpg", artistHint = "Queen")
+
+            val songA = checkNotNull(database.musicDao.getSongById(idA))
+            val songB = checkNotNull(database.musicDao.getSongById(idB))
+            assertEquals("file:///queen.jpg", songA.artworkUri)
+            assertEquals(null, songB.artworkUri)
+        }
 }
 
 internal class EphemeralCoverContentProvider : ContentProvider() {

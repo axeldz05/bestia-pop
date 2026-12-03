@@ -13,9 +13,13 @@ import com.bestiapop.android.data.model.firstArtworkUri
 import com.bestiapop.android.data.model.isRemote
 import com.bestiapop.android.data.network.HttpClients
 import com.bestiapop.android.domain.util.IdentifyRanking
+import com.bestiapop.android.domain.util.artistsCompatible
 import com.bestiapop.android.domain.util.libraryAlbumKeysInBucket
 import com.bestiapop.android.domain.util.normalizeAlbumName
+import com.bestiapop.android.domain.util.songsMatchingAlbumBucket
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
@@ -47,14 +51,16 @@ internal class AlbumMetadataOperator(
     suspend fun setAlbumArtwork(
         albumKey: String,
         artworkUri: String?,
+        artistHint: String? = null,
     ) = withContext(Dispatchers.IO) {
         val existing = musicDao.getAlbumOverride(albumKey)
         val override =
             existing?.copy(artworkUri = artworkUri)
                 ?: AlbumOverride(albumKey = albumKey, displayName = albumKey, artworkUri = artworkUri)
         val savedArt = persistAlbumOverride(override)
-        setArtworkOnAlbumBucket(albumKey, savedArt)
-        fileTagSyncOperator.maybeWriteTagsForAlbum(albumKey)
+        currentCoroutineContext().ensureActive()
+        setArtworkOnAlbumBucket(albumKey, savedArt, artistHint = artistHint)
+        fileTagSyncOperator.enqueueAutoTagWriteForAlbum(albumKey, artistHint)
     }
 
     suspend fun persistAlbumOverride(override: AlbumOverride): String? {
@@ -67,15 +73,32 @@ internal class AlbumMetadataOperator(
         albumKey: String,
         artworkUri: String?,
         identitySongs: List<Song>? = null,
+        artistHint: String? = null,
     ) {
-        val library = identitySongs ?: musicDao.getIdentitySongs()
+        val library = identitySongs ?: identityCache.getSongs()
+        val hint = artistHint?.trim().orEmpty()
+        val useArtistFilter = hint.isNotEmpty() && !IdentifyRanking.isPlaceholderArtist(hint)
+        val bucketSongs = songsMatchingAlbumBucket(library, albumKey, IdentifyRanking::isGenericAlbum)
+        if (useArtistFilter) {
+            val matchingSongs = bucketSongs.filter { artistsCompatible(it.artist, hint) }
+            if (matchingSongs.isNotEmpty()) {
+                val ids = matchingSongs.map { it.id }
+                for (chunk in ids.chunked(IDENTITY_SONG_ID_CHUNK)) {
+                    musicDao.setArtworkForSongIds(chunk, artworkUri)
+                }
+                identityCache.remember(matchingSongs.map { it.copy(artworkUri = artworkUri) })
+                return
+            }
+        }
         val keys =
-            libraryAlbumKeysInBucket(
-                library,
-                albumKey,
-                IdentifyRanking::isGenericAlbum,
-            ).ifEmpty { listOf(albumKey) }
+            bucketSongs
+                .map { it.album }
+                .distinct()
+                .ifEmpty { listOf(albumKey) }
         keys.forEach { musicDao.setAlbumArtwork(it, artworkUri) }
+        if (bucketSongs.isNotEmpty()) {
+            identityCache.remember(bucketSongs.map { it.copy(artworkUri = artworkUri) })
+        }
     }
 
     suspend fun updateAlbumMetadataPropagateToSongs(override: AlbumOverride) =

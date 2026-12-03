@@ -1402,7 +1402,7 @@ object YouTubeExtractor {
                         .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
                         .build()
 
-                client.newCall(request).execute().use { resp ->
+                client.newCall(request).useCancellable { resp ->
                     if (resp.isSuccessful) {
                         val body = resp.body
                         if (body != null) {
@@ -1418,6 +1418,8 @@ object YouTubeExtractor {
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -1437,7 +1439,7 @@ object YouTubeExtractor {
                             ).header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
                             .build()
 
-                    client.newCall(request).execute().use { resp ->
+                    client.newCall(request).useCancellable { resp ->
                         if (resp.isSuccessful) {
                             val html = resp.body?.string() ?: ""
                             val m = YT_INITIAL_DATA_PATTERN.matcher(html)
@@ -1458,6 +1460,8 @@ object YouTubeExtractor {
                             }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     e.printStackTrace()
                 }

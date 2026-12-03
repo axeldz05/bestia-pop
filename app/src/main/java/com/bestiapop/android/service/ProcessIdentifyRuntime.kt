@@ -35,6 +35,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -48,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
 
 data class IdentifyBatchSummary(
@@ -109,6 +111,7 @@ internal class ProcessIdentifyRuntime(
         val loadScopedAlbumTracks: suspend (artist: String, album: String) -> KnownAlbumTracks? =
             { _, _ -> null },
         val setAlbumArtwork: (suspend (albumKey: String, artworkUri: String?) -> Unit)? = null,
+        val setAlbumArtworkWithArtist: (suspend (albumKey: String, artworkUri: String?, artistHint: String?) -> Unit)? = null,
         val searchAlbums: (suspend (query: String) -> List<CatalogAlbum>)? = null,
         val isPlaybackActive: () -> Boolean = { false },
         val isResolvingStream: () -> Boolean = { false },
@@ -135,6 +138,7 @@ internal class ProcessIdentifyRuntime(
     private val songIdentityCache = java.util.concurrent.ConcurrentHashMap<Long, Song>()
 
     private val activeWorkerJobs = java.util.concurrent.CopyOnWriteArrayList<Job>()
+    private val workGeneration = AtomicLong(0L)
 
     @Volatile
     private var userCancelled = false
@@ -146,12 +150,17 @@ internal class ProcessIdentifyRuntime(
         fields: IdentifyApplyFields = IdentifyApplyFields.ALL,
         fillGapsOnly: Boolean = false,
     ): Job {
+        val gen = workGeneration.incrementAndGet()
         userCancelled = false
         val job =
             scope.launch(ioDispatcher) {
                 val started = enqueue(songs, force, showReview, fields, fillGapsOnly)
                 if (started) {
-                    runMutex.withLock { processUntilEmpty() }
+                    runMutex.withLock {
+                        if (workGeneration.get() == gen && !userCancelled) {
+                            processUntilEmpty()
+                        }
+                    }
                 }
             }
         activeWorkerJobs.add(job)
@@ -160,13 +169,21 @@ internal class ProcessIdentifyRuntime(
     }
 
     fun resumeInterrupted(): Job {
-        userCancelled = false
+        val gen = workGeneration.get()
         val job =
             scope.launch(ioDispatcher) {
                 ensureHydrated()
-                val remaining = workMutex.withLock { snapshot?.remainingSongIds.orEmpty() }
-                if (remaining.isEmpty()) return@launch
-                runMutex.withLock { processUntilEmpty() }
+                val shouldRun =
+                    workMutex.withLock {
+                        if (userCancelled || workGeneration.get() != gen) return@withLock false
+                        snapshot?.hasRemaining == true
+                    }
+                if (!shouldRun) return@launch
+                runMutex.withLock {
+                    if (!userCancelled && workGeneration.get() == gen) {
+                        processUntilEmpty()
+                    }
+                }
             }
         activeWorkerJobs.add(job)
         job.invokeOnCompletion { activeWorkerJobs.remove(job) }
@@ -198,21 +215,31 @@ internal class ProcessIdentifyRuntime(
     }
 
     fun cancelUser() {
+        val cancelGen = workGeneration.incrementAndGet()
         userCancelled = true
         val jobsToCancel = ArrayList(activeWorkerJobs)
         activeWorkerJobs.clear()
         jobsToCancel.forEach { it.cancel() }
-        scope.launch(ioDispatcher) {
-            flushReviewBuffer()
-            workMutex.withLock {
-                snapshot = null
-                persistLocked(null, force = true)
-                _progress.value = null
-                _running.value = false
-                attemptedAlbumGroupKeys.clear()
-                songIdentityCache.clear()
+        _progress.value = null
+        val cleanupJob =
+            scope.launch(ioDispatcher) {
+                runMutex.withLock {
+                    if (workGeneration.get() != cancelGen) return@withLock
+                    workMutex.withLock {
+                        if (workGeneration.get() != cancelGen) return@withLock
+                        reviewBuffer.clear()
+                        reviewBufferFields = null
+                        snapshot = null
+                        persistLocked(null, force = true)
+                        _progress.value = null
+                        _running.value = false
+                        attemptedAlbumGroupKeys.clear()
+                        songIdentityCache.clear()
+                    }
+                }
             }
-        }
+        activeWorkerJobs.add(cleanupJob)
+        cleanupJob.invokeOnCompletion { activeWorkerJobs.remove(cleanupJob) }
     }
 
     private suspend fun enqueue(
@@ -416,14 +443,25 @@ internal class ProcessIdentifyRuntime(
                     workMutex.withLock { markInterruptedLocked() }
                 }
             } catch (cancelled: CancellationException) {
-                flushReviewBuffer()
-                workMutex.withLock {
-                    if (!userCancelled) {
-                        val current = snapshot ?: return@withLock
-                        if (current.hasRemaining) {
-                            val interrupted = current.copy(interrupted = true)
-                            snapshot = interrupted
-                            persistLocked(interrupted, force = true)
+                withContext(NonCancellable) {
+                    if (userCancelled) {
+                        workMutex.withLock {
+                            reviewBuffer.clear()
+                            reviewBufferFields = null
+                            snapshot = null
+                            persistLocked(null, force = true)
+                            attemptedAlbumGroupKeys.clear()
+                            songIdentityCache.clear()
+                        }
+                    } else {
+                        flushReviewBuffer()
+                        workMutex.withLock {
+                            val current = snapshot ?: return@withLock
+                            if (current.hasRemaining) {
+                                val interrupted = current.copy(interrupted = true)
+                                snapshot = interrupted
+                                persistLocked(interrupted, force = true)
+                            }
                         }
                     }
                 }
@@ -434,6 +472,19 @@ internal class ProcessIdentifyRuntime(
                 _running.value = false
             }
         }
+
+    private suspend fun applyAlbumArtwork(
+        albumKey: String,
+        artworkUri: String?,
+        artistHint: String?,
+    ) {
+        val withArtist = dependencies.setAlbumArtworkWithArtist
+        if (withArtist != null) {
+            withArtist(albumKey, artworkUri, artistHint)
+        } else {
+            dependencies.setAlbumArtwork?.invoke(albumKey, artworkUri)
+        }
+    }
 
     private suspend fun markInterruptedLocked() {
         val snap = snapshot ?: return
@@ -463,6 +514,8 @@ internal class ProcessIdentifyRuntime(
 
         try {
             knownAlbum = dependencies.loadScopedAlbumTracks(candidate.artist, candidate.album)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
         }
 
@@ -472,6 +525,8 @@ internal class ProcessIdentifyRuntime(
                 catalogAlbum = hits?.firstOrNull { hit ->
                     albumNamesMatch(hit.title, candidate.album) && artistsCompatible(hit.artist, candidate.artist)
                 } ?: hits?.firstOrNull { hit -> albumNamesMatch(hit.title, candidate.album) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
             }
         }
@@ -491,7 +546,7 @@ internal class ProcessIdentifyRuntime(
             return
         }
 
-        dependencies.setAlbumArtwork?.invoke(candidate.album, artworkUri)
+        applyAlbumArtwork(candidate.album, artworkUri, candidate.artist)
 
         val fillGapsIds = workMutex.withLock { snapshot?.fillGapsOnlySongIds.orEmpty().toSet() }
         val batchFields = workMutex.withLock { snapshot?.applyFields ?: IdentifyApplyFields.ALL }
@@ -586,7 +641,7 @@ internal class ProcessIdentifyRuntime(
                         val candArt = proposal.suggested.artworkUri
                         val candAlbum = proposal.suggested.album
                         if (applyFields.artwork && !candArt.isNullOrBlank() && !IdentifyRanking.isGenericAlbum(candAlbum)) {
-                            dependencies.setAlbumArtwork?.invoke(candAlbum, candArt)
+                            applyAlbumArtwork(candAlbum, candArt, proposal.suggested.artist)
                             omitRemainingArtworkOnlySiblings(
                                 albumName = candAlbum,
                                 seedId = song.id,
@@ -806,6 +861,8 @@ internal class ProcessIdentifyRuntime(
         workMutex.withLock {
             snapshot = null
             persistLocked(null, force = true)
+            attemptedAlbumGroupKeys.clear()
+            songIdentityCache.clear()
         }
         if (summary != null &&
             (
@@ -972,6 +1029,9 @@ internal class ProcessIdentifyRuntime(
                         },
                         setAlbumArtwork = { albumKey, artworkUri ->
                             repository.setAlbumArtwork(albumKey, artworkUri)
+                        },
+                        setAlbumArtworkWithArtist = { albumKey, artworkUri, artistHint ->
+                            repository.setAlbumArtwork(albumKey, artworkUri, artistHint)
                         },
                         searchAlbums = { query ->
                             repository.searchAlbums(query)

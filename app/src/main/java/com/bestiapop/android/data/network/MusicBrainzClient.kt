@@ -6,6 +6,7 @@ import com.bestiapop.android.data.model.TrackIdentity
 import com.bestiapop.android.data.model.youtubeSearchQuery
 import com.bestiapop.android.data.util.encodeAlbumTrack
 import com.bestiapop.android.domain.util.IdentifyRanking
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -147,12 +148,14 @@ object MusicBrainzClient {
                         .header("Accept", "application/json")
                         .get()
                         .build()
-                client.newCall(request).execute().use { response ->
+                client.newCall(request).useCancellable { response ->
                     val body = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) return@withLock MbGetResult(failed = true)
-                    if (body.isBlank()) return@withLock MbGetResult(failed = false)
+                    if (!response.isSuccessful) return@useCancellable MbGetResult(failed = true)
+                    if (body.isBlank()) return@useCancellable MbGetResult(failed = false)
                     MbGetResult(json = JSONObject(body), failed = false)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 e.printStackTrace()
                 MbGetResult(failed = true)

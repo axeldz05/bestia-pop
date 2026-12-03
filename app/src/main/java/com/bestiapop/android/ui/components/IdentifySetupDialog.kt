@@ -34,6 +34,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +50,8 @@ import com.bestiapop.android.data.model.Song
 import com.bestiapop.android.data.model.isEnabled
 import com.bestiapop.android.data.model.withField
 import com.bestiapop.android.domain.util.songHasGapsForFields
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun IdentifySetupDialog(
@@ -60,9 +64,21 @@ fun IdentifySetupDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val gapSongsCount =
-        remember(songs, applyFields) {
-            songs.count { songHasGapsForFields(it, applyFields) }
+    val gapSongsCount by
+        produceState(
+            initialValue =
+                remember(songs, applyFields) {
+                    if (songs.size <= 50) songs.count { songHasGapsForFields(it, applyFields) } else songs.size
+                },
+            songs,
+            applyFields,
+        ) {
+            if (songs.size > 50) {
+                value =
+                    withContext(Dispatchers.Default) {
+                        songs.count { songHasGapsForFields(it, applyFields) }
+                    }
+            }
         }
     val effectiveCount = if (onlyGaps) gapSongsCount else songs.size
 

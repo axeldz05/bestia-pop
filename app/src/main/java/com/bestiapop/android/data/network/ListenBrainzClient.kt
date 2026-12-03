@@ -16,6 +16,7 @@ import com.bestiapop.android.data.model.TrackIdentity
 import com.bestiapop.android.domain.util.HtmlSanitizer
 import com.bestiapop.android.domain.util.SingleFlightGroup
 import com.bestiapop.android.domain.util.boundedLruMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -705,17 +706,19 @@ object ListenBrainzClient {
         return emptyList()
     }
 
-    private inline fun <T> lbCall(
+    private suspend inline fun <T> lbCall(
         request: Request,
-        parse: (code: Int, body: String) -> LbApiResult<T>,
+        crossinline parse: (code: Int, body: String) -> LbApiResult<T>,
     ): LbApiResult<T> {
         // Parsing happens outside the network try: with it inside, a schema change or an HTML error
         // page surfaced as isNetworkError = true and was logged as a connectivity failure.
         val response =
             try {
-                client.newCall(request).execute().use { response ->
+                client.newCall(request).useCancellable { response ->
                     response.code to response.body?.string().orEmpty()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 return LbApiResult.Failure(
                     message = e.message ?: "Error de red",
@@ -726,14 +729,15 @@ object ListenBrainzClient {
         return try {
             parse(code, body)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             LbApiResult.Failure(message = e.message ?: "Respuesta inesperada de ListenBrainz")
         }
     }
 
-    private inline fun <T> lbGet(
+    private suspend inline fun <T> lbGet(
         url: String,
         token: String?,
-        parse: (body: String) -> T,
+        crossinline parse: (body: String) -> T,
     ): LbApiResult<T> =
         lbCall(buildGetRequest(url, token)) { code, body ->
             if (code !in 200..299) {

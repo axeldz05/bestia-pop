@@ -124,7 +124,7 @@ fun IdentifyReviewHeader(
                 }
                 TextButton(
                     onClick = onSkipAll,
-                    enabled = !state.isSearching && !state.isApplying,
+                    enabled = !state.isApplying,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("Omitir todas", maxLines = 2)
@@ -239,6 +239,7 @@ fun IdentifyCandidateList(
                     onFilterAlbumChange = viewModel::setIdentifySearchFilterAlbum,
                     onFilterYearChange = viewModel::setIdentifySearchFilterYear,
                     onSearch = viewModel::searchIdentifyCandidates,
+                    onCancelSearch = viewModel::cancelIdentifySearch,
                 )
             }
         }
@@ -501,6 +502,7 @@ fun IdentifySearchBlock(
     onFilterAlbumChange: (String) -> Unit,
     onFilterYearChange: (String) -> Unit,
     onSearch: () -> Unit,
+    onCancelSearch: () -> Unit = {},
 ) {
     val searchActions =
         KeyboardActions(
@@ -524,14 +526,19 @@ fun IdentifySearchBlock(
             },
             trailingIcon = {
                 if (isSearching) {
-                    CircularProgressIndicator(
-                        modifier =
-                            Modifier
-                                .padding(12.dp)
-                                .height(24.dp)
-                                .width(24.dp),
-                        strokeWidth = 2.dp,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier =
+                                Modifier
+                                    .padding(end = 4.dp)
+                                    .height(20.dp)
+                                    .width(20.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        IconButton(onClick = onCancelSearch) {
+                            Icon(Icons.Default.Close, contentDescription = "Cancelar búsqueda")
+                        }
+                    }
                 } else {
                     IconButton(onClick = onSearch) {
                         Icon(Icons.Default.Search, contentDescription = "Buscar")
@@ -644,14 +651,14 @@ fun IdentifyReviewFooter(
         ) {
             OutlinedButton(
                 onClick = onSkip,
-                enabled = actionsEnabled,
+                enabled = !isApplying,
                 modifier = Modifier.weight(1f),
             ) {
                 Text("Omitir")
             }
             TextButton(
                 onClick = onToggleSearch,
-                enabled = actionsEnabled,
+                enabled = !isApplying,
                 modifier = Modifier.weight(1f),
             ) {
                 Text(if (showSearchField) "Ocultar búsqueda" else "Buscar otro…")

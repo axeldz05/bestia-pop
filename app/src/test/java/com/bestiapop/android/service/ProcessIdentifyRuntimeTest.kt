@@ -687,6 +687,69 @@ class ProcessIdentifyRuntimeTest {
         }
 
     @Test
+    fun cancelUser_abortsMidBatch_discardsBufferedReviews() =
+        runBlocking {
+            val enteredSecond = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            val flushedReviews = mutableListOf<Long>()
+            val fixture =
+                fixture(
+                    propose = { song, _, _ ->
+                        if (song.id == 2L) {
+                            enteredSecond.complete(Unit)
+                            gate.await()
+                        }
+                        proposal(song.id, IdentifyConfidence.MEDIUM)
+                    },
+                    appendReview = { proposals, _ ->
+                        flushedReviews += proposals.map { it.songId }
+                    },
+                )
+            try {
+                fixture.runtime.submit(listOf(song(1L), song(2L), song(3L)))
+                withTimeout(TIMEOUT_MS) { enteredSecond.await() }
+
+                fixture.runtime.cancelUser()
+                withTimeout(TIMEOUT_MS) { fixture.runtime.awaitIdle() }
+
+                assertTrue(flushedReviews.isEmpty())
+                assertTrue(fixture.work.isEmpty())
+            } finally {
+                gate.complete(Unit)
+                fixture.close()
+            }
+        }
+
+    @Test
+    fun cancelUser_beforeResumeInterrupted_doesNotResurrectBatch() =
+        runBlocking {
+            val proposes = AtomicInteger(0)
+            val fixture =
+                fixture(
+                    initialWork =
+                        IdentifyWorkSnapshot(
+                            remainingSongIds = listOf(5L, 6L),
+                            totalCount = 2,
+                            interrupted = true,
+                        ),
+                    propose = { song, _, _ ->
+                        proposes.incrementAndGet()
+                        proposal(song.id, IdentifyConfidence.HIGH)
+                    },
+                )
+            try {
+                fixture.runtime.cancelUser()
+                fixture.runtime.resumeInterrupted().join()
+                withTimeout(TIMEOUT_MS) { fixture.runtime.awaitIdle() }
+
+                assertEquals(0, proposes.get())
+                assertTrue(fixture.work.isEmpty())
+            } finally {
+                fixture.close()
+            }
+        }
+
+    @Test
     fun fillGapsOnly_flushesReviewWithBaselineApplyFields() =
         runBlocking {
             var flushedFields: IdentifyApplyFields? = null

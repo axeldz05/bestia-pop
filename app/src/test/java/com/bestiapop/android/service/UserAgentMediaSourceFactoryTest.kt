@@ -171,4 +171,136 @@ class UserAgentMediaSourceFactoryTest {
         metered = true
         org.junit.Assert.assertFalse(loadControl.shouldContinueLoading(params12s))
     }
+
+    @Test
+    fun googleVideoBoundedDataSource_reportsFullClenAndReadsTailByteWithoutTruncation() {
+        val payload = ByteArray(100) { (it % 127).toByte() }
+        val openedSpecs = mutableListOf<androidx.media3.datasource.DataSpec>()
+        val fakeUpstream =
+            object : androidx.media3.datasource.DataSource {
+                private var currentSpec: androidx.media3.datasource.DataSpec? = null
+                private var cursor = 0
+                private var remaining = 0
+
+                override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) = Unit
+
+                override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
+                    openedSpecs += dataSpec
+                    currentSpec = dataSpec
+                    cursor = dataSpec.position.toInt()
+                    remaining =
+                        if (dataSpec.length == androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                            payload.size - cursor
+                        } else {
+                            dataSpec.length.toInt()
+                        }
+                    return remaining.toLong()
+                }
+
+                override fun read(
+                    buffer: ByteArray,
+                    offset: Int,
+                    length: Int,
+                ): Int {
+                    if (remaining <= 0) return androidx.media3.common.C.RESULT_END_OF_INPUT
+                    val count = minOf(length, remaining)
+                    System.arraycopy(payload, cursor, buffer, offset, count)
+                    cursor += count
+                    remaining -= count
+                    return count
+                }
+
+                override fun getUri(): Uri? = currentSpec?.uri
+
+                override fun close() {
+                    currentSpec = null
+                }
+            }
+
+        val boundedSource = GoogleVideoBoundedDataSource(fakeUpstream)
+        val spec =
+            androidx.media3.datasource.DataSpec
+                .Builder()
+                .setUri("https://rr1---sn.googlevideo.com/videoplayback?itag=140&clen=${payload.size}")
+                .build()
+
+        val reportedLength = boundedSource.open(spec)
+        assertEquals(payload.size.toLong(), reportedLength)
+
+        val readBack = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(32)
+        while (true) {
+            val n = boundedSource.read(buf, 0, buf.size)
+            if (n == androidx.media3.common.C.RESULT_END_OF_INPUT) break
+            readBack.write(buf, 0, n)
+        }
+        boundedSource.close()
+
+        org.junit.Assert.assertArrayEquals(payload, readBack.toByteArray())
+        assertEquals(2, openedSpecs.size)
+        assertEquals(0L, openedSpecs[0].position)
+        assertEquals(payload.size.toLong() - 1L, openedSpecs[0].length)
+        assertEquals(payload.size.toLong() - 1L, openedSpecs[1].position)
+        assertEquals(1L, openedSpecs[1].length)
+    }
+
+    @Test
+    fun evictTruncatedEntryIfNeeded_removesShortEntryAndKeepsCompleteEntry() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val cache = com.bestiapop.android.data.stream.BestiaPopMediaCache.getCache(context)
+        val shortKey = "yt:short_test:140:100"
+        val fullKey = "yt:full_test:140:100"
+        cache.removeResource(shortKey)
+        cache.removeResource(fullKey)
+        com.bestiapop.android.data.stream.BestiaPopMediaCache.writeChunkToCache(
+            context = context,
+            videoId = "short_test",
+            position = 0L,
+            bytes = byteArrayOf(1, 2, 3),
+            offset = 0,
+            length = 3,
+            streamUrl = "https://rr1.googlevideo.com/videoplayback?itag=140&clen=100",
+        )
+        com.bestiapop.android.data.stream.BestiaPopMediaCache.writeChunkToCache(
+            context = context,
+            videoId = "full_test",
+            position = 0L,
+            bytes = byteArrayOf(1, 2, 3),
+            offset = 0,
+            length = 3,
+            streamUrl = "https://rr1.googlevideo.com/videoplayback?itag=140&clen=100",
+        )
+
+        cache.applyContentMetadataMutations(
+            shortKey,
+            androidx.media3.datasource.cache.ContentMetadataMutations().apply {
+                androidx.media3.datasource.cache.ContentMetadataMutations
+                    .setContentLength(this, 99L)
+            },
+        )
+        cache.applyContentMetadataMutations(
+            fullKey,
+            androidx.media3.datasource.cache.ContentMetadataMutations().apply {
+                androidx.media3.datasource.cache.ContentMetadataMutations
+                    .setContentLength(this, 100L)
+            },
+        )
+
+        com.bestiapop.android.data.stream.BestiaPopMediaCache
+            .evictTruncatedEntryIfNeeded(context, shortKey, 100L)
+        com.bestiapop.android.data.stream.BestiaPopMediaCache
+            .evictTruncatedEntryIfNeeded(context, fullKey, 100L)
+
+        assertEquals(
+            androidx.media3.common.C.LENGTH_UNSET.toLong(),
+            androidx.media3.datasource.cache.ContentMetadata
+                .getContentLength(cache.getContentMetadata(shortKey)),
+        )
+        assertEquals(
+            100L,
+            androidx.media3.datasource.cache.ContentMetadata
+                .getContentLength(cache.getContentMetadata(fullKey)),
+        )
+        cache.removeResource(fullKey)
+    }
 }

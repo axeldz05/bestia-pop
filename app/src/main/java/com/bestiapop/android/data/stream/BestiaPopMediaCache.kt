@@ -10,6 +10,7 @@ import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheSpan
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -80,6 +81,23 @@ object BestiaPopMediaCache {
             factory.setCacheKeyFactory { _ -> cacheKey }
         }
         return factory
+    }
+
+    /**
+     * Removes a cached stream entry whose recorded content length is strictly shorter than
+     * [expectedLength] (e.g. from an earlier truncated `clen - 1` request).
+     */
+    fun evictTruncatedEntryIfNeeded(
+        context: Context,
+        cacheKey: String,
+        expectedLength: Long,
+    ) {
+        if (cacheKey.isBlank() || expectedLength <= 0L) return
+        val cache = getCache(context)
+        val cachedLength = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
+        if (cachedLength in 1L until expectedLength) {
+            runCatching { cache.removeResource(cacheKey) }
+        }
     }
 
     /**

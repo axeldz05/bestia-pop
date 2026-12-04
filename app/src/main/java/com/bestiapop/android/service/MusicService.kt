@@ -28,10 +28,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -1360,6 +1361,15 @@ internal class UserAgentMediaSourceFactory(
                 mediaItem
             }
 
+        if (!cacheKey.isNullOrBlank()) {
+            GoogleVideoRange
+                .remainingLength(uri?.host, uri?.getQueryParameter("clen"), 0L)
+                ?.let { expectedClen ->
+                    com.bestiapop.android.data.stream.BestiaPopMediaCache
+                        .evictTruncatedEntryIfNeeded(context, cacheKey, expectedClen)
+                }
+        }
+
         val factory =
             remoteMediaSourceFactories.computeIfAbsent(userAgent) { ua ->
                 val httpFactory =
@@ -1371,11 +1381,7 @@ internal class UserAgentMediaSourceFactory(
                     httpFactory.setUserAgent(ua)
                 }
                 val upstreamFactory = DefaultDataSource.Factory(context, httpFactory)
-                val dataSourceFactory =
-                    ResolvingDataSource.Factory(
-                        upstreamFactory,
-                        ::boundGoogleVideoRequest,
-                    )
+                val dataSourceFactory = GoogleVideoBoundedDataSourceFactory(upstreamFactory)
                 val cachedFactory =
                     com.bestiapop.android.data.stream.BestiaPopMediaCache
                         .createCacheDataSourceFactory(context, dataSourceFactory)
@@ -1437,6 +1443,79 @@ internal fun boundGoogleVideoRequest(dataSpec: DataSpec): DataSpec {
             requestedLength = dataSpec.length,
         ) ?: return dataSpec
     return dataSpec.subrange(0L, remainingLength)
+}
+
+/**
+ * Bounds initial `googlevideo.com` requests below `clen` so the CDN does not reject a single
+ * full-entity GET, while seamlessly fetching the remaining tail byte(s) and reporting the true
+ * content length to [CacheDataSource] so `SimpleCache` does not truncate the final audio sample.
+ */
+@OptIn(UnstableApi::class)
+internal class GoogleVideoBoundedDataSourceFactory(
+    private val upstreamFactory: DataSource.Factory,
+) : DataSource.Factory {
+    override fun createDataSource(): DataSource = GoogleVideoBoundedDataSource(upstreamFactory.createDataSource())
+}
+
+@OptIn(UnstableApi::class)
+internal class GoogleVideoBoundedDataSource(
+    private val upstream: DataSource,
+) : DataSource {
+    private var pendingTailSpec: DataSpec? = null
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        upstream.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        pendingTailSpec = null
+        val boundedSpec = boundGoogleVideoRequest(dataSpec)
+        val fullRemaining =
+            if (dataSpec.position == 0L &&
+                dataSpec.length == C.LENGTH_UNSET.toLong() &&
+                boundedSpec.length > 0L
+            ) {
+                GoogleVideoRange.remainingLength(
+                    dataSpec.uri.host,
+                    dataSpec.uri.getQueryParameter("clen"),
+                    0L,
+                )
+            } else {
+                null
+            }
+        val openedLength = upstream.open(boundedSpec)
+        if (fullRemaining != null &&
+            boundedSpec.length < fullRemaining &&
+            openedLength == boundedSpec.length
+        ) {
+            pendingTailSpec = dataSpec.subrange(boundedSpec.length, fullRemaining - boundedSpec.length)
+            return fullRemaining
+        }
+        return openedLength
+    }
+
+    override fun read(
+        buffer: ByteArray,
+        offset: Int,
+        length: Int,
+    ): Int {
+        val bytesRead = upstream.read(buffer, offset, length)
+        if (bytesRead != C.RESULT_END_OF_INPUT) return bytesRead
+        val tailSpec = pendingTailSpec ?: return C.RESULT_END_OF_INPUT
+        pendingTailSpec = null
+        upstream.close()
+        upstream.open(tailSpec)
+        return upstream.read(buffer, offset, length)
+    }
+
+    override fun getUri(): Uri? = upstream.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+
+    override fun close() {
+        pendingTailSpec = null
+        upstream.close()
+    }
 }
 
 @OptIn(UnstableApi::class)

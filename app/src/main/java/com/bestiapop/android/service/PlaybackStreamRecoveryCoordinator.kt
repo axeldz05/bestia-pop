@@ -72,6 +72,7 @@ internal class PlaybackStreamRecoveryCoordinator(
     private val onCancelPendingPlayIntent: () -> Unit,
     ensurePreparedForPlayback: () -> Unit,
     private val getPlaybackGeneration: () -> Long,
+    private val onEndedRemoteRetryCurrent: () -> Unit = {},
 ) {
     private val _resolvingRemote = MutableStateFlow(false)
     val resolvingRemote: StateFlow<Boolean> = _resolvingRemote.asStateFlow()
@@ -91,6 +92,14 @@ internal class PlaybackStreamRecoveryCoordinator(
         private set
 
     private val ensurePrepared: () -> Unit = ensurePreparedForPlayback
+
+    companion object {
+        private const val REMOTE_RECOVERY_RETRY_MS = 600L
+        internal const val MAX_CONSECUTIVE_UNPLAYABLE_ERRORS = 3
+
+        /** Errors arriving within this window of the item end are treated as playback completion. */
+        internal const val END_OF_STREAM_ERROR_TOLERANCE_MS = 2_000L
+    }
 
     internal fun isCoveredError(
         error: PlaybackException?,
@@ -311,6 +320,28 @@ internal class PlaybackStreamRecoveryCoordinator(
 
         val isCovered = isCoveredError(error, queued)
         activeFailure = PlaybackFailure(error = error, item = queued, isCovered = isCovered)
+
+        // A stream that played fine but errored at (or near) its end is a completion boundary
+        // artifact (e.g. truncated final byte range), not an unplayable track. Retrying the same
+        // resolved URL keeps failing, so treat it as finished instead of skipping to the next song.
+        // This preserves Repeat One, which otherwise surfaced as "song not found" + auto-advance.
+        val isEndOfStreamError =
+            error != null &&
+                !isSinkOrHardwareError &&
+                queued is PlayableItem.Remote &&
+                player.currentPosition >= player.duration - END_OF_STREAM_ERROR_TOLERANCE_MS
+        if (isEndOfStreamError) {
+            PlaybackDiagnostics.warn(
+                PlaybackDiagnostics.TAG_RUNTIME,
+                "PlaybackRuntime.handlePlayerError: end-of-stream error treated as completion for ${queued.title} " +
+                    "(pos=${player.currentPosition}, duration=${player.duration})",
+            )
+            activeFailure = null
+            clearRemoteRecovery()
+            onSetPlayWhenReadyIntent(false)
+            onEndedRemoteRetryCurrent()
+            return
+        }
 
         if (!isCovered && error != null) {
             CrashReporter.log(
